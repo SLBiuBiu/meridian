@@ -343,3 +343,8 @@ dead provider to a live one. No model or network needed.
 `proof/budget.py`, CLI: `proofseat.py spec <idl.json>`, `pqscan <source>`, `diffcorpus`. Example inputs in `proof/examples/` (vault IDL + Rust source). CU and wire figures are static estimates, labelled as such; PQ sizes are published parameters. Receipts name what was not proved.
 
 Proof gate: `python3 proof/prcheck.py proof/examples/gate.json` exits 1 on stale receipts or vacuous invariants; wired as a pull-request GitHub Action. sBPF interpreter: `proof/proofseat.py run-elf <file>` executes ELF instruction bytes, not a validator run.
+
+## Receipt fields
+
+Every field in a receipt JSON file is explained in the [receipt JSON field glossary](docs/receipt-fields.md).
+
