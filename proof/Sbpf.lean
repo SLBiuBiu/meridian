@@ -36,8 +36,15 @@
   equivalence for the Memo acceptance rule is not proved: that
   still needs a refinement proof over the reachable slice under
   this semantics. This file is the object that proof would be
-  stated against. No CPI, no CU metering, stack-gap accesses
-  are not faulted (matching the interpreter's stated limits).
+  stated against. The byte-level slice checker at the end
+  (decodeSlot / decodeSlots / allSupportedSlots / progOfSlice,
+  with decode classification and the runFuel_congr restriction
+  lemma) is the first step of that refinement: real relocated
+  ELF slots decode into this model, kernel-checked on the
+  entrypoint slice (proof/sbpf_slice.py), which is still not
+  whole-program equivalence. No CPI, no CU metering, stack-gap
+  accesses are not faulted (matching the interpreter's stated
+  limits).
 -/
 namespace MeridianSbpf
 
@@ -98,6 +105,11 @@ inductive Insn where
   | unsupported (op : Nat)
 deriving DecidableEq
 
+/-- Memory access size in bytes from the opcode size bits. -/
+def memSize (op : Nat) : Nat :=
+  match op / 8 % 4 with
+  | 0 => 4 | 1 => 2 | 2 => 1 | _ => 8
+
 /-- Decode one instruction from its fields (opcode byte,
     dst/src nibbles, i16 offset, i32 immediate, and the second
     slot's immediate for lddw). Total: opcodes outside the
@@ -119,11 +131,9 @@ def decode (op dst src : Nat) (off imm nextImm : Int) : Insn :=
   else if op % 8 = 5 then
     .jump (op / 16) dst src imm off (op / 8 % 2 = 1)
   else if op % 8 = 1 ∨ op % 8 = 2 ∨ op % 8 = 3 then
-    let size := match op / 8 % 4 with
-      | 0 => 4 | 1 => 2 | 2 => 1 | _ => 8
-    if op % 8 = 1 then .load size dst src off
-    else if op % 8 = 2 then .storeImm size dst off imm
-    else .storeReg size dst src off
+    if op % 8 = 1 then .load (memSize op) dst src off
+    else if op % 8 = 2 then .storeImm (memSize op) dst off imm
+    else .storeReg (memSize op) dst src off
   else .unsupported op
 
 structure Frame where
@@ -672,6 +682,228 @@ theorem replayTrace_head (prog : Prog) (p : Nat)
       split at h
       · assumption
       · simp at h
+
+/-- Whether a decoded instruction is inside the modelled
+    subset (anything but `unsupported`). -/
+def isSupported : Insn → Bool
+  | .alu _ _ _ _ _ _ => true
+  | .jump _ _ _ _ _ _ => true
+  | .load _ _ _ _ => true
+  | .storeImm _ _ _ _ => true
+  | .storeReg _ _ _ _ => true
+  | .lddw _ _ => true
+  | .callImm _ => true
+  | .callx _ => true
+  | .exit => true
+  | .unsupported _ => false
+
+/-- Opcode bytes that decode inside the subset, stated on the
+    byte alone: exit / call / callx / lddw, ALU classes except
+    the endian code 13, jumps, and the load/store classes.
+    Everything else (including endian 0xD4/0xDC and the 0x00
+    second slot of an lddw, if execution ever lands on it)
+    decodes to `unsupported` and faults by name. -/
+def supportedOpcode (op : Nat) : Bool :=
+  op = 0x95 || op = 0x85 || op = 0x8D || op = 0x18
+    || ((op % 8 = 7 || op % 8 = 4) && !(op / 16 = 13))
+    || op % 8 = 5 || op % 8 = 1 || op % 8 = 2 || op % 8 = 3
+
+/-- Decode classification is exact: for every opcode byte and
+    every field assignment, the decoded instruction is inside
+    the subset exactly when the byte is a supported opcode.
+    This is the statement a slice checker over real ELF bytes
+    relies on; it is about `decode`, not about any ELF. -/
+theorem decode_supported_iff (op dst src : Nat)
+    (off imm nextImm : Int) :
+    isSupported (decode op dst src off imm nextImm)
+      = supportedOpcode op := by
+  unfold decode supportedOpcode
+  split
+  · simp_all [isSupported]
+  · split
+    · simp_all [isSupported]
+    · split
+      · simp_all [isSupported]
+      · split
+        · simp_all [isSupported]
+        · split
+          · split <;> simp_all [isSupported] <;> omega
+          · split
+            · simp_all [isSupported] <;> omega
+            · split
+              · split
+                · simp only [isSupported]
+                  simp_all
+                · split <;> simp only [isSupported] <;> simp_all
+              · simp_all [isSupported] <;> omega
+
+/-- Byte at index `i` of an instruction slot, 0 past the end,
+    reduced to a byte. Slots from a real ELF are 8 bytes; the
+    total definition keeps the checker decidable on any input
+    list, short slots included. -/
+def byteAt (slot : List Nat) (i : Nat) : Nat :=
+  (slot[i]?).getD 0 % 256
+
+/-- Sign-extend a 16-bit field value. -/
+def s16 (v : Nat) : Int :=
+  if v % 65536 < 32768 then (v % 65536 : Int)
+  else (v % 65536 : Int) - 65536
+
+/-- Sign-extend a 32-bit field value. -/
+def s32 (v : Nat) : Int :=
+  if v % 4294967296 < 2147483648 then (v % 4294967296 : Int)
+  else (v % 4294967296 : Int) - 4294967296
+
+/-- The i16 offset field (bytes 2-3, little-endian). -/
+def slotOff (slot : List Nat) : Int :=
+  s16 (byteAt slot 2 + 256 * byteAt slot 3)
+
+/-- The i32 immediate field (bytes 4-7, little-endian). -/
+def slotImm (slot : List Nat) : Int :=
+  s32 (byteAt slot 4 + 256 * byteAt slot 5
+    + 65536 * byteAt slot 6 + 16777216 * byteAt slot 7)
+
+/-- Decode one raw 8-byte slot (plus the following slot, whose
+    immediate completes an lddw) exactly as the interpreter
+    reads it: opcode byte, dst/src nibbles, i16 offset, i32
+    immediate. This is the byte-level entry point the slice
+    checker runs over relocated ELF text. -/
+def decodeSlot (slot next : List Nat) : Insn :=
+  decode (byteAt slot 0) (byteAt slot 1 % 16)
+    (byteAt slot 1 / 16) (slotOff slot) (slotImm slot)
+    (slotImm next)
+
+theorem decodeSlot_eq_decode (slot next : List Nat) :
+    decodeSlot slot next
+      = decode (byteAt slot 0) (byteAt slot 1 % 16)
+          (byteAt slot 1 / 16) (slotOff slot) (slotImm slot)
+          (slotImm next) := rfl
+
+/-- A slot decodes inside the subset exactly when its opcode
+    byte is a supported opcode, whatever the other bytes are. -/
+theorem decodeSlot_supported_iff (slot next : List Nat) :
+    isSupported (decodeSlot slot next)
+      = supportedOpcode (byteAt slot 0) :=
+  decode_supported_iff _ _ _ _ _ _
+
+/-- Decode a slot list at instruction starts: an lddw consumes
+    the following slot as its second half, so that slot is not
+    decoded as an instruction (its opcode byte is usually
+    0x00, which is unsupported if execution lands on it; the
+    pc-indexed `progOfSlice` below still decodes it that way,
+    matching the interpreter). Fuel is the slot count. -/
+def decodeSlotsFuel : Nat → List (List Nat) → List Insn
+  | 0, _ => []
+  | _ + 1, [] => []
+  | n + 1, slot :: rest =>
+      decodeSlot slot (rest.head?.getD [])
+        :: decodeSlotsFuel n
+            (if byteAt slot 0 = 0x18 then rest.drop 1 else rest)
+
+def decodeSlots (slots : List (List Nat)) : List Insn :=
+  decodeSlotsFuel slots.length slots
+
+/-- Slice checker: every instruction start in the slot list
+    decodes inside the modelled subset. -/
+def allSupportedSlots (slots : List (List Nat)) : Bool :=
+  (decodeSlots slots).all isSupported
+
+/-- Checker soundness: an accepted slot list has no
+    unsupported instruction at any instruction start. The
+    converse is not needed by the receipt and not stated. -/
+theorem allSupportedSlots_sound {slots : List (List Nat)}
+    (h : allSupportedSlots slots = true)
+    {insn : Insn} (hmem : insn ∈ decodeSlots slots) :
+    isSupported insn = true := by
+  unfold allSupportedSlots at h
+  rw [List.all_eq_true] at h
+  exact h insn hmem
+
+/-- A program built from a contiguous slice of relocated ELF
+    text: `slots` are the raw 8-byte slots starting at
+    `basePc`, `syscalls` the relocation-bound call sites by
+    absolute pc. Outside the slice there is no instruction, so
+    stepping out of the slice faults `pcOutOfText` rather than
+    silently continuing; agreement with the full program while
+    execution stays inside is `runFuel_congr` below. -/
+def progOfSlice (basePc : Nat) (slots : List (List Nat))
+    (syscalls : List (Nat × Syscall))
+    (textOffset imageLen textLen : Nat) : Prog where
+  insnAt := fun pc =>
+    if basePc ≤ pc then
+      (slots[pc - basePc]?).map (fun slot =>
+        decodeSlot slot ((slots[pc - basePc + 1]?).getD []))
+    else none
+  syscallAt := fun pc => syscalls.lookup pc
+  textOffset := textOffset
+  imageLen := imageLen
+  textLen := textLen
+
+/-- The slice program's instruction at `basePc + i` is the
+    decode of slot `i` (with slot `i + 1` completing an lddw). -/
+theorem progOfSlice_insnAt (basePc i : Nat)
+    (slots : List (List Nat)) (syscalls : List (Nat × Syscall))
+    (textOffset imageLen textLen : Nat) (slot : List Nat)
+    (h : slots[i]? = some slot) :
+    (progOfSlice basePc slots syscalls textOffset imageLen
+        textLen).insnAt (basePc + i)
+      = some (decodeSlot slot ((slots[i + 1]?).getD [])) := by
+  simp [progOfSlice, h]
+
+/-- Step congruence: two programs that agree on the instruction
+    and syscall at the current pc, and on image geometry, take
+    the same step. -/
+theorem step_congr {p q : Prog} {s : State}
+    (hinsn : p.insnAt s.pc = q.insnAt s.pc)
+    (hsys : p.syscallAt s.pc = q.syscallAt s.pc)
+    (htext : p.textOffset = q.textOffset)
+    (himage : p.imageLen = q.imageLen)
+    (hlen : p.textLen = q.textLen) :
+    step p s = step q s := by
+  unfold step
+  rw [hinsn, hsys, htext, himage, hlen]
+
+/-- Restriction lemma: if two programs agree at every pc of
+    every state satisfying `P`, and `P` is preserved by running
+    steps of `p`, then fuel-bounded execution agrees for any
+    fuel from a `P` state. Instantiated with `p` the full
+    program, `q` a `progOfSlice`, and `P` "pc inside the slice
+    and the slice decodes the full text there", this is the
+    statement that slice execution refines full execution
+    while it stays in the slice. The instantiation for a
+    concrete ELF slice is exercised (trace pcs, kernel decide
+    prefix), not proved for all inputs. -/
+theorem runFuel_congr {p q : Prog} (P : State → Prop)
+    (htext : p.textOffset = q.textOffset)
+    (himage : p.imageLen = q.imageLen)
+    (hlen : p.textLen = q.textLen)
+    (hagree : ∀ s, P s →
+      p.insnAt s.pc = q.insnAt s.pc
+        ∧ p.syscallAt s.pc = q.syscallAt s.pc)
+    (hpres : ∀ s, P s → ∀ s',
+      step p s = .running s' → P s') :
+    ∀ (n : Nat) (s : State), P s →
+      runFuel p n s = runFuel q n s := by
+  intro n
+  induction n with
+  | zero => intro s _; rfl
+  | succ n ih =>
+      intro s hs
+      have hstep : step p s = step q s :=
+        step_congr (hagree s hs).1 (hagree s hs).2
+          htext himage hlen
+      show (match step p s with
+            | .running s' => runFuel p n s'
+            | o => o)
+          = (match step q s with
+            | .running s' => runFuel q n s'
+            | o => o)
+      rw [hstep]
+      cases hq : step q s with
+      | running s' =>
+          exact ih s' (hpres s hs s' (by rw [hstep]; exact hq))
+      | halted r0 s' => rfl
+      | fault f s' => rfl
 
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can

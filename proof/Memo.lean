@@ -14,10 +14,14 @@
   not prove the deployed ELF implements the model. That link is
   differential only: the Python mirror of `validUtf8` below runs
   against the pinned Memo ELF in LiteSVM on generated and curated
-  inputs, and the receipt records agree/diverge counts. Closing
-  the remaining gap needs a formal sBPF semantics and a proof
-  that the ELF's execution refines this model; neither exists in
-  this repo yet, and the receipt says so.
+  inputs, and the receipt records agree/diverge counts. A formal
+  sBPF semantics now exists (proof/Sbpf.lean) with a byte-level
+  slice checker over the entrypoint slice, but the proof that
+  the ELF's execution refines this model does not, and the
+  receipt says so. The error-kind boundary (signer kind before
+  data kind) is stated in this model (`memoOutcome` below);
+  agreement of the ELF with that boundary is exercised on the
+  three-way rows, not proved.
 
   Bytes are `Nat`; inputs are assumed byte-valued (< 256) where a
   theorem needs it. The UTF-8 table is the strict one: overlong
@@ -302,6 +306,113 @@ theorem f4_second_byte_rejected (c : Nat) (rest : List Nat)
   rw [List.length_cons]
   unfold validFuel
   rw [hdec]
+
+/-- Rejection kinds, as the deployed program reports them:
+    an unsigned account fails as MissingRequiredSignature, bad
+    UTF-8 as InvalidInstructionData. Until now this boundary
+    was only exercised against the ELF (three-way leg); it is
+    stated here so the model, not just the harness, fixes which
+    kind wins when both faults are present. -/
+inductive MemoError where
+  | missingRequiredSignature
+  | invalidInstructionData
+deriving DecidableEq
+
+/-- Model outcome with error kind. Signer precedence: any
+    unsigned account rejects as MissingRequiredSignature before
+    the data is looked at; only then does invalid UTF-8 reject
+    as InvalidInstructionData. `none` is acceptance. -/
+def memoOutcome (signers : List Bool) (data : List Nat) :
+    Option MemoError :=
+  if signers.all id then
+    if validUtf8 data then none
+    else some .invalidInstructionData
+  else some .missingRequiredSignature
+
+/-- Acceptance in the outcome model is exactly acceptance in
+    the boolean model: the error-kind refinement changes no
+    verdict. -/
+theorem memo_outcome_none_iff (signers : List Bool)
+    (data : List Nat) :
+    memoOutcome signers data = none ↔
+      memoAccepts signers data = true := by
+  unfold memoOutcome memoAccepts
+  split
+  · split <;> simp_all
+  · simp_all
+
+/-- Signer precedence: an unsigned account rejects as
+    MissingRequiredSignature whatever the data is, including
+    data that is also invalid UTF-8. -/
+theorem memo_outcome_unsigned (signers : List Bool)
+    (data : List Nat) (h : false ∈ signers) :
+    memoOutcome signers data
+      = some .missingRequiredSignature := by
+  unfold memoOutcome
+  have hall : signers.all id = false := by
+    rw [List.all_eq_false]
+    exact ⟨false, h, by decide⟩
+  simp [hall]
+
+/-- With every account a signer, invalid data rejects as
+    InvalidInstructionData (and only that kind is reachable
+    past the signer check). -/
+theorem memo_outcome_invalid_data (signers : List Bool)
+    (data : List Nat) (hs : ∀ s ∈ signers, s = true)
+    (hd : validUtf8 data = false) :
+    memoOutcome signers data
+      = some .invalidInstructionData := by
+  unfold memoOutcome
+  have hall : signers.all id = true := by
+    rw [List.all_eq_true]
+    exact fun s hs' => by rw [hs s hs']; rfl
+  simp [hall, hd]
+
+/-- The two kinds are exhaustive and exclusive: every outcome
+    is acceptance, MissingRequiredSignature with an unsigned
+    account present, or InvalidInstructionData with all
+    accounts signing and invalid data. No fourth outcome, and
+    InvalidInstructionData never masks an unsigned account. -/
+theorem memo_outcome_cases (signers : List Bool)
+    (data : List Nat) :
+    memoOutcome signers data = none
+      ∨ (memoOutcome signers data
+          = some .missingRequiredSignature
+        ∧ false ∈ signers)
+      ∨ (memoOutcome signers data
+          = some .invalidInstructionData
+        ∧ (∀ s ∈ signers, s = true)
+        ∧ validUtf8 data = false) := by
+  unfold memoOutcome
+  split
+  · rename_i hall
+    split
+    · exact Or.inl rfl
+    · refine Or.inr (Or.inr ⟨rfl, ?_, ?_⟩)
+      · intro s hs
+        have := List.all_eq_true.mp hall s hs
+        simpa using this
+      · rename_i hd
+        simpa using hd
+  · rename_i hall
+    refine Or.inr (Or.inl ⟨rfl, ?_⟩)
+    have hfalse : signers.all id = false := by
+      simpa using hall
+    rw [List.all_eq_false] at hfalse
+    obtain ⟨s, hs, hid⟩ := hfalse
+    cases s with
+    | false => exact hs
+    | true => simp at hid
+
+-- Error-kind witnesses, checked by the kernel: unsigned plus
+-- invalid data reports the signer kind, not the data kind.
+example : memoOutcome [true, false] [0xC0, 0x80]
+    = some .missingRequiredSignature := by decide
+example : memoOutcome [true] [0xC0, 0x80]
+    = some .invalidInstructionData := by decide
+example : memoOutcome [] [0x68, 0x69] = none := by decide
+example : memoOutcome [] [0xFF]
+    = some .invalidInstructionData := by decide
 
 /-- Strictness witnesses, checked by the kernel: overlong,
     surrogate, above U+10FFFF, and truncated sequences reject;

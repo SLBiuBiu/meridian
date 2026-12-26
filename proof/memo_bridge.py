@@ -86,6 +86,17 @@ LEAN_THEOREMS = [
     "pc-trace replay soundness, store isolation, frame "
     "restore (semantics model; receipt "
     "proof/bridge-receipts/sbpf-semantics-2026-12-26.json)",
+    "Sbpf.lean decode_supported_iff / allSupportedSlots_sound "
+    "/ progOfSlice_insnAt / runFuel_congr plus kernel decide "
+    "over the 512-slot entrypoint slice of the pinned ELF "
+    "(decode equality, checker acceptance, 4-step prefix): "
+    "real relocated bytes decode into the semantics model "
+    "(semantics model + slice bytes; receipt "
+    "proof/bridge-receipts/memo-slice-2026-12-26.json)",
+    "memo_outcome_none_iff / memo_outcome_unsigned / "
+    "memo_outcome_invalid_data / memo_outcome_cases: "
+    "error-kind outcome stated in the model, signer kind "
+    "before data kind, three outcomes exhaustive (model)",
 ]
 
 REMAINING_OBLIGATIONS = [
@@ -104,9 +115,10 @@ REMAINING_OBLIGATIONS = [
     "generated/curated inputs and against Python's decoder, "
     "not proved for all byte strings against the ELF",
     "error kind (MissingRequiredSignature before "
-    "InvalidInstructionData) is exercised on the three-way, "
-    "curated and signer-matrix rows, not stated in the Lean "
-    "model yet",
+    "InvalidInstructionData) is now stated in the Lean model "
+    "(memoOutcome) and exercised against the ELF on the "
+    "three-way, curated and signer-matrix rows; that the ELF "
+    "reports those kinds for all inputs is not proved",
     "log lines are compared byte for byte only where the "
     "three-way receipt counts them; log truncation/escaping "
     "beyond those rows is unchecked",
@@ -202,8 +214,9 @@ def memo_model_full(signers, data):
     """Model outcome with error kind. Signer precedence: any
     unsigned account rejects as MissingRequiredSignature before
     the data is looked at; only then does invalid UTF-8 reject
-    as InvalidInstructionData. Exercised against the ELF, not
-    yet stated in Memo.lean."""
+    as InvalidInstructionData. Mirror of Memo.lean
+    memoOutcome; agreement with the ELF is exercised, not
+    proved."""
     if not all(signers):
         return {"ok": False, "error_kind": MISSING_SIGNATURE}
     if not valid_utf8(data):
