@@ -443,6 +443,37 @@ class CheckedInReceipt(unittest.TestCase):
             [False, False])
         self.assertIsNone(r.get("behavior"))
 
+    def test_meteora_dlmm_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "meteora-dlmm-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo")
+        self.assertEqual(r["program"]["bytecode_len"], 1769016)
+        self.assertEqual(r["elf"]["text_len"], 1719760)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         484841302)
+        # Live off-curve PDA upgrade authority. No verified-
+        # build record under it; absence is pinned, so one
+        # appearing stales this receipt. No rebuild is run
+        # and source correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "JADaUV8kvDpDbJr55wxXJHVaBS3VCj8thZZHjfeuCVLd")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()

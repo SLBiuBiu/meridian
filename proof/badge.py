@@ -54,6 +54,8 @@ RECEIPTS = {
         "proof/receipts/orca-whirlpool-2026-12-26.json",
     "raydium-amm-v4":
         "proof/receipts/raydium-amm-v4-2026-12-26.json",
+    "meteora-dlmm":
+        "proof/receipts/meteora-dlmm-2026-12-26.json",
 }
 
 COLORS = {
