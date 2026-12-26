@@ -612,6 +612,13 @@ def audit_receipt(receipt):
                   cls.get("on_curve") == chain.is_on_curve(
                       chain.b58decode(cls["authority"])),
                   "disagrees with curve check")
+        expected_label = (
+            "none" if not cls.get("authority") else
+            "on-curve keypair" if cls.get("on_curve") else
+            "off-curve PDA")
+        check("authority.classification.classification",
+              cls.get("classification") == expected_label,
+              "label disagrees with authority/on_curve in file")
         vb = authority.get("verified_build") or {}
         if vb.get("status") in ("present", "absent",
                                 "unparseable"):
@@ -630,6 +637,12 @@ def audit_receipt(receipt):
                   "program id")
             check("authority.verified_build.bump",
                   vb.get("bump") == bump, "differs")
+        if vb.get("status") in ("present", "absent",
+                                "unparseable"):
+            check("authority.verified_build.deployed_slot",
+                  vb.get("deployed_slot") ==
+                  prog.get("deployed_slot"),
+                  "differs from program.deployed_slot")
         if vb.get("status") == "present":
             rec = vb.get("record") or {}
             check("authority.verified_build.record.address",
@@ -637,6 +650,37 @@ def audit_receipt(receipt):
             check("authority.verified_build.record.signer",
                   rec.get("signer") ==
                   prog.get("upgrade_authority"), "differs")
+            # The relation is the claim a reader acts on
+            # (equal vs predating the deployment), so it is
+            # recomputed from the slots in the file rather
+            # than trusted as written.
+            check("authority.verified_build"
+                  ".deploy_slot_relation",
+                  vb.get("deploy_slot_relation") ==
+                  authority_mod.deploy_slot_relation(
+                      rec.get("recorded_deploy_slot"),
+                      vb.get("deployed_slot")),
+                  "disagrees with the slots in file")
+            check("authority.verified_build"
+                  ".address_matches_program",
+                  vb.get("address_matches_program") ==
+                  (rec.get("address") == pid),
+                  "disagrees with record address in file")
+            check("authority.verified_build"
+                  ".signer_matches_authority",
+                  vb.get("signer_matches_authority") ==
+                  (rec.get("signer") ==
+                   prog.get("upgrade_authority")),
+                  "disagrees with record signer in file")
+            check("authority.verified_build.record.bump",
+                  rec.get("bump") == vb.get("bump"),
+                  "differs from derived bump")
+            check("authority.verified_build"
+                  ".owner_is_verify_program",
+                  vb.get("owner_is_verify_program") ==
+                  (vb.get("owner") ==
+                   authority_mod.VERIFY_PROGRAM),
+                  "disagrees with owner in file")
             digest = vb.get("data_sha256") or ""
             check("authority.verified_build.data_sha256",
                   len(digest) == 64 and all(

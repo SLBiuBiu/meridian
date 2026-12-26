@@ -42,6 +42,8 @@ RECEIPTS = {
     "squads-v4": "proof/receipts/squads-v4-2026-12-26.json",
     "address-lookup-table":
         "proof/receipts/address-lookup-table-2026-12-26.json",
+    "spl-governance":
+        "proof/receipts/spl-governance-2026-12-26.json",
 }
 
 COLORS = {

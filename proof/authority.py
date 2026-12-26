@@ -96,6 +96,23 @@ def _read_string(data, off):
         off + length
 
 
+def deploy_slot_relation(recorded_slot, deployed_slot):
+    """Recorded deploy slot vs the live deployment slot.
+
+    Equal is the only relation under which the record, as
+    recorded, names the deployment that is live now; one slot
+    either side already does not. Equal still does not check
+    the bytes against the recorded repo: no rebuild is run.
+    """
+    if deployed_slot is None or recorded_slot is None:
+        return "unknown-deployed-slot"
+    if recorded_slot == deployed_slot:
+        return "equal"
+    if recorded_slot < deployed_slot:
+        return "recorded-before-deployment"
+    return "recorded-after-deployment"
+
+
 def parse_build_params(data):
     """Verification record account bytes -> fields, bounds-checked.
 
@@ -194,15 +211,8 @@ def verified_build_leg(program_id, authority, deployed_slot,
         parsed["address"] == program_id
     leg["signer_matches_authority"] = \
         parsed["signer"] == authority
-    recorded = parsed["recorded_deploy_slot"]
-    if deployed_slot is None:
-        relation = "unknown-deployed-slot"
-    elif recorded == deployed_slot:
-        relation = "equal"
-    elif recorded < deployed_slot:
-        relation = "recorded-before-deployment"
-    else:
-        relation = "recorded-after-deployment"
+    relation = deploy_slot_relation(
+        parsed["recorded_deploy_slot"], deployed_slot)
     leg["deploy_slot_relation"] = relation
     leg["note"] = {
         "equal": "the record's deploy slot is the live "
@@ -269,4 +279,13 @@ def leg_changes(pinned, current):
         "recorded_deploy_slot")
     if old_slot != new_slot:
         reasons.append("verified-build-deploy-slot-moved")
+    # A redeploy under the same authority with the same record
+    # (even of identical bytes) moves the deployment the
+    # receipt names: an equal relation can become
+    # recorded-before-deployment without the record changing.
+    if old_v.get("deployed_slot") != new_v.get("deployed_slot"):
+        reasons.append("deployment-slot-moved")
+    if old_v.get("deploy_slot_relation") != \
+            new_v.get("deploy_slot_relation"):
+        reasons.append("verified-build-relation-changed")
     return reasons
