@@ -177,3 +177,15 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   unchecked. Canonical IDL and security metadata absences
   pinned. Behavior unchecked, verified fresh after issue.
   Not an audit.
+
+- `marinade-finance-2026-12-26.json` / `.md` — Marinade
+  Finance, `MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 433290841), 2,009,338-byte deployed bytes
+  sha256
+  `296fd550ce78a556ba05dbaff8f8fd6c04fa538bc99f9a0a836e5e430645a3ac`
+  at issue. Fifteenth program receipted. No verified-build
+  record under the current authority; absence pinned, no
+  rebuild run, source correspondence unchecked. Canonical IDL
+  and security metadata absences pinned. Behavior unchecked,
+  verified fresh after issue. Not an audit.
