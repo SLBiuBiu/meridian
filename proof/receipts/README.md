@@ -189,3 +189,15 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   rebuild run, source correspondence unchecked. Canonical IDL
   and security metadata absences pinned. Behavior unchecked,
   verified fresh after issue. Not an audit.
+
+- `phoenix-v1-2026-12-26.json` / `.md` — Phoenix v1,
+  `PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 231433470), 5,000,000-byte deployed bytes
+  sha256
+  `e3d76e5f479989823847fd77b4f96a9c8ce4255dafefcacf920a99643e15420f`
+  at issue. Sixteenth program receipted. No verified-build
+  record under the current authority; absence pinned, no
+  rebuild run, source correspondence unchecked. Canonical IDL
+  and security metadata absences pinned. Behavior unchecked,
+  verified fresh after issue. Not an audit.
