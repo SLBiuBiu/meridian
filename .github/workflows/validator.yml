@@ -183,6 +183,27 @@ jobs:
           assert ata_2022["account_bytes_match"], ata_2022
           assert ata_2022["unchanged_after_refusal_and_idempotent"], ata_2022
           assert ata_2022["ata_address"] != ata["ata_address"], ata_2022
+          recover = out["associated_token_recover_nested"]
+          assert recover["preload"] == "agave genesis --bpf-program", recover
+          assert recover["all_agree"] and recover["pre_state_match"], recover
+          assert recover["wallet_signed"] is True, recover
+          assert [c["label"] for c in recover["cases"]] == ["recover-wrong-wallet", "recover-wrong-destination", "recover-wrong-owner-mint", "recover-wrong-nested-mint", "recover-unsigned-wallet", "recover-nested"], recover
+          assert [c["actual_ok"] for c in recover["cases"]] == [False, False, False, False, False, True], recover
+          assert all(c["unchanged"] for c in recover["cases"][:-1]), recover
+          assert recover["nested_closed"], recover
+          assert recover["wallet_lamports_delta"] == recover["nested_lamports_before"] > 0, recover
+          assert recover["destination_bytes_match"], recover
+          assert recover["destination_amount_before"] == 7, recover
+          assert recover["nested_amount"] == 424242, recover
+          assert recover["destination_amount_after"] == 424249, recover
+          assert recover["destination_decoded"]["amount"] == 424249, recover
+          assert recover["owner_ata_unchanged"], recover
+          assert recover["cpi_max_depth"] == 2, recover
+          assert recover["cpi_inner_program_ids"] == ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"], recover
+          assert recover["inner_instruction_count"] == 2, recover
+          for case in recover["cases"]:
+              assert case["evidence"]["available"], case
+              assert case["evidence"]["compute_units"] > 0, case
           lookup = out["address_lookup_table"]
           assert lookup["fixture_matches_pin"], lookup
           assert lookup["elf_bytes"] == 170144, lookup
