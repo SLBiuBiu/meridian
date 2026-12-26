@@ -136,6 +136,32 @@ extension-free; a destination the recovery itself
 creates, a zero-balance nested account, and mints
 carrying extensions are not exercised.
 
+Then the multisig authority legs, against each pinned
+token program in turn (SPL Token, then Token-2022): a
+2-of-3 multisig account (355 bytes, modeled exactly)
+owns the source token account, and TransferChecked
+moves funds only when two distinct members sign. A
+zero threshold and a re-initialization are refused, as
+are transfers signed by one member, by one member plus
+a nonmember, by one member with a second member listed
+but unsigned, by one member listed twice, and under a
+wrong authority account with two members signing; two
+different member pairs then transfer two different
+amounts onto a pre-existing destination balance. A
+second multisig makes the threshold check exact: a
+4-of-3 multisig initializes successfully -- the pinned
+bytes do not refuse a threshold above the member
+count -- and its funded source then cannot move even
+with all three members signing, nor with one member
+listed twice to pad the signer list to four entries.
+Every refusal leaves both multisigs, both sources, and
+the destination bytes and lamports unchanged, exact
+modeled bytes after every case. InitializeMultisig2
+only: the rent-sysvar InitializeMultisig form, other
+member counts, multisig as mint/freeze/delegate/close
+authority, and mints carrying extensions are not
+exercised.
+
 Then the versioned-transaction leg: a real Address Lookup
 Table (the runtime's native program at its canonical id,
 not a preloaded ELF) is created, extended, and frozen on
@@ -1817,6 +1843,489 @@ def _recover_nested_leg(
     return leg
 
 
+# --- pinned token multisig authority legs -------------------------
+# A token account whose owner is a multisig account can
+# only move under that multisig: the token program reads
+# the 355-byte multisig state (u8 threshold m, u8 member
+# count n, u8 initialized, then 11 signer slots of 32
+# bytes, unused slots zero) and counts how many distinct
+# members signed the instruction. InitializeMultisig2
+# (data [19, m], no rent sysvar) writes that state; the
+# member accounts it lists need not sign the
+# initialization. The sampled authority path is
+# TransferChecked out of a multisig-owned source: one
+# member, a member plus a nonmember, a second member
+# listed but unsigned, and one member listed twice must
+# all fall short of the 2-of-3 threshold, and a wrong
+# authority account must be refused even with two
+# members signing, because the authority account is not
+# the source's owner. Two different member pairs then
+# succeed, so no single member is required either. A
+# second, 4-of-3 multisig pins the threshold check
+# itself: a zero threshold is refused, but a threshold
+# above the member count is not -- the account
+# initializes with m=4, n=3 modeled byte for byte, and
+# its source cannot move with all three members
+# signing, nor with a duplicate listing padding the
+# signer entries to four. Funds sent to such a source
+# have no sampled way out; that is the pinned bytes'
+# behavior, stated as observed, not as a claim about
+# other versions.
+MULTISIG_LEN = 355
+MULTISIG_MAX_SIGNERS = 11
+MULTISIG_M = 2
+MULTISIG_OVER_M = 4
+MULTISIG_SRC_AMOUNT = 1_000_000
+MULTISIG_OVER_SRC_AMOUNT = 555_555
+MULTISIG_DST_AMOUNT_BEFORE = 7
+MULTISIG_REFUSAL_AMOUNT = 111_111
+MULTISIG_FIRST_AMOUNT = 123_457
+MULTISIG_SECOND_AMOUNT = 234_569
+
+
+def multisig_bytes(m, members, initialized=True):
+    """Exact modeled multisig account bytes. Pure."""
+    if not initialized:
+        return bytes(MULTISIG_LEN)
+    return (bytes([m, len(members), 1])
+            + b"".join(members)
+            + bytes(32 * (MULTISIG_MAX_SIGNERS
+                          - len(members))))
+
+
+def multisig_decode(data):
+    """Decoded multisig header and member slots. Pure."""
+    if not data or len(data) != MULTISIG_LEN:
+        return None
+    return {
+        "m": data[0], "n": data[1],
+        "initialized": bool(data[2]),
+        "members": [chain.b58encode(
+            data[3 + 32 * i:3 + 32 * (i + 1)])
+            for i in range(data[1])],
+    }
+
+
+def initialize_multisig_instruction(
+        multisig, members, m,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """InitializeMultisig2 instruction tuple. Pure. The
+    listed members are readonly non-signers: naming a
+    member does not require its signature."""
+    return (chain.b58decode(token_program_id),
+            [(multisig, False, True)]
+            + [(member, False, False) for member in members],
+            bytes([19, m]))
+
+
+def multisig_transfer_instruction(
+        src, mint, dst, authority, signer_accounts, amount,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """TransferChecked instruction tuple. Pure.
+    signer_accounts is [(pubkey, signer)] in the order
+    the accounts are listed after the authority; a listed
+    account with signer False is present but unsigned,
+    and the same pubkey may be listed twice."""
+    return (chain.b58decode(token_program_id),
+            [(src, False, True), (mint, False, False),
+             (dst, False, True), (authority, False, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([12]) + struct.pack("<Q", amount)
+            + bytes([behavior.DECIMALS]))
+
+
+def multisig_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. signers names the member/nonmember
+    roles that actually sign the transaction (the fee
+    payer always signs separately); model is the exact
+    state after the case: whether each multisig is
+    initialized and the source, over-threshold source,
+    and destination amounts. Each refusal differs from a
+    succeeding instruction in one respect -- threshold,
+    repetition, signer set, or authority account -- so
+    the refusal is attributable to that one difference.
+    The one case expected to succeed against intuition
+    is the 4-of-3 initialization: the pinned bytes
+    accept a threshold above the member count, and the
+    two refusals after it show the resulting source
+    cannot move."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    src, mint, dst = (addresses["src"], addresses["mint"],
+                      addresses["dst"])
+    multisig = addresses["multisig"]
+    over_multisig = addresses["over_multisig"]
+    over_src = addresses["over_src"]
+    mallory = addresses["mallory"]
+    before = {"multisig_initialized": False,
+              "over_multisig_initialized": False,
+              "src_amount": MULTISIG_SRC_AMOUNT,
+              "over_src_amount": MULTISIG_OVER_SRC_AMOUNT,
+              "dst_amount": MULTISIG_DST_AMOUNT_BEFORE}
+    over_live = {**before,
+                 "over_multisig_initialized": True}
+    live = {**over_live, "multisig_initialized": True}
+    after_first = {
+        **live,
+        "src_amount": MULTISIG_SRC_AMOUNT
+                      - MULTISIG_FIRST_AMOUNT,
+        "dst_amount": MULTISIG_DST_AMOUNT_BEFORE
+                      + MULTISIG_FIRST_AMOUNT}
+    after_second = {
+        **after_first,
+        "src_amount": after_first["src_amount"]
+                      - MULTISIG_SECOND_AMOUNT,
+        "dst_amount": after_first["dst_amount"]
+                      + MULTISIG_SECOND_AMOUNT}
+
+    def transfer(source, authority, signer_accounts, amount):
+        return multisig_transfer_instruction(
+            source, mint, dst, authority, signer_accounts,
+            amount, token_program_id)
+
+    a, b, c = members
+    return [
+        ("initialize-multisig-threshold-zero",
+         initialize_multisig_instruction(
+             multisig, members, 0, token_program_id),
+         False, "a zero threshold is refused",
+         (), before),
+        ("initialize-multisig-threshold-above-members",
+         initialize_multisig_instruction(
+             over_multisig, members, MULTISIG_OVER_M,
+             token_program_id),
+         True, None, (), over_live),
+        ("transfer-over-threshold-all-members",
+         transfer(over_src, over_multisig,
+                  [(a, True), (b, True), (c, True)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "all three members still fall short of "
+                "the 4-of-3 threshold",
+         ("member_a", "member_b", "member_c"), over_live),
+        ("transfer-over-threshold-duplicate-member",
+         transfer(over_src, over_multisig,
+                  [(a, True), (a, True), (b, True),
+                   (c, True)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "a duplicate listing does not pad three "
+                "distinct members to four",
+         ("member_a", "member_b", "member_c"), over_live),
+        ("initialize-multisig",
+         initialize_multisig_instruction(
+             multisig, members, MULTISIG_M,
+             token_program_id),
+         True, None, (), live),
+        ("reinitialize-multisig",
+         initialize_multisig_instruction(
+             multisig, members, MULTISIG_M,
+             token_program_id),
+         False, "multisig is already initialized",
+         (), live),
+        ("transfer-one-member",
+         transfer(src, multisig, [(a, True)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), live),
+        ("transfer-member-and-nonmember",
+         transfer(src, multisig,
+                  [(a, True), (mallory, True)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), live),
+        ("transfer-unsigned-second-member",
+         transfer(src, multisig, [(a, True), (b, False)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "a listed member who does not sign does "
+                "not count toward the threshold",
+         ("member_a",), live),
+        ("transfer-duplicate-member",
+         transfer(src, multisig, [(a, True), (a, True)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_a",), live),
+        ("transfer-wrong-authority",
+         transfer(src, mallory, [(a, True), (b, True)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "the authority account is not the "
+                "source account's owner",
+         ("member_a", "member_b"), live),
+        ("transfer-two-members",
+         transfer(src, multisig, [(a, True), (b, True)],
+                  MULTISIG_FIRST_AMOUNT),
+         True, None, ("member_a", "member_b"), after_first),
+        ("transfer-other-two-members",
+         transfer(src, multisig, [(b, True), (c, True)],
+                  MULTISIG_SECOND_AMOUNT),
+         True, None, ("member_b", "member_c"),
+         after_second),
+    ]
+
+
+def _multisig_leg(url, payer,
+                  token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """2-of-3 multisig authority on the validator.
+
+    Setup creates an extension-free mint, two 355-byte
+    multisig accounts (left uninitialized for the cases:
+    the 2-of-3 and the 4-of-3), a source token account
+    owned by each, and a destination owned by a separate
+    throwaway, and funds both sources and the destination
+    with distinct modeled balances. The multisig_cases
+    sequence then runs as signed transactions with the
+    validator payer as fee payer and mint authority;
+    bytes and lamports of both multisigs, both sources,
+    and the destination are read back after every case
+    and compared to the exact modeled state, refusals
+    included. Run for both pinned token programs; the
+    plain (non-ATA) token accounts are 165 bytes under
+    each, since neither mint carries extensions.
+    InitializeMultisig2 only; multisig as
+    mint/freeze/delegate/close authority is not
+    exercised."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig{suffix}-{name}".encode()
+        ).digest())
+
+    member_kps = {role: throwaway(role) for role in
+                  ("member_a", "member_b", "member_c")}
+    mallory = throwaway("mallory")
+    dst_owner = throwaway("destination-owner")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("mint", "multisig", "over_multisig",
+                     "src", "over_src", "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"mint": behavior.MINT_LEN,
+              "multisig": MULTISIG_LEN,
+              "over_multisig": MULTISIG_LEN,
+              "src": behavior.ACCOUNT_LEN,
+              "over_src": behavior.ACCOUNT_LEN,
+              "dst": behavior.ACCOUNT_LEN}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    mint = account_kps["mint"].pubkey
+    multisig = account_kps["multisig"].pubkey
+    over_multisig = account_kps["over_multisig"].pubkey
+    src = account_kps["src"].pubkey
+    over_src = account_kps["over_src"].pubkey
+    dst = account_kps["dst"].pubkey
+    send_step("initialize-mint", [payer], [(
+        token_key, [(mint, False, True)],
+        bytes([20, behavior.DECIMALS]) + payer.pubkey
+        + b"\x00")])
+    for step, account, owner in (
+            ("initialize-src", src, multisig),
+            ("initialize-over-src", over_src, over_multisig),
+            ("initialize-dst", dst, dst_owner.pubkey)):
+        send_step(step, [payer], [(
+            token_key,
+            [(account, False, True), (mint, False, False)],
+            bytes([18]) + owner)])
+    for step, dest, amount in (
+            ("mint-src-amount", src, MULTISIG_SRC_AMOUNT),
+            ("mint-over-src-amount", over_src,
+             MULTISIG_OVER_SRC_AMOUNT),
+            ("mint-dst-amount", dst,
+             MULTISIG_DST_AMOUNT_BEFORE)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+
+    def modeled_account(owner, amount):
+        return behavior.encode_account({
+            "initialized": True, "mint": mint,
+            "owner": owner, "amount": amount,
+            "delegate": None, "state": 1, "is_native": None,
+            "delegated_amount": 0, "close_authority": None})
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(
+                MULTISIG_M, members,
+                initialized=model["multisig_initialized"]),
+            "over_multisig": multisig_bytes(
+                MULTISIG_OVER_M, members,
+                initialized=model[
+                    "over_multisig_initialized"]),
+            "src": modeled_account(multisig,
+                                   model["src_amount"]),
+            "over_src": modeled_account(
+                over_multisig, model["over_src_amount"]),
+            "dst": modeled_account(dst_owner.pubkey,
+                                   model["dst_amount"]),
+        }
+
+    watched = {"multisig": multisig,
+               "over_multisig": over_multisig,
+               "src": src, "over_src": over_src, "dst": dst}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        "multisig": multisig, "over_multisig": over_multisig,
+        "mint": mint, "src": src, "over_src": over_src,
+        "dst": dst, "mallory": mallory.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory}
+    previous = snapshot()
+    pre_model = {"multisig_initialized": False,
+                 "over_multisig_initialized": False,
+                 "src_amount": MULTISIG_SRC_AMOUNT,
+                 "over_src_amount": MULTISIG_OVER_SRC_AMOUNT,
+                 "dst_amount": MULTISIG_DST_AMOUNT_BEFORE}
+    pre_state_match = all(
+        previous[role][1] == modeled_state(pre_model)[role]
+        for role in watched)
+    rows = []
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_cases(addresses,
+                                    token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+    final = previous
+    final_model = rows[-1]["model"]
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; the source account's "
+                "owner is a 2-of-3 multisig account, so "
+                "TransferChecked needs two distinct member "
+                "signatures, and a second source is owned "
+                "by a 4-of-3 multisig the pinned bytes "
+                "initialize without refusing the threshold "
+                "above the member count, leaving that "
+                "source unable to move with all members "
+                "signing. The fee payer is a separate "
+                "key and signs no case as a member. "
+                "InitializeMultisig2 only; other member "
+                "counts, multisig as "
+                "mint/freeze/delegate/close authority, and "
+                "mints carrying extensions are not "
+                "exercised; not an audit",
+        "token_program_id": token_program_id,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "over_multisig_m": MULTISIG_OVER_M,
+        "over_multisig_n": len(members),
+        "over_multisig_account":
+            chain.b58encode(over_multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "over_src": chain.b58encode(over_src),
+        "dst": chain.b58encode(dst),
+        "src_owner": chain.b58encode(multisig),
+        "over_src_owner": chain.b58encode(over_multisig),
+        "src_amount_before": MULTISIG_SRC_AMOUNT,
+        "over_src_amount": MULTISIG_OVER_SRC_AMOUNT,
+        "dst_amount_before": MULTISIG_DST_AMOUNT_BEFORE,
+        "first_amount": MULTISIG_FIRST_AMOUNT,
+        "second_amount": MULTISIG_SECOND_AMOUNT,
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "multisig_bytes_match":
+            final["multisig"][1]
+            == multisig_bytes(MULTISIG_M, members),
+        "over_multisig_bytes_match":
+            final["over_multisig"][1]
+            == multisig_bytes(MULTISIG_OVER_M, members),
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "over_multisig_decoded":
+            multisig_decode(final["over_multisig"][1]),
+        "src_bytes_match":
+            final["src"][1] == modeled_state(final_model)["src"],
+        "over_src_bytes_match":
+            final["over_src"][1]
+            == modeled_state(final_model)["over_src"],
+        "dst_bytes_match":
+            final["dst"][1] == modeled_state(final_model)["dst"],
+        "src_decoded": behavior.decode_account(final["src"][1])
+                       if final["src"][1] else None,
+        "over_src_decoded":
+            behavior.decode_account(final["over_src"][1])
+            if final["over_src"][1] else None,
+        "dst_decoded": behavior.decode_account(final["dst"][1])
+                       if final["dst"][1] else None,
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"])
+        and leg["multisig_bytes_match"]
+        and leg["over_multisig_bytes_match"]
+        and leg["src_bytes_match"]
+        and leg["over_src_bytes_match"]
+        and leg["dst_bytes_match"])
+    return leg
+
+
 # --- pinned real Address Lookup Table leg -------------------------
 # Model of the lookup-table program's sampled surface. Table
 # account layout, modeled byte for byte: a 56-byte meta
@@ -3361,6 +3870,11 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
             recover_nested_2022 = _recover_nested_leg(
                 url, payer, behavior.TOKEN_2022_PROGRAM_ID)
             recover_nested_2022["preload"] = preload
+            multisig = _multisig_leg(url, payer)
+            multisig["preload"] = preload
+            multisig_2022 = _multisig_leg(
+                url, payer, behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_2022["preload"] = preload
             lookup_table = _lookup_table_leg(url, payer)
             lookup_table["preload"] = preload
             v0_lookup_table = _v0_lookup_leg(url, payer)
@@ -3480,6 +3994,8 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     recover_nested,
                 "associated_token_recover_nested_2022":
                     recover_nested_2022,
+                "token_multisig": multisig,
+                "token_2022_multisig": multisig_2022,
                 "address_lookup_table": lookup_table,
                 "v0_lookup_table": v0_lookup_table,
             }
@@ -3604,6 +4120,105 @@ def _recover_nested_leg_ok(
         and leg.get("inner_instruction_count") == 2)
 
 
+def _multisig_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig authority leg
+    against one token program. Pure. The zero-threshold,
+    re-initialization, over-threshold, and five
+    2-of-3 transfer refusals leave every watched account
+    unchanged and state-matched; the 4-of-3
+    initialization succeeds (the pinned bytes do not
+    refuse a threshold above the member count), the
+    2-of-3 initialization succeeds, and the two
+    two-member transfers move the modeled amounts onto
+    the destination's pre-existing balance, while the
+    over-threshold source keeps its full balance."""
+    cases = leg.get("cases") or []
+    over = leg.get("over_multisig_decoded") or {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and leg.get("over_multisig_m") == MULTISIG_OVER_M
+        and leg.get("over_multisig_n") == 3
+        and over.get("m") == MULTISIG_OVER_M
+        and over.get("n") == 3
+        and over.get("initialized") is True
+        and over.get("members") == leg.get("members")
+        and len(leg.get("members") or []) == 3
+        and len(set(leg.get("members") or [])) == 3
+        and leg.get("src_owner")
+            == leg.get("multisig_account")
+        and leg.get("over_src_owner")
+            == leg.get("over_multisig_account")
+        and leg.get("multisig_account")
+            != leg.get("over_multisig_account")
+        and [c.get("label") for c in cases] == [
+            "initialize-multisig-threshold-zero",
+            "initialize-multisig-threshold-above-members",
+            "transfer-over-threshold-all-members",
+            "transfer-over-threshold-duplicate-member",
+            "initialize-multisig",
+            "reinitialize-multisig",
+            "transfer-one-member",
+            "transfer-member-and-nonmember",
+            "transfer-unsigned-second-member",
+            "transfer-duplicate-member",
+            "transfer-wrong-authority",
+            "transfer-two-members",
+            "transfer-other-two-members"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, True, False, False, True, False, False,
+            False, False, False, False, True, True]
+        and [c.get("error_kind") for c in cases] == [
+            "Custom", None, "MissingRequiredSignature",
+            "MissingRequiredSignature", None, "Custom",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", "Custom",
+            None, None]
+        and [c.get("signers") for c in cases] == [
+            [], [],
+            ["member_a", "member_b", "member_c"],
+            ["member_a", "member_b", "member_c"],
+            [], [], ["member_a"],
+            ["member_a", "mallory"], ["member_a"],
+            ["member_a"], ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["member_b", "member_c"]]
+        and all(c.get("state_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and leg.get("multisig_bytes_match")
+        and leg.get("over_multisig_bytes_match")
+        and leg.get("src_bytes_match")
+        and leg.get("over_src_bytes_match")
+        and leg.get("dst_bytes_match")
+        and leg.get("src_amount_before")
+            == MULTISIG_SRC_AMOUNT
+        and leg.get("over_src_amount")
+            == MULTISIG_OVER_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == MULTISIG_DST_AMOUNT_BEFORE
+        and leg.get("src_amount_after") == (
+            MULTISIG_SRC_AMOUNT - MULTISIG_FIRST_AMOUNT
+            - MULTISIG_SECOND_AMOUNT)
+        and leg.get("dst_amount_after") == (
+            MULTISIG_DST_AMOUNT_BEFORE
+            + MULTISIG_FIRST_AMOUNT
+            + MULTISIG_SECOND_AMOUNT)
+        and (leg.get("src_decoded") or {}).get("amount")
+            == leg.get("src_amount_after")
+        and (leg.get("over_src_decoded") or {}).get("amount")
+            == MULTISIG_OVER_SRC_AMOUNT
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == leg.get("dst_amount_after"))
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -3683,6 +4298,8 @@ def main():
         "associated_token_recover_nested") or {}
     recover_nested_2022 = out.get(
         "associated_token_recover_nested_2022") or {}
+    multisig = out.get("token_multisig") or {}
+    multisig_2022 = out.get("token_2022_multisig") or {}
     lookup_table = out.get("address_lookup_table") or {}
     v0_lookup_table = out.get("v0_lookup_table") or {}
     ok = out.get("level") == "test-validator" \
@@ -3733,6 +4350,10 @@ def main():
         and _recover_nested_leg_ok(recover_nested) \
         and _recover_nested_leg_ok(
             recover_nested_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_leg_ok(multisig) \
+        and _multisig_leg_ok(
+            multisig_2022,
             behavior.TOKEN_2022_PROGRAM_ID) \
         and _lookup_table_leg_ok(lookup_table) \
         and _v0_lookup_leg_ok(v0_lookup_table) \

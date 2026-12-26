@@ -230,6 +230,53 @@ jobs:
           for case in recover_2022["cases"]:
               assert case["evidence"]["available"], case
               assert case["evidence"]["compute_units"] > 0, case
+          multisig = out["token_multisig"]
+          assert multisig["preload"] == "agave genesis --bpf-program", multisig
+          assert multisig["all_agree"] and multisig["pre_state_match"], multisig
+          assert multisig["token_program_id"] == "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", multisig
+          assert multisig["multisig_len"] == 355 and multisig["multisig_m"] == 2 and multisig["multisig_n"] == 3, multisig
+          assert multisig["over_multisig_m"] == 4 and multisig["over_multisig_n"] == 3, multisig
+          assert multisig["over_multisig_decoded"]["m"] == 4 and multisig["over_multisig_decoded"]["n"] == 3 and multisig["over_multisig_decoded"]["initialized"] is True, multisig
+          assert multisig["over_multisig_decoded"]["members"] == multisig["members"], multisig
+          assert len(set(multisig["members"])) == 3, multisig
+          assert multisig["src_owner"] == multisig["multisig_account"] and multisig["over_src_owner"] == multisig["over_multisig_account"], multisig
+          assert [c["label"] for c in multisig["cases"]] == ["initialize-multisig-threshold-zero", "initialize-multisig-threshold-above-members", "transfer-over-threshold-all-members", "transfer-over-threshold-duplicate-member", "initialize-multisig", "reinitialize-multisig", "transfer-one-member", "transfer-member-and-nonmember", "transfer-unsigned-second-member", "transfer-duplicate-member", "transfer-wrong-authority", "transfer-two-members", "transfer-other-two-members"], multisig
+          assert [c["actual_ok"] for c in multisig["cases"]] == [False, True, False, False, True, False, False, False, False, False, False, True, True], multisig
+          assert [c["error_kind"] for c in multisig["cases"]] == ["Custom", None, "MissingRequiredSignature", "MissingRequiredSignature", None, "Custom", "MissingRequiredSignature", "MissingRequiredSignature", "MissingRequiredSignature", "MissingRequiredSignature", "Custom", None, None], multisig
+          assert [c["signers"] for c in multisig["cases"]] == [[], [], ["member_a", "member_b", "member_c"], ["member_a", "member_b", "member_c"], [], [], ["member_a"], ["member_a", "mallory"], ["member_a"], ["member_a"], ["member_a", "member_b"], ["member_a", "member_b"], ["member_b", "member_c"]], multisig
+          assert all(c["state_match"] for c in multisig["cases"]), multisig
+          assert all(c["unchanged"] for c in multisig["cases"] if not c["actual_ok"]), multisig
+          assert multisig["multisig_bytes_match"] and multisig["over_multisig_bytes_match"] and multisig["src_bytes_match"] and multisig["over_src_bytes_match"] and multisig["dst_bytes_match"], multisig
+          assert multisig["src_amount_before"] == 1000000 and multisig["over_src_amount"] == 555555 and multisig["dst_amount_before"] == 7, multisig
+          assert multisig["src_amount_after"] == 641974 and multisig["dst_amount_after"] == 358033, multisig
+          assert multisig["src_decoded"]["amount"] == 641974 and multisig["over_src_decoded"]["amount"] == 555555 and multisig["dst_decoded"]["amount"] == 358033, multisig
+          for case in multisig["cases"]:
+              assert case["evidence"]["available"], case
+              assert case["evidence"]["compute_units"] > 0, case
+          multisig_2022 = out["token_2022_multisig"]
+          assert multisig_2022["preload"] == "agave genesis --bpf-program", multisig_2022
+          assert multisig_2022["all_agree"] and multisig_2022["pre_state_match"], multisig_2022
+          assert multisig_2022["token_program_id"] == "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", multisig_2022
+          assert multisig_2022["multisig_len"] == 355 and multisig_2022["multisig_m"] == 2 and multisig_2022["multisig_n"] == 3, multisig_2022
+          assert multisig_2022["over_multisig_m"] == 4 and multisig_2022["over_multisig_n"] == 3, multisig_2022
+          assert multisig_2022["over_multisig_decoded"]["m"] == 4 and multisig_2022["over_multisig_decoded"]["n"] == 3 and multisig_2022["over_multisig_decoded"]["initialized"] is True, multisig_2022
+          assert multisig_2022["over_multisig_decoded"]["members"] == multisig_2022["members"], multisig_2022
+          assert len(set(multisig_2022["members"])) == 3, multisig_2022
+          assert multisig_2022["src_owner"] == multisig_2022["multisig_account"] and multisig_2022["over_src_owner"] == multisig_2022["over_multisig_account"], multisig_2022
+          assert multisig_2022["multisig_account"] != multisig["multisig_account"] and multisig_2022["over_multisig_account"] != multisig["over_multisig_account"], multisig_2022
+          assert [c["label"] for c in multisig_2022["cases"]] == ["initialize-multisig-threshold-zero", "initialize-multisig-threshold-above-members", "transfer-over-threshold-all-members", "transfer-over-threshold-duplicate-member", "initialize-multisig", "reinitialize-multisig", "transfer-one-member", "transfer-member-and-nonmember", "transfer-unsigned-second-member", "transfer-duplicate-member", "transfer-wrong-authority", "transfer-two-members", "transfer-other-two-members"], multisig_2022
+          assert [c["actual_ok"] for c in multisig_2022["cases"]] == [False, True, False, False, True, False, False, False, False, False, False, True, True], multisig_2022
+          assert [c["error_kind"] for c in multisig_2022["cases"]] == ["Custom", None, "MissingRequiredSignature", "MissingRequiredSignature", None, "Custom", "MissingRequiredSignature", "MissingRequiredSignature", "MissingRequiredSignature", "MissingRequiredSignature", "Custom", None, None], multisig_2022
+          assert [c["signers"] for c in multisig_2022["cases"]] == [[], [], ["member_a", "member_b", "member_c"], ["member_a", "member_b", "member_c"], [], [], ["member_a"], ["member_a", "mallory"], ["member_a"], ["member_a"], ["member_a", "member_b"], ["member_a", "member_b"], ["member_b", "member_c"]], multisig_2022
+          assert all(c["state_match"] for c in multisig_2022["cases"]), multisig_2022
+          assert all(c["unchanged"] for c in multisig_2022["cases"] if not c["actual_ok"]), multisig_2022
+          assert multisig_2022["multisig_bytes_match"] and multisig_2022["over_multisig_bytes_match"] and multisig_2022["src_bytes_match"] and multisig_2022["over_src_bytes_match"] and multisig_2022["dst_bytes_match"], multisig_2022
+          assert multisig_2022["src_amount_before"] == 1000000 and multisig_2022["over_src_amount"] == 555555 and multisig_2022["dst_amount_before"] == 7, multisig_2022
+          assert multisig_2022["src_amount_after"] == 641974 and multisig_2022["dst_amount_after"] == 358033, multisig_2022
+          assert multisig_2022["src_decoded"]["amount"] == 641974 and multisig_2022["over_src_decoded"]["amount"] == 555555 and multisig_2022["dst_decoded"]["amount"] == 358033, multisig_2022
+          for case in multisig_2022["cases"]:
+              assert case["evidence"]["available"], case
+              assert case["evidence"]["compute_units"] > 0, case
           lookup = out["address_lookup_table"]
           assert lookup["fixture_matches_pin"], lookup
           assert lookup["elf_bytes"] == 170144, lookup
