@@ -92,3 +92,20 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   1,470,416-byte ELF sha256
   `dec8d3e0fae58c7c8f2416e5f67c25e673f047afd6dd2bba4a47e0b29a01d34c`
   at issue. Sixth program receipted. Behavior unchecked.
+
+- `spl-token-2022-2026-12-26-behavior.json` / `.md` — SPL
+  Token-2022 reissued with the behavior leg: 25/25
+  base-instruction cases model-checked in LiteSVM on the
+  pinned bytes (mint/transfer/burn/freeze/thaw, refusals,
+  supply-conservation invariants after every case).
+  Extensions unchecked; sampled behavior, not an audit.
+  Verified fresh live after issue; the badge points here.
+- `address-lookup-table-2026-12-26.json` / `.md` — Address
+  Lookup Table program,
+  `AddressLookupTab1e1111111111111111111111111`, upgradeable
+  loader with no upgrade authority (deployed slot 329184000),
+  170,144-byte ELF sha256
+  `e264e1537c5ee1252aae1fa476c25000b641357bc6af4efab65f314160a99570`
+  at issue. Seventh program receipted. Canonical metadata
+  absences pinned. Behavior unchecked. Verified fresh live
+  after issue.

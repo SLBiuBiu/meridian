@@ -3,6 +3,53 @@
 Meridian is built every day now, in public. Newest first. Each entry is one
 shipped, verified change — no roadmaps, no promises.
 
+## 2026-12-26 — Iteration 3: Lean sBPF semantics, loader completion, seventh receipt
+- Bridge: `proof/Sbpf.lean`, a Lean model of the sBPF v0 core
+  semantics for the subset the pinned Memo ELF executes
+  (instruction/state/step, region memory, internal call/exit
+  frames, log/memory/return-data syscalls, unknown syscalls
+  fault by name). Kernel-checked, escape-free, standard axioms
+  only (propext, Classical.choice, Quot.sound): deterministic
+  step, fuel composition, pc-trace replay soundness against
+  the interpreter trace format, store isolation, frame
+  restore, ALU edge semantics, decide step examples. Census
+  over the curated inputs: 570,612 interpreter steps, 42
+  distinct executed opcodes all decoding inside the subset,
+  only sol_log_ reached, every pc trace replaying identically
+  and tampered traces rejected (`proof/sbpf_trace.py`, receipt
+  `proof/bridge-receipts/sbpf-semantics-2026-12-26.json`).
+  Proved is semantics-model only; refinement over the ELF
+  slice and agreement with Agave are not proved, equivalence
+  not proved.
+- Validator/BPF: loader variants completed. SetAuthorityChecked
+  is now the rotation step; wrong-authority upgrade and
+  set-authority, unsigned checked rotation, and
+  buffer-authority mismatch are refused before the upgrade
+  with bytes, authority, and the first receipt unchanged and
+  still fresh. ExtendProgram (+10,240 bytes, space asserted)
+  and Close (ProgramData and buffer, lamports returned,
+  wrong-authority close refused) run on a throwaway program.
+  Per-transaction slot/fee/compute-units/log-tail evidence
+  captured from getTransaction (settle 1,346 CU on Surfpool).
+  Real receipt verdict sequence unchanged
+  fresh/stale/fresh/stale/fresh. Surfpool locally green;
+  Agave CI asserts refusals, extend/close, and evidence.
+  ExtendProgram is current behavior, pending its removal
+  gate; claim is observed behavior per backend.
+- Receipt: Address Lookup Table issued as the seventh program
+  receipt (170,144-byte ELF, upgradeable loader, no upgrade
+  authority, canonical metadata absences pinned, behavior
+  unchecked, verified fresh, badge live, issue #9).
+  Token-2022 behavior leg: the token model now runs 25 cases
+  (mint/transfer/burn/freeze/thaw, refusals, supply
+  conservation and balance/state invariants after every
+  case) against both pinned token ELFs in LiteSVM, 25/25
+  each; Token-2022 receipt reissued with the leg, extensions
+  unchecked, sampled behavior not an audit. Finding: clearing
+  a delegate zeroes the whole slot on Token-2022 where SPL
+  Token leaves stale pubkey bytes; model predicts each.
+- 372 tests, ruff clean. Site and README main points updated.
+
 ## 2026-12-26 — All three tracks: real receipt verdicts, interpreter executes, authority leg
 - Validator/BPF: commitment threaded through receipt/metadata/
   authority reads, so the lifecycle now issues and verifies
