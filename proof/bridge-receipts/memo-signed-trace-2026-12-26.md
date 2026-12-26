@@ -20,6 +20,8 @@ Program: `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr` (Memo), pinned ELF sha256
 - the decided pair's serialized inputs differ only at the memo data offsets [10352, 10353]: same signer account, same length, valid vs invalid data is the only change
 - destination-register bound over the whole decoded text: max dst by kind {'alu': 9, 'lddw': 8, 'load': 9} over 7024 instruction starts, bound holds True
 
+- tamper mutants on each decided case's final chunk (packed trace segment + 1, halt r0 flipped 0 <-> 3 << 32) are rejected by the kernel decide: signed-valid/packed rejected=True, signed-valid/r0 rejected=True, signed-invalid/packed rejected=True, signed-invalid/r0 rejected=True
+
 ## Unchecked / limits
 
 - proved is the Lean semantics model plus kernel-decided facts about two complete signed executions (valid and invalid data, sol_log_ reached in both); whole-program model-to-ELF equivalence for the Memo acceptance rule is not proved, and two inputs agreeing exactly does not prove it for any other input

@@ -3,6 +3,22 @@
 Meridian is built every day now, in public. Newest first. Each entry is one
 shipped, verified change — no roadmaps, no promises.
 
+## 2026-12-26 — Iteration 6: Token-2022 validator, signed Lean traces, tenth receipt
+- Validator/BPF: pinned Token-2022 ELF preloaded at canonical ID,
+  25-case behavior model as signed validator transactions with
+  byte readback, 7-case MintCloseAuthority extension sequence,
+  Token-2022 ATA CPI leg. Finding: that ATA is 170 bytes with an
+  ImmutableOwner tail. Genesis preload wrapping labelled; live
+  authority can still replace mainnet bytes.
+- Bridge: signed valid and signed invalid Memo executions
+  kernel-decided in Lean in chunks against interpreter traces
+  (14,956 and 13,921 steps), simulation lemmas proved, standard
+  axioms only. Two inputs; whole-program equivalence not proved.
+- Receipt: Metaplex Token Metadata tenth receipt, 793,991-byte
+  ELF, no upgrade authority, metadata absences pinned, behavior
+  unchecked, verified fresh, badge fresh. Not an audit.
+- 428 tests. Site and README main points updated.
+
 ## 2026-12-26 — Iteration 5: Token/ATA validator, whole-text Lean, ninth receipt
 - Validator/BPF: pinned SPL Token and Associated Token ELFs
   preloaded at canonical IDs, fixture pins hard-checked.
