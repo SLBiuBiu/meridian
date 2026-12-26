@@ -21,6 +21,7 @@ on:
       - "proof/behavior.py"
       - "proof/fixtures/memo-v2.so"
       - "proof/fixtures/spl-token.so"
+      - "proof/fixtures/spl-token-2022.so"
       - "proof/fixtures/associated-token.so"
       - ".github/workflows/validator.yml"
 
@@ -135,6 +136,52 @@ jobs:
           assert create_ev["available"], create_ev
           assert create_ev["compute_units"] > 0, create_ev
           assert create_ev["inner_max_stack_height"] == 2, create_ev
+          token_2022 = out["token_2022"]
+          assert token_2022["fixture_matches_pin"], token_2022
+          assert token_2022["elf_bytes"] == 1382016, token_2022
+          assert token_2022["sbpf_version"] == 0, token_2022
+          assert token_2022["preload"] == "agave genesis --bpf-program", token_2022
+          assert token_2022["all_agree"] and len(token_2022["cases"]) == 25, token_2022
+          assert all(c["state_match"] for c in token_2022["cases"]), token_2022
+          assert token_2022["tie_verdict"] == "match", token_2022
+          assert token_2022["receipt_verdict"] == "fresh", token_2022
+          assert token_2022["readback"]["bytecode_sha256"] == token_2022["pin_sha256"], token_2022
+          assert token_2022["readback"]["upgrade_authority"] is None, token_2022
+          assert token_2022["dst_closed"], token_2022
+          assert token_2022["final_mint"]["supply"] == 1000000, token_2022
+          for case in token_2022["cases"]:
+              assert case["evidence"]["available"], case
+              assert case["evidence"]["compute_units"] > 0, case
+          extension = token_2022["extension"]
+          assert extension["all_agree"] and len(extension["cases"]) == 7, extension
+          assert all(c["state_match"] for c in extension["cases"]), extension
+          assert [c["actual_ok"] for c in extension["cases"]] == [True, True, False, False, True, False, True], extension
+          assert extension["mint_closed"], extension
+          assert extension["destination_lamports_delta"] == extension["mint_lamports_before_close"] > 0, extension
+          for case in extension["cases"]:
+              assert case["evidence"]["available"], case
+              assert case["evidence"]["compute_units"] > 0, case
+          ata_2022 = out["associated_token_2022"]
+          assert ata_2022["fixture_matches_pin"], ata_2022
+          assert ata_2022["preload"] == "agave genesis --bpf-program", ata_2022
+          assert ata_2022["all_agree"] and len(ata_2022["cases"]) == 3, ata_2022
+          assert ata_2022["cases"][1]["err"] is not None, ata_2022
+          assert ata_2022["tie_verdict"] == "match", ata_2022
+          assert ata_2022["receipt_verdict"] == "fresh", ata_2022
+          assert ata_2022["cpi_max_depth"] == 2, ata_2022
+          assert set(ata_2022["cpi_inner_program_ids"]) == {
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              "11111111111111111111111111111111"}, ata_2022
+          assert len(ata_2022["return_data"]) == 1, ata_2022
+          assert ata_2022["return_data"][0]["program_id"] == \
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", ata_2022
+          assert ata_2022["account_owner"] == \
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", ata_2022
+          assert ata_2022["account_data_len"] == 170, ata_2022
+          assert ata_2022["account_extension_tail_hex"] == "0207000000", ata_2022
+          assert ata_2022["account_bytes_match"], ata_2022
+          assert ata_2022["unchanged_after_refusal_and_idempotent"], ata_2022
+          assert ata_2022["ata_address"] != ata["ata_address"], ata_2022
           assert out["sbpf_version"] == 3, out
           print("agave leg ok, slot", out["slot"])
           PY

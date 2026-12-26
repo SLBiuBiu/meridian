@@ -43,35 +43,54 @@ receipt read path at the canonical id; it does not exercise
 deploying them, and says nothing about mainnet beyond the
 hash pin the fixture is checked against.
 
-Then two more pinned real ELFs, preloaded the same way at
+Then three more pinned real ELFs, preloaded the same way at
 their canonical ids: SPL Token (proof/fixtures/spl-token.so,
-pin from proof/receipts/spl-token-2026-12-23.json) driven
-through the 25-case behavior model (proof/behavior.py:
-initialize mint/accounts, mint, transfer, delegate, burn,
-freeze/thaw, authority rotation, close, plus the refusal
-cases), with the exact mint/src/dst account bytes read back
-over RPC after every case and compared to the model -- the
-behavior leg previously ran only in LiteSVM, this runs it
-on the validator -- and the Associated Token Account
-program (proof/fixtures/associated-token.so, pin from
+pin from proof/receipts/spl-token-2026-12-23.json) and SPL
+Token-2022 (proof/fixtures/spl-token-2022.so, pin from
+proof/receipts/spl-token-2022-2026-12-26-behavior.json),
+each driven through the 25-case behavior model
+(proof/behavior.py: initialize mint/accounts, mint,
+transfer, delegate, burn, freeze/thaw, authority rotation,
+close, plus the refusal cases), with the exact mint/src/dst
+account bytes read back over RPC after every case and
+compared to the model -- the behavior legs previously ran
+only in LiteSVM, this runs them on the validator. The
+Token-2022 leg adds one extension sequence the base model
+cannot express: a 202-byte mint carrying a MintCloseAuthority
+TLV entry, initialized before the mint, refused on
+re-initialization, rotated only by its current authority,
+and finally closed by the rotated authority at zero supply
+(wrong-authority rotation and close refused, exact account
+bytes compared after every case, lamports read back on
+close). And the Associated Token Account program
+(proof/fixtures/associated-token.so, pin from
 proof/receipts/associated-token-2026-12-24.json) creating
-the canonical ATA for that mint, which CPIs into SPL Token
-(including its return-data account-size answer) and the
-System program; the invoke depths, inner instructions, and
-return-data lines are parsed from getTransaction as CPI
-evidence. A second plain Create is refused, CreateIdempotent
-succeeds as a no-op, and the ATA bytes are checked against
-the token account layout. Both programs get the RPC hash
-tie and a fresh local receipt, like Memo. Exact limits:
-all three ELFs are sBPF v0 and enter by genesis preload,
-not loader deploy; on mainnet SPL Token sits under the
-upgradeable loader with no authority while the preload
-wraps it in the immutable loader (Surfpool) or a genesis
+the canonical ATA for each token program's mint, which CPIs
+into that token program (including its return-data
+account-size answer) and the System program; the invoke
+depths, inner instructions, and return-data lines are
+parsed from getTransaction as CPI evidence. A second plain
+Create is refused, CreateIdempotent succeeds as a no-op,
+and the ATA bytes are checked against the token account
+layout. Every preloaded program gets the RPC hash tie and
+a fresh local receipt, like Memo. Exact limits: all four
+ELFs are sBPF v0 and enter by genesis preload, not loader
+deploy; on mainnet SPL Token sits under the upgradeable
+loader with no authority and Token-2022 under the
+upgradeable loader with a live authority, while the preload
+wraps both in the immutable loader (Surfpool) or a genesis
 upgradeable account whose authority is the system program
 (Agave) -- the bytes executed are the pinned bytes, the
-loader wrapping is not mainnet's. The 25 cases are a fixed
-sample, not a proof over all inputs; ATA RecoverNested and
-Token-2022 mints are not exercised. This is not an audit.
+loader wrapping and the local authority read are not
+mainnet's, and nothing here says the mainnet authority
+cannot replace the Token-2022 bytes. The 25+7 cases are a
+fixed sample, not a proof over all inputs; Token-2022
+extensions other than MintCloseAuthority (and the
+ImmutableOwner entry the ATA program itself adds to a
+Token-2022 ATA, making it 170 bytes for an extension-free
+mint), ATAs for mints carrying extensions, and ATA
+RecoverNested are not exercised.
+This is not an audit.
 
 Backends: Surfpool offline (default when present; LiteSVM-based
 local validator replacement, RPC transactions processed
@@ -685,10 +704,11 @@ def _memo_leg(url, payer):
     }
 
 
-# --- pinned real SPL Token + Associated Token legs -----------------
+# --- pinned real token + Associated Token legs --------------------
 # Same fixture rule as Memo: the deployed account bytes at the
 # canonical ids, checked in only because their sha256 equals
 # the pin in the checked-in receipt (spl-token-2026-12-23 /
+# spl-token-2022-2026-12-26-behavior /
 # associated-token-2026-12-24); run() re-asserts every pin
 # before preloading, so a swapped fixture fails instead of
 # executing. Anyone can re-fetch the accounts and compare.
@@ -696,6 +716,9 @@ def _memo_leg(url, payer):
 TOKEN_FIXTURE = HERE / "fixtures" / "spl-token.so"
 TOKEN_ELF_SHA256 = ("8190d3f7ceb6cb7a7a8d8924bff89f9f611e15ce1"
                     "f806f2b6237f3311a98f697")
+TOKEN_2022_FIXTURE = HERE / "fixtures" / "spl-token-2022.so"
+TOKEN_2022_ELF_SHA256 = ("15a2e615a42e20f31714bbaaee43002ae6f1"
+                         "cda2e8d7118243117ab3c1342e2d")
 ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
 ATA_FIXTURE = HERE / "fixtures" / "associated-token.so"
 ATA_ELF_SHA256 = ("6804554e69fd3a58caa191dc4a58f4c67223d30ca28"
@@ -708,6 +731,8 @@ PRELOADED_PROGRAMS = [
      memo_bridge.MEMO_ELF_SHA256),
     ("spl-token", behavior.TOKEN_PROGRAM_ID, TOKEN_FIXTURE,
      TOKEN_ELF_SHA256),
+    ("spl-token-2022", behavior.TOKEN_2022_PROGRAM_ID,
+     TOKEN_2022_FIXTURE, TOKEN_2022_ELF_SHA256),
     ("associated-token", ATA_PROGRAM_ID, ATA_FIXTURE,
      ATA_ELF_SHA256),
 ]
@@ -728,13 +753,106 @@ def fixture_pin_mismatches():
     return mismatches
 
 
-def ata_address(owner_pubkey, mint_pubkey):
+def ata_address(owner_pubkey, mint_pubkey,
+                token_program_id=behavior.TOKEN_PROGRAM_ID):
     """Canonical associated token address: PDA of
-    [owner, token program, mint] under the ATA program."""
+    [owner, token program, mint] under the ATA program. The
+    token program seed is what separates the SPL Token and
+    Token-2022 ATAs for the same owner and mint."""
     return find_program_address(
-        [owner_pubkey, chain.b58decode(behavior.TOKEN_PROGRAM_ID),
+        [owner_pubkey, chain.b58decode(token_program_id),
          mint_pubkey],
         chain.b58decode(ATA_PROGRAM_ID))
+
+
+# --- Token-2022 MintCloseAuthority extension model -----------------
+# Extension mint layout the model predicts byte for byte: the
+# 82-byte base mint, zero padding up to the 165-byte token
+# account length, a one-byte account type (0 before the mint
+# is initialized, 1 = Mint after), then TLV entries of
+# (u16 type, u16 length, value). MintCloseAuthority is type
+# 3 with a 32-byte authority value, so the account is
+# 165 + 1 + 4 + 32 = 202 bytes. One extension, sampled; no
+# other extension layout is modeled here.
+TOKEN_2022_EXT_MINT_LEN = 202
+_MINT_CLOSE_AUTHORITY_TLV = 3
+
+
+def token_2022_ext_mint_bytes(mint_authority, close_authority,
+                              initialized=True):
+    """Exact modeled bytes of the extension mint. Pure."""
+    if initialized:
+        base = behavior.encode_mint({
+            "initialized": True, "decimals": behavior.DECIMALS,
+            "supply": 0, "mint_authority": mint_authority,
+            "freeze_authority": None})
+    else:
+        base = bytes(behavior.MINT_LEN)
+    return (base
+            + bytes(behavior.ACCOUNT_LEN - behavior.MINT_LEN)
+            + bytes([1 if initialized else 0])
+            + struct.pack("<HH", _MINT_CLOSE_AUTHORITY_TLV, 32)
+            + close_authority)
+
+
+def token_2022_extension_cases(payer_pubkey, mallory_pubkey):
+    """(name, instruction, data, accounts, expect_ok, reason,
+    model) rows for the MintCloseAuthority sequence. Pure:
+    accounts are (role, signer, writable) over the roles
+    ext_mint/payer/mallory, model is the exact ext_mint bytes
+    after the step or "closed". Expected outcomes are stated
+    here, never read back from the program: the extension
+    must be initialized before the mint, cannot be
+    re-initialized after, rotates only under its current
+    authority (SetAuthority type 6), and only the rotated
+    authority can close the zero-supply mint."""
+    def meta(role, signer=False, writable=False):
+        return (role, signer, writable)
+
+    def coption(pubkey):
+        return b"\x01" + pubkey
+
+    before = token_2022_ext_mint_bytes(
+        payer_pubkey, payer_pubkey, initialized=False)
+    live = token_2022_ext_mint_bytes(payer_pubkey, payer_pubkey)
+    rotated = token_2022_ext_mint_bytes(
+        payer_pubkey, mallory_pubkey)
+    return [
+        ("initialize_mint_close_authority",
+         "InitializeMintCloseAuthority",
+         bytes([25]) + coption(payer_pubkey),
+         [meta("ext_mint", writable=True)], True, None, before),
+        ("initialize_extension_mint", "InitializeMint2",
+         bytes([20, behavior.DECIMALS]) + payer_pubkey + b"\x00",
+         [meta("ext_mint", writable=True)], True, None, live),
+        ("reinitialize_mint_close_authority",
+         "InitializeMintCloseAuthority",
+         bytes([25]) + coption(mallory_pubkey),
+         [meta("ext_mint", writable=True)], False,
+         "extension cannot be initialized after the mint", live),
+        ("rotate_close_authority_wrong_authority",
+         "SetAuthority",
+         bytes([6, 6]) + coption(mallory_pubkey),
+         [meta("ext_mint", writable=True),
+          meta("mallory", signer=True)], False,
+         "signer is not the current close authority", live),
+        ("rotate_close_authority", "SetAuthority",
+         bytes([6, 6]) + coption(mallory_pubkey),
+         [meta("ext_mint", writable=True),
+          meta("payer", signer=True)], True, None, rotated),
+        ("close_mint_wrong_authority", "CloseAccount",
+         bytes([9]),
+         [meta("ext_mint", writable=True),
+          meta("payer", writable=True),
+          meta("payer", signer=True)], False,
+         "authority moved; the old authority cannot close "
+         "the mint", rotated),
+        ("close_mint_by_close_authority", "CloseAccount",
+         bytes([9]),
+         [meta("ext_mint", writable=True),
+          meta("payer", writable=True),
+          meta("mallory", signer=True)], True, None, "closed"),
+    ]
 
 
 def token_state_matches(model, actual):
@@ -811,20 +929,134 @@ def _preloaded_readback(url, program_id, fixture, pin, label):
     }
 
 
-def _token_leg(url, payer):
-    """Execute the pinned SPL Token ELF through the behavior
-    model on the validator.
+def _token_2022_extension_leg(url, payer, keys, keypairs):
+    """MintCloseAuthority sequence on the preloaded
+    Token-2022 ELF, exact bytes read back after every case.
+
+    keys/keypairs are the Token-2022 behavior roles (payer
+    and mallory already funded by _token_leg setup); the
+    extension mint is a separate deterministic throwaway.
+    The close destination is the payer role, whose lamports
+    must rise by exactly the closed mint's lamports (fees
+    are the validator payer's, not the role's)."""
+    program_id = behavior.TOKEN_2022_PROGRAM_ID
+    token_key = chain.b58decode(program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    ext_kp = Keypair(behavior.token_role_seed(
+        "ext-mint", program_id))
+    roles = {"ext_mint": ext_kp.pubkey, "payer": keys["payer"],
+             "mallory": keys["mallory"]}
+    rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                [TOKEN_2022_EXT_MINT_LEN])
+    sig, status = _send(url, payer, [payer, ext_kp], [(
+        system_key,
+        [(payer.pubkey, True, True),
+         (ext_kp.pubkey, True, True)],
+        struct.pack("<IQQ", 0, rent, TOKEN_2022_EXT_MINT_LEN)
+        + token_key)])
+    setup = [{"step": "create-ext-mint", "sig": sig,
+              "err": status.get("err"), "rent_lamports": rent}]
+    rows = []
+    dest_before_close = None
+    mint_lamports_before_close = None
+    for name, instruction, data, accounts, expect_ok, reason, \
+            model in token_2022_extension_cases(
+                keys["payer"], keys["mallory"]):
+        if name == "close_mint_by_close_authority":
+            dest_before_close = _read_account(
+                url, keys["payer"])[0]
+            mint_lamports_before_close = _read_account(
+                url, ext_kp.pubkey)[0]
+        resolved = [(roles[role], signer, writable)
+                    for role, signer, writable in accounts]
+        signers = [payer] + [keypairs[role]
+                             for role, signer, _w in accounts
+                             if signer]
+        sig, status = _send(url, payer, signers,
+                            [(token_key, resolved, data)])
+        err = status.get("err")
+        lamports, actual = _read_account(url, ext_kp.pubkey)
+        state_match = token_state_matches(
+            {"ext_mint": model}, {"ext_mint": actual})
+        rows.append({
+            "name": name,
+            "instruction": instruction,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "state_match": state_match,
+            "model_sha256": "closed" if model == "closed"
+                            else hashlib.sha256(
+                                model).hexdigest(),
+            "actual_sha256": None if actual is None
+                             else hashlib.sha256(
+                                 actual).hexdigest(),
+            "account_lamports": lamports,
+            "agree": (err is None) == expect_ok and state_match,
+            "evidence": _tx_evidence(url, sig),
+        })
+    dest_after = _read_account(url, keys["payer"])[0]
+    mint_lamports_after, mint_data_after = _read_account(
+        url, ext_kp.pubkey)
+    return {
+        "extension": "MintCloseAuthority",
+        "account_len": TOKEN_2022_EXT_MINT_LEN,
+        "mint_address": chain.b58encode(ext_kp.pubkey),
+        "setup": setup,
+        "cases": rows,
+        "mint_closed": mint_data_after is None
+                       and mint_lamports_after == 0,
+        "destination_lamports_delta":
+            None if dest_before_close is None
+            else dest_after - dest_before_close,
+        "mint_lamports_before_close":
+            mint_lamports_before_close,
+        "all_agree": all(s["err"] is None for s in setup)
+                     and all(r["agree"] for r in rows)
+                     and mint_data_after is None
+                     and mint_lamports_after == 0
+                     and dest_before_close is not None
+                     and dest_after - dest_before_close
+                     == mint_lamports_before_close,
+        "note": "one extension sampled on a zero-supply mint: "
+                "initialize-before-mint, re-initialize "
+                "refusal, authority rotation, wrong-authority "
+                "close refusal, close by the rotated "
+                "authority. Other extensions, extension "
+                "combinations, and closing a mint that ever "
+                "held supply are not exercised",
+    }
+
+
+def _token_leg(url, payer,
+               program_id=behavior.TOKEN_PROGRAM_ID,
+               fixture=TOKEN_FIXTURE, pin=TOKEN_ELF_SHA256,
+               label="SPL Token",
+               receipt_label="local validator pinned SPL Token "
+                             "(preload)",
+               mainnet_note="on mainnet the program sits "
+                            "under the upgradeable loader "
+                            "with no upgrade authority "
+                            "(receipt spl-token-2026-12-23)"):
+    """Execute a pinned token ELF through the behavior model
+    on the validator.
 
     The model (behavior.token_cases) is the same fixed
-    25-case sequence the LiteSVM behavior leg runs; here
-    each case is a signed validator transaction and the
-    mint/src/dst bytes are read back over RPC after every
-    case, refusals included, and compared byte for byte.
-    Returns (leg_dict, mint_pubkey) for the ATA leg."""
-    keys, cases = behavior.token_cases()
-    keypairs = {role: Keypair(behavior.token_role_seed(role))
+    25-case sequence the LiteSVM behavior leg runs for this
+    program id; here each case is a signed validator
+    transaction and the mint/src/dst bytes are read back
+    over RPC after every case, refusals included, and
+    compared byte for byte. Token-2022 additionally runs
+    the MintCloseAuthority extension sequence. Returns
+    (leg_dict, mint_pubkey) for the ATA leg."""
+    keys, cases = behavior.token_cases(program_id)
+    keypairs = {role: Keypair(behavior.token_role_seed(
+                    role, program_id))
                 for role in keys}
-    token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+    token_key = chain.b58decode(program_id)
     system_key = chain.b58decode(SYSTEM_PROGRAM)
     setup = []
     # Fund the two signer roles so CloseAccount has a live
@@ -882,27 +1114,30 @@ def _token_leg(url, payer):
     _lamports, mint_data = _read_account(url, keys["mint"])
     _lamports, src_data = _read_account(url, keys["src"])
     dst_lamports, dst_data = _read_account(url, keys["dst"])
+    extension = None
+    if program_id == behavior.TOKEN_2022_PROGRAM_ID:
+        extension = _token_2022_extension_leg(
+            url, payer, keys, keypairs)
     leg = _preloaded_readback(
-        url, behavior.TOKEN_PROGRAM_ID, TOKEN_FIXTURE,
-        TOKEN_ELF_SHA256,
-        "local validator pinned SPL Token (preload)")
+        url, program_id, fixture, pin, receipt_label)
     leg.update({
+        "label": label,
         "note": "preloaded into genesis state at the canonical "
                 "id, not deployed through the upgradeable "
                 "loader: the ELF is sBPF v0 and the current "
-                "upgradeable loader refuses pre-v3 deploys. On "
-                "mainnet the program sits under the upgradeable "
-                "loader with no upgrade authority (receipt "
-                "spl-token-2026-12-23); the preload wrapping "
-                "differs, the executed bytes are the pinned "
-                "bytes. The 25 cases are the fixed behavior-"
-                "model sample, compared byte for byte after "
-                "every case; not a proof over all inputs and "
-                "not an audit",
+                "upgradeable loader refuses pre-v3 deploys; "
+                + mainnet_note
+                + "; the preload wrapping differs, the "
+                "executed bytes are the pinned bytes. The 25 "
+                "cases are the fixed behavior-model sample, "
+                "compared byte for byte after every case; "
+                "not a proof over all inputs and not an audit",
         "setup": setup,
         "cases": rows,
         "all_agree": all(s["err"] is None for s in setup)
-                     and all(r["agree"] for r in rows),
+                     and all(r["agree"] for r in rows)
+                     and (extension is None
+                          or extension["all_agree"]),
         "final_mint": behavior.decode_mint(mint_data)
                       if mint_data else None,
         "final_src": behavior.decode_account(src_data)
@@ -910,22 +1145,33 @@ def _token_leg(url, payer):
         "dst_closed": dst_data is None and dst_lamports == 0,
         "mint_address": chain.b58encode(keys["mint"]),
     })
+    if extension is not None:
+        leg["extension"] = extension
     return leg, keys["mint"]
 
 
-def _ata_leg(url, payer, mint_pubkey):
-    """Create the canonical ATA for the token leg's mint.
+def _ata_leg(url, payer, mint_pubkey,
+             token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Create the canonical ATA for a token leg's mint.
 
-    The ATA program CPIs into SPL Token (account-size query
-    answered through return data, then initialize) and the
-    System program (createAccount); the invoke depths,
-    inner instructions, and return-data line in
-    getTransaction are the CPI evidence. A second plain
+    The ATA program CPIs into the mint's token program
+    (account-size query answered through return data, then
+    initialize) and the System program (createAccount); the
+    invoke depths, inner instructions, and return-data line
+    in getTransaction are the CPI evidence. A second plain
     Create must be refused and CreateIdempotent must succeed
-    without changing the account."""
+    without changing the account. Run for both token
+    programs: the Token-2022 mint here carries no
+    extensions, but the ATA program still initializes an
+    ImmutableOwner extension on the new account, so that
+    ATA is 170 bytes (165 base + account-type byte + TLV
+    header) against SPL Token's 165; the exact tail bytes
+    are modeled. ATAs for mints carrying extensions are
+    not exercised."""
     ata_key = chain.b58decode(ATA_PROGRAM_ID)
-    token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
-    address, bump = ata_address(payer.pubkey, mint_pubkey)
+    token_key = chain.b58decode(token_program_id)
+    address, bump = ata_address(payer.pubkey, mint_pubkey,
+                                token_program_id)
     accounts = [(payer.pubkey, True, True),
                 (address, False, True),
                 (payer.pubkey, False, False),
@@ -959,6 +1205,18 @@ def _ata_leg(url, payer, mint_pubkey):
         chain.b58encode(address),
         {"encoding": "base64", "commitment": "processed"}])["value"]
     create_cpi = rows[0]["evidence"]["cpi"]
+    # Exact modeled account bytes: the 165-byte base account,
+    # plus for Token-2022 the ImmutableOwner tail the ATA
+    # program initializes (account type 2, TLV type 7,
+    # length 0). SPL Token ATAs have no tail.
+    expected_tail = b""
+    if token_program_id == behavior.TOKEN_2022_PROGRAM_ID:
+        expected_tail = bytes([2]) + struct.pack("<HH", 7, 0)
+    expected_bytes = behavior.encode_account({
+        "initialized": True, "mint": mint_pubkey,
+        "owner": payer.pubkey, "amount": 0, "delegate": None,
+        "state": 1, "is_native": None, "delegated_amount": 0,
+        "close_authority": None}) + expected_tail
     leg = _preloaded_readback(
         url, ATA_PROGRAM_ID, ATA_FIXTURE, ATA_ELF_SHA256,
         "local validator pinned Associated Token (preload)")
@@ -968,11 +1226,13 @@ def _ata_leg(url, payer, mint_pubkey):
                 "loader: the ELF is sBPF v0 under the immutable "
                 "loader on mainnet (receipt associated-token-"
                 "2026-12-24) and the current upgradeable loader "
-                "refuses pre-v3 deploys. Create CPIs into SPL "
-                "Token and the System program at depth 2; the "
-                "token account-size answer arrives as return "
-                "data in the log. RecoverNested and Token-2022 "
-                "mints are not exercised; not an audit",
+                "refuses pre-v3 deploys. Create CPIs into the "
+                "mint's token program and the System program "
+                "at depth 2; the token account-size answer "
+                "arrives as return data in the log. "
+                "RecoverNested and ATAs for mints carrying "
+                "extensions are not exercised; not an audit",
+        "token_program_id": token_program_id,
         "ata_address": chain.b58encode(address),
         "ata_bump": bump,
         "owner": payer.address,
@@ -982,6 +1242,12 @@ def _ata_leg(url, payer, mint_pubkey):
         "account_lamports": lamports,
         "account_data_len": len(account_data)
                             if account_data else 0,
+        "expected_account_data_len": len(expected_bytes),
+        "account_extension_tail_hex":
+            account_data[behavior.ACCOUNT_LEN:].hex()
+            if account_data else None,
+        "expected_extension_tail_hex": expected_tail.hex(),
+        "account_bytes_match": account_data == expected_bytes,
         "decoded": decoded,
         "unchanged_after_refusal_and_idempotent":
             snapshots[0] == snapshots[1] == snapshots[2]
@@ -998,9 +1264,10 @@ def _ata_leg(url, payer, mint_pubkey):
                      and decoded["amount"] == 0
                      and decoded["state"] == 1
                      and (value or {}).get("owner")
-                         == behavior.TOKEN_PROGRAM_ID
+                         == token_program_id
                      and snapshots[0] == snapshots[1]
-                         == snapshots[2],
+                         == snapshots[2]
+                     and account_data == expected_bytes,
     })
     return leg
 
@@ -1241,9 +1508,9 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                    "--gossip-port", str(gossip_port),
                    "--account", payer.address,
                    str(tmp / "payer-account.json")]
-            # Genesis preload of the pinned Memo, SPL Token,
-            # and Associated Token bytes at their canonical
-            # ids, upgrades disabled; the upgradeable loader
+            # Genesis preload of the pinned Memo, token, and
+            # Associated Token bytes at their canonical ids,
+            # upgrades disabled; the upgradeable loader
             # refuses these v0 ELFs.
             for _label, program_id, fixture, _pin in \
                     PRELOADED_PROGRAMS:
@@ -1598,12 +1865,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                         "observed behavior on this backend, "
                         "not a permanent interface promise",
             }
-            # Pinned real Memo, SPL Token, and Associated
-            # Token ELFs, preloaded at their canonical ids at
-            # validator start, executed and tied back. The ATA
-            # leg creates the associated account for the mint
-            # the token leg initialized, so its CPI into SPL
-            # Token runs against live token state.
+            # Pinned real Memo, SPL Token, SPL Token-2022,
+            # and Associated Token ELFs, preloaded at their
+            # canonical ids at validator start, executed and
+            # tied back. Each ATA leg creates the associated
+            # account for the mint its token leg initialized,
+            # so its CPI into that token program runs against
+            # live token state.
             preload = (
                 "surfpool surfnet_setAccount cheatcode"
                 if backend == "surfpool" else
@@ -1612,8 +1880,29 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
             memo["preload"] = preload
             token, mint_pubkey = _token_leg(url, payer)
             token["preload"] = preload
+            token_2022, mint_2022_pubkey = _token_leg(
+                url, payer,
+                program_id=behavior.TOKEN_2022_PROGRAM_ID,
+                fixture=TOKEN_2022_FIXTURE,
+                pin=TOKEN_2022_ELF_SHA256,
+                label="SPL Token-2022",
+                receipt_label="local validator pinned SPL "
+                              "Token-2022 (preload)",
+                mainnet_note="on mainnet the program sits "
+                             "under the upgradeable loader "
+                             "with a live upgrade authority "
+                             "(receipt spl-token-2022-2026-"
+                             "12-26-behavior), so the local "
+                             "no-authority read is the "
+                             "preload wrapping, not mainnet "
+                             "immutability")
+            token_2022["preload"] = preload
             associated_token = _ata_leg(url, payer, mint_pubkey)
             associated_token["preload"] = preload
+            ata_2022 = _ata_leg(
+                url, payer, mint_2022_pubkey,
+                behavior.TOKEN_2022_PROGRAM_ID)
+            ata_2022["preload"] = preload
             # Per-transaction evidence where the backend
             # provides it: slot, fee, compute units, log tail
             # from getTransaction at confirmed commitment.
@@ -1723,7 +2012,9 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 "lifecycle": lifecycle,
                 "memo": memo,
                 "token": token,
+                "token_2022": token_2022,
                 "associated_token": associated_token,
+                "associated_token_2022": ata_2022,
             }
         finally:
             proc.terminate()
@@ -1734,6 +2025,68 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
             log.close()
 
 
+def _token_leg_ok(leg):
+    """Main-gate shape for a token leg. Pure. The extension
+    sub-leg, when present (Token-2022), must agree on all
+    seven cases and end with the mint closed and its
+    lamports moved to the destination."""
+    extension = leg.get("extension")
+    return bool(
+        leg.get("fixture_matches_pin")
+        and leg.get("all_agree")
+        and len(leg.get("cases", [])) == 25
+        and all(c.get("state_match")
+                for c in leg.get("cases", []))
+        and leg.get("tie_verdict") == "match"
+        and leg.get("receipt_verdict") == "fresh"
+        and (leg.get("readback") or {}).get(
+            "bytecode_sha256") == leg.get("pin_sha256")
+        and (leg.get("readback") or {}).get(
+            "upgrade_authority") is None
+        and leg.get("dst_closed")
+        and (extension is None or (
+            extension.get("all_agree")
+            and len(extension.get("cases", [])) == 7
+            and all(c.get("state_match")
+                    for c in extension.get("cases", []))
+            and extension.get("mint_closed")
+            and extension.get("destination_lamports_delta")
+            == extension.get("mint_lamports_before_close")
+            and extension.get("mint_lamports_before_close"))))
+
+
+def _ata_leg_ok(leg, token_program_id):
+    """Main-gate shape for an ATA leg against one token
+    program. Pure."""
+    return bool(
+        leg.get("fixture_matches_pin")
+        and leg.get("all_agree")
+        and leg.get("token_program_id") == token_program_id
+        and len(leg.get("cases", [])) == 3
+        and leg.get("tie_verdict") == "match"
+        and leg.get("receipt_verdict") == "fresh"
+        and (leg.get("readback") or {}).get(
+            "bytecode_sha256") == leg.get("pin_sha256")
+        and (leg.get("readback") or {}).get(
+            "upgrade_authority") is None
+        and leg.get("cpi_max_depth") == 2
+        and set(leg.get("cpi_inner_program_ids") or []) == {
+            token_program_id, SYSTEM_PROGRAM}
+        and len(leg.get("return_data") or []) == 1
+        and leg["return_data"][0].get("program_id")
+            == token_program_id
+        and leg.get("account_owner") == token_program_id
+        and leg.get("account_bytes_match")
+        and leg.get("account_data_len")
+            == leg.get("expected_account_data_len")
+        and leg.get("account_data_len") == (
+            behavior.ACCOUNT_LEN + 5
+            if token_program_id
+            == behavior.TOKEN_2022_PROGRAM_ID
+            else behavior.ACCOUNT_LEN)
+        and leg.get("unchanged_after_refusal_and_idempotent"))
+
+
 def main():
     out = run()
     print(json.dumps(out, indent=2))
@@ -1741,6 +2094,8 @@ def main():
     memo = out.get("memo") or {}
     token = out.get("token") or {}
     ata = out.get("associated_token") or {}
+    token_2022 = out.get("token_2022") or {}
+    ata_2022 = out.get("associated_token_2022") or {}
     ok = out.get("level") == "test-validator" \
         and out["receipt"]["elf_hash_matches"] \
         and out["receipt"]["authority_is_deployer"] \
@@ -1780,33 +2135,12 @@ def main():
             "bytecode_sha256") == memo.get("pin_sha256") \
         and (memo.get("readback") or {}).get(
             "upgrade_authority") is None \
-        and token.get("fixture_matches_pin") \
-        and token.get("all_agree") \
-        and len(token.get("cases", [])) == 25 \
-        and all(c.get("state_match")
-                for c in token.get("cases", [])) \
-        and token.get("tie_verdict") == "match" \
-        and token.get("receipt_verdict") == "fresh" \
-        and (token.get("readback") or {}).get(
-            "bytecode_sha256") == token.get("pin_sha256") \
-        and (token.get("readback") or {}).get(
-            "upgrade_authority") is None \
-        and token.get("dst_closed") \
-        and ata.get("fixture_matches_pin") \
-        and ata.get("all_agree") \
-        and len(ata.get("cases", [])) == 3 \
-        and ata.get("tie_verdict") == "match" \
-        and ata.get("receipt_verdict") == "fresh" \
-        and (ata.get("readback") or {}).get(
-            "bytecode_sha256") == ata.get("pin_sha256") \
-        and (ata.get("readback") or {}).get(
-            "upgrade_authority") is None \
-        and ata.get("cpi_max_depth") == 2 \
-        and set(ata.get("cpi_inner_program_ids") or []) == {
-            "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-            SYSTEM_PROGRAM} \
-        and len(ata.get("return_data") or []) == 1 \
-        and ata.get("unchanged_after_refusal_and_idempotent") \
+        and _token_leg_ok(token) \
+        and _token_leg_ok(token_2022) \
+        and (token_2022.get("extension") or {}) \
+        and _ata_leg_ok(ata, behavior.TOKEN_PROGRAM_ID) \
+        and _ata_leg_ok(ata_2022,
+                        behavior.TOKEN_2022_PROGRAM_ID) \
         and (out.get("backend") != "agave"
              or ((life.get("tx_evidence") or {}).get(
                      "settle", {}).get("compute_units")

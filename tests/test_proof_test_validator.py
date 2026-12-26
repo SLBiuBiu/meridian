@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import struct
 import sys
@@ -172,12 +173,16 @@ class TransactionShapeTest(unittest.TestCase):
 
     def test_token_and_ata_fixtures_are_pinned_deployed_bytes(self):
         # Pins are the hashes in the checked-in receipts
-        # (spl-token-2026-12-23, associated-token-2026-12-24);
-        # both ELFs are sBPF v0, which is why the legs preload
-        # instead of deploying through the upgradeable loader.
+        # (spl-token-2026-12-23,
+        # spl-token-2022-2026-12-26-behavior,
+        # associated-token-2026-12-24); every ELF is sBPF v0,
+        # which is why the legs preload instead of deploying
+        # through the upgradeable loader.
         for fixture, pin, size in (
                 (test_validator.TOKEN_FIXTURE,
                  test_validator.TOKEN_ELF_SHA256, 108600),
+                (test_validator.TOKEN_2022_FIXTURE,
+                 test_validator.TOKEN_2022_ELF_SHA256, 1382016),
                 (test_validator.ATA_FIXTURE,
                  test_validator.ATA_ELF_SHA256, 105032)):
             elf = fixture.read_bytes()
@@ -186,21 +191,51 @@ class TransactionShapeTest(unittest.TestCase):
             self.assertEqual(elf[0x30], 0)
         self.assertEqual(
             [p[0] for p in test_validator.PRELOADED_PROGRAMS],
-            ["memo", "spl-token", "associated-token"])
+            ["memo", "spl-token", "spl-token-2022",
+             "associated-token"])
+        self.assertEqual(
+            [p[1] for p in test_validator.PRELOADED_PROGRAMS],
+            [memo_bridge.MEMO_PROGRAM_ID,
+             behavior.TOKEN_PROGRAM_ID,
+             behavior.TOKEN_2022_PROGRAM_ID,
+             test_validator.ATA_PROGRAM_ID])
         self.assertEqual(test_validator.fixture_pin_mismatches(),
                          [])
+        # The Token-2022 pin is the checked-in receipt's pin,
+        # not a copy that can drift from it.
+        receipt = json.loads((
+            Path(__file__).resolve().parent.parent / "proof"
+            / "receipts"
+            / "spl-token-2022-2026-12-26-behavior.json"
+        ).read_text())
+        self.assertEqual(receipt["program_id"],
+                         behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            receipt["program"]["bytecode_sha256"],
+            test_validator.TOKEN_2022_ELF_SHA256)
+        self.assertEqual(receipt["program"]["bytecode_len"],
+                         1382016)
 
     def test_token_role_seeds_derive_model_keys(self):
         # The validator leg signs for the behavior model's
         # roles itself; the seeds must derive exactly the
         # pubkeys token_cases names, or the instruction data
         # (mint authority, account owner) points elsewhere.
-        keys, cases = behavior.token_cases()
-        self.assertEqual(len(cases), 25)
-        for role, pubkey in keys.items():
-            derived = test_validator.Keypair(
-                behavior.token_role_seed(role))
-            self.assertEqual(derived.pubkey, pubkey, role)
+        for program_id in (behavior.TOKEN_PROGRAM_ID,
+                           behavior.TOKEN_2022_PROGRAM_ID):
+            keys, cases = behavior.token_cases(program_id)
+            self.assertEqual(len(cases), 25)
+            for role, pubkey in keys.items():
+                derived = test_validator.Keypair(
+                    behavior.token_role_seed(role, program_id))
+                self.assertEqual(derived.pubkey, pubkey,
+                                 (program_id, role))
+        # The two programs' role keys are distinct, so the
+        # legs cannot share state by accident.
+        self.assertNotEqual(
+            behavior.token_cases()[0]["mint"],
+            behavior.token_cases(
+                behavior.TOKEN_2022_PROGRAM_ID)[0]["mint"])
 
     def test_token_state_matches(self):
         model = {"mint": b"m" * 82, "src": b"s" * 165,
@@ -230,6 +265,143 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertEqual(chain.b58encode(address), expected)
         self.assertEqual(bump, expected_bump)
         self.assertFalse(chain.is_on_curve(address))
+
+    def test_ata_address_token_2022_derivation(self):
+        owner = test_validator.Keypair(bytes([8]) * 32).pubkey
+        mint = test_validator.Keypair(bytes([9]) * 32).pubkey
+        address, bump = test_validator.ata_address(
+            owner, mint, behavior.TOKEN_2022_PROGRAM_ID)
+        expected, expected_bump = chain.find_program_address(
+            [owner,
+             chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+             mint],
+            test_validator.ATA_PROGRAM_ID)
+        self.assertEqual(chain.b58encode(address), expected)
+        self.assertEqual(bump, expected_bump)
+        # Same owner and mint under SPL Token is a different
+        # ATA: the token program seed separates them.
+        spl_address, _bump = test_validator.ata_address(
+            owner, mint)
+        self.assertNotEqual(address, spl_address)
+
+    def test_token_2022_extension_model_layout(self):
+        payer = bytes([11]) * 32
+        mallory = bytes([12]) * 32
+        before = test_validator.token_2022_ext_mint_bytes(
+            payer, payer, initialized=False)
+        live = test_validator.token_2022_ext_mint_bytes(
+            payer, payer)
+        rotated = test_validator.token_2022_ext_mint_bytes(
+            payer, mallory)
+        for raw in (before, live, rotated):
+            self.assertEqual(
+                len(raw),
+                test_validator.TOKEN_2022_EXT_MINT_LEN)
+            # Padding between base mint and account type.
+            self.assertEqual(raw[82:165], bytes(83))
+            # TLV header: type 3 (MintCloseAuthority), len 32.
+            self.assertEqual(
+                struct.unpack_from("<HH", raw, 166), (3, 32))
+        # Account type byte flips only at mint initialization.
+        self.assertEqual(before[165], 0)
+        self.assertEqual(live[165], 1)
+        self.assertEqual(before[:82], bytes(82))
+        decoded = behavior.decode_mint(live[:82])
+        self.assertEqual(decoded["supply"], 0)
+        self.assertEqual(decoded["decimals"], behavior.DECIMALS)
+        self.assertTrue(decoded["initialized"])
+        self.assertIsNone(decoded["freeze_authority"])
+        # Rotation moves only the TLV value, nothing else.
+        self.assertEqual(live[:170], rotated[:170])
+        self.assertEqual(live[170:], payer)
+        self.assertEqual(rotated[170:], mallory)
+
+    def test_token_2022_extension_cases_shape(self):
+        payer = bytes([11]) * 32
+        mallory = bytes([12]) * 32
+        cases = test_validator.token_2022_extension_cases(
+            payer, mallory)
+        self.assertEqual(
+            [c[0] for c in cases],
+            ["initialize_mint_close_authority",
+             "initialize_extension_mint",
+             "reinitialize_mint_close_authority",
+             "rotate_close_authority_wrong_authority",
+             "rotate_close_authority",
+             "close_mint_wrong_authority",
+             "close_mint_by_close_authority"])
+        self.assertEqual([c[4] for c in cases],
+                         [True, True, False, False, True,
+                          False, True])
+        # Every refusal leaves the modeled bytes untouched;
+        # the sequence ends closed.
+        for (_name, _ix, _data, _accts, ok, _reason,
+             model), prev in zip(cases[1:], cases,
+                                 strict=False):
+            if not ok:
+                self.assertEqual(model, prev[6])
+        self.assertEqual(cases[-1][6], "closed")
+        # Instruction discriminators: 25 init close authority,
+        # 20 InitializeMint2, 6 SetAuthority (type 6), 9 close.
+        self.assertEqual([c[2][0] for c in cases],
+                         [25, 20, 25, 6, 6, 9, 9])
+        self.assertEqual(cases[3][2][1], 6)
+        self.assertEqual(cases[4][2][1], 6)
+
+    def test_leg_gate_helpers(self):
+        pin = "ab" * 32
+        leg = {
+            "fixture_matches_pin": True, "all_agree": True,
+            "cases": [{"state_match": True}] * 25,
+            "tie_verdict": "match",
+            "receipt_verdict": "fresh", "pin_sha256": pin,
+            "readback": {"bytecode_sha256": pin,
+                         "upgrade_authority": None},
+            "dst_closed": True}
+        self.assertTrue(test_validator._token_leg_ok(leg))
+        ext = {"all_agree": True,
+               "cases": [{"state_match": True}] * 7,
+               "mint_closed": True,
+               "destination_lamports_delta": 100,
+               "mint_lamports_before_close": 100}
+        self.assertTrue(test_validator._token_leg_ok(
+            {**leg, "extension": ext}))
+        # A closed mint whose lamports did not move, or a
+        # case whose bytes drifted, fails the gate.
+        self.assertFalse(test_validator._token_leg_ok(
+            {**leg, "extension": {
+                **ext, "destination_lamports_delta": 99}}))
+        self.assertFalse(test_validator._token_leg_ok(
+            {**leg, "extension": {
+                **ext,
+                "cases": [{"state_match": False}] * 7}}))
+        ata = {
+            "fixture_matches_pin": True, "all_agree": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "cases": [{}] * 3, "tie_verdict": "match",
+            "receipt_verdict": "fresh", "pin_sha256": pin,
+            "readback": {"bytecode_sha256": pin,
+                         "upgrade_authority": None},
+            "cpi_max_depth": 2,
+            "cpi_inner_program_ids": [
+                behavior.TOKEN_2022_PROGRAM_ID,
+                test_validator.SYSTEM_PROGRAM],
+            "return_data": [{
+                "program_id":
+                    behavior.TOKEN_2022_PROGRAM_ID}],
+            "account_owner": behavior.TOKEN_2022_PROGRAM_ID,
+            "account_bytes_match": True,
+            "account_data_len": behavior.ACCOUNT_LEN + 5,
+            "expected_account_data_len":
+                behavior.ACCOUNT_LEN + 5,
+            "unchanged_after_refusal_and_idempotent": True}
+        self.assertTrue(test_validator._ata_leg_ok(
+            ata, behavior.TOKEN_2022_PROGRAM_ID))
+        # The same leg claimed against SPL Token fails: CPI
+        # target and owner are Token-2022.
+        self.assertFalse(test_validator._ata_leg_ok(
+            ata, behavior.TOKEN_PROGRAM_ID))
 
     def test_cpi_log_evidence(self):
         logs = [
@@ -393,6 +565,63 @@ class TestValidatorIntegrationTest(unittest.TestCase):
         self.assertEqual(ata["decoded"]["state"], 1)
         self.assertTrue(
             ata["unchanged_after_refusal_and_idempotent"])
+        token_2022 = out["token_2022"]
+        self.assertTrue(
+            test_validator._token_leg_ok(token_2022), token_2022)
+        self.assertEqual(token_2022["program_id"],
+                         behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(token_2022["elf_bytes"], 1382016)
+        self.assertEqual(token_2022["sbpf_version"], 0)
+        self.assertFalse(token_2022["loader_deploy_attempted"])
+        self.assertEqual(
+            token_2022["readback"]["bytecode_sha256"],
+            test_validator.TOKEN_2022_ELF_SHA256)
+        # Local preload authority read is none; mainnet has a
+        # live authority (the note must say so).
+        self.assertIsNone(
+            token_2022["readback"]["upgrade_authority"])
+        self.assertIn("live upgrade authority",
+                      token_2022["note"])
+        self.assertEqual(token_2022["final_mint"]["supply"],
+                         1_000_000)
+        self.assertEqual(token_2022["final_src"]["amount"],
+                         1_000_000)
+        extension = token_2022["extension"]
+        self.assertTrue(extension["all_agree"], extension)
+        self.assertEqual(len(extension["cases"]), 7)
+        self.assertTrue(all(
+            c["state_match"] for c in extension["cases"]))
+        self.assertEqual(
+            [c["actual_ok"] for c in extension["cases"]],
+            [True, True, False, False, True, False, True])
+        self.assertTrue(extension["mint_closed"])
+        self.assertGreater(
+            extension["mint_lamports_before_close"], 0)
+        self.assertEqual(
+            extension["destination_lamports_delta"],
+            extension["mint_lamports_before_close"])
+        ata_2022 = out["associated_token_2022"]
+        self.assertTrue(test_validator._ata_leg_ok(
+            ata_2022, behavior.TOKEN_2022_PROGRAM_ID), ata_2022)
+        self.assertEqual(
+            set(ata_2022["cpi_inner_program_ids"]),
+            {behavior.TOKEN_2022_PROGRAM_ID,
+             test_validator.SYSTEM_PROGRAM})
+        self.assertEqual(
+            ata_2022["return_data"][0]["program_id"],
+            behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(ata_2022["account_owner"],
+                         behavior.TOKEN_2022_PROGRAM_ID)
+        # 170, not 165: ATA initializes ImmutableOwner on
+        # Token-2022 accounts even for an extension-free mint.
+        self.assertEqual(ata_2022["account_data_len"],
+                         behavior.ACCOUNT_LEN + 5)
+        self.assertEqual(
+            ata_2022["account_extension_tail_hex"],
+            "0207000000")
+        self.assertTrue(ata_2022["account_bytes_match"])
+        self.assertNotEqual(ata_2022["ata_address"],
+                            ata["ata_address"])
 
 
 if __name__ == "__main__":
