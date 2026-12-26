@@ -1024,3 +1024,6 @@ Validator: Token-2022 RecoverNested leg, wrong-token-program refusal both legs. 
 
 ## 2026-12-26 iteration 11
 Validator: multisig authority legs both token programs, over-threshold initialization accepted and funds immovable. Bridge: overlay checker completeness proved, exact byte-map decision, equivalence not proved. Receipt: Marinade Finance fifteenth, verified fresh, no verified build record. 481 tests.
+
+## 2026-12-26 iteration 12
+Validator: multisig mint/freeze authority legs both token programs, freeze survives mint rotation. Bridge: Memo signer matrix completed, overlay equivalence relation proved, equivalence not proved. Receipt: Phoenix v1 sixteenth, verified fresh, no verified build record. 491 tests.
