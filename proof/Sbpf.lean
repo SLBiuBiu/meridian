@@ -49,6 +49,11 @@
   complete bounded execution kernel-decided against the
   interpreter trace (proof/sbpf_whole_text.py); one input's
   execution agreeing is still not equivalence for all inputs.
+  runTraceFuel / packTrace extend the decided executions to
+  the signed valid and invalid-data paths, sol_log_ reached
+  in both, outcome and exact pc trace decided in one pass
+  each (proof/sbpf_signed.py); two more inputs agreeing
+  exactly is still not equivalence.
   No CPI, no CU metering, stack-gap
   accesses are not faulted (matching the interpreter's stated
   limits).
@@ -1019,6 +1024,113 @@ theorem replayTrace_traceFuel (prog : Prog) :
               rw [htf] at this
               exact this
 
+/-- One-pass execution returning the outcome and the pc
+    trace together. The signed Memo paths run to roughly
+    fifteen thousand steps, so kernel-deciding the outcome
+    and the trace as two executions (`runFuel` and
+    `traceFuel` separately, let alone a replay) pays the
+    step cost two or three times; this is the same
+    execution once, and the two theorems below tie its
+    projections to `runFuel` and `traceFuel` exactly, so
+    nothing about the convention changes. -/
+def runTraceFuel (prog : Prog) :
+    Nat → State → Outcome × List Nat
+  | 0, s => (.running s, [])
+  | n + 1, s =>
+      match step prog s with
+      | .running s' =>
+          let r := runTraceFuel prog n s'
+          (r.1, s.pc :: r.2)
+      | o => (o, [s.pc])
+
+theorem runTraceFuel_fst (prog : Prog) :
+    ∀ (n : Nat) (s : State),
+      (runTraceFuel prog n s).1 = runFuel prog n s := by
+  intro n
+  induction n with
+  | zero => intro s; rfl
+  | succ n ih =>
+      intro s
+      cases hstep : step prog s with
+      | running s' =>
+          simp [runTraceFuel, runFuel, hstep, ih s']
+      | halted r0 s' =>
+          simp [runTraceFuel, runFuel, hstep]
+      | fault f s' =>
+          simp [runTraceFuel, runFuel, hstep]
+
+theorem runTraceFuel_snd (prog : Prog) :
+    ∀ (n : Nat) (s : State),
+      (runTraceFuel prog n s).2 = traceFuel prog n s := by
+  intro n
+  induction n with
+  | zero => intro s; rfl
+  | succ n ih =>
+      intro s
+      cases hstep : step prog s with
+      | running s' =>
+          simp [runTraceFuel, traceFuel, hstep, ih s']
+      | halted r0 s' =>
+          simp [runTraceFuel, traceFuel, hstep]
+      | fault f s' =>
+          simp [runTraceFuel, traceFuel, hstep]
+
+/-- Pack a pc trace into one natural, least significant
+    digit first: `p :: ps` packs to `p + base * pack ps`.
+    A fifteen-thousand-pc trace as a list literal is fine
+    for the elaborator but comparing it kernel-side walks
+    the list; the packed form is one bignum literal, the
+    same representation choice as the packed text. With
+    every pc below `base` and the length pinned separately,
+    packing is injective (`packTrace_inj`), so a decided
+    packed equality plus a decided length and pc bound is
+    exact trace equality, not a hash: no collision case
+    exists to label. -/
+def packTrace (base : Nat) : List Nat → Nat
+  | [] => 0
+  | p :: ps => p + base * packTrace base ps
+
+theorem packTrace_inj {base : Nat} (hbase : 0 < base) :
+    ∀ {l1 l2 : List Nat}, l1.length = l2.length →
+      (∀ p ∈ l1, p < base) → (∀ p ∈ l2, p < base) →
+      packTrace base l1 = packTrace base l2 → l1 = l2 := by
+  intro l1
+  induction l1 with
+  | nil =>
+      intro l2 hlen _ _ _
+      cases l2 with
+      | nil => rfl
+      | cons q qs => simp at hlen
+  | cons p ps ih =>
+      intro l2 hlen hb1 hb2 hpack
+      cases l2 with
+      | nil => simp at hlen
+      | cons q qs =>
+          have hp : p < base := hb1 p (by simp)
+          have hq : q < base := hb2 q (by simp)
+          have hlen' : ps.length = qs.length := by
+            simpa using hlen
+          have hmod : p = q := by
+            have h := congrArg (· % base) hpack
+            simp only [packTrace] at h
+            rw [Nat.add_mul_mod_self_left,
+              Nat.add_mul_mod_self_left,
+              Nat.mod_eq_of_lt hp, Nat.mod_eq_of_lt hq] at h
+            exact h
+          have hdiv :
+              packTrace base ps = packTrace base qs := by
+            have h := congrArg (· / base) hpack
+            simp only [packTrace] at h
+            rw [Nat.add_mul_div_left _ _ hbase,
+              Nat.add_mul_div_left _ _ hbase,
+              Nat.div_eq_of_lt hp, Nat.div_eq_of_lt hq] at h
+            simpa using h
+          have htail : ps = qs := ih hlen'
+            (fun x hx => hb1 x (List.mem_cons_of_mem p hx))
+            (fun x hx => hb2 x (List.mem_cons_of_mem q hx))
+            hdiv
+          rw [hmod, htail]
+
 /-- Byte `off` of a little-endian packed byte string held as
     one natural number. Packing is a representation choice
     for kernel checking over a whole .text / image / input:
@@ -1207,6 +1319,924 @@ theorem packedMem_zero {image input imageLen inputLen a : Nat}
     (hin : ¬ (inputBase ≤ a ∧ a < inputBase + inputLen)) :
     packedMem image input imageLen inputLen a = 0 := by
   simp [packedMem, himg, hin]
+
+
+
+/- Kernel-executable representation of the same semantics.
+    The packed whole-text form decides the 565-step unsigned
+    execution, but a signed Memo execution is roughly fifteen
+    thousand steps: kernel reduction over function-valued
+    registers/memory and 58-75 KB packed naturals retains
+    gigabytes before it finishes (measured: the signed-valid
+    execution OOMs the kernel checker, and even 1,000 steps
+    of it take ~45 s of kernel time). This layer is the same
+    step function over data-only state -- registers as an
+    11-element list, memory writes as an overlay entry list
+    over a paged initial memory, text as paged packed slots
+    -- and the simulation theorems below prove it step-,
+    outcome- and trace-equivalent to `step` / `runFuel` /
+    `traceFuel` above. Kernel-deciding a signed execution
+    here, in checkpointed chunks, therefore decides it in
+    the semantics model; the chunking and the paged literal
+    encoding are representation choices, labelled in the
+    receipt, not new semantics. -/
+
+/-- Paged byte read: pageSize-byte pages packed as naturals. -/
+def pagedByte (pages : List Nat) (pageSize off : Nat) : Nat :=
+  packedByte (pages.getD (off / pageSize) 0) (off % pageSize)
+
+/-- Paged slot read: slotsPerPage 8-byte slots per page. -/
+def pagedSlot (pages : List Nat) (slotsPerPage pc : Nat) :
+    List Nat :=
+  toBytes 8 ((pages.getD (pc / slotsPerPage) 0
+    >>> (64 * (pc % slotsPerPage))) % 2 ^ 64)
+
+structure FProg where
+  textPages : List Nat
+  slotsPerPage : Nat
+  slotCount : Nat
+  syscalls : List (Nat × Syscall)
+  textOffset : Nat
+  imageLen : Nat
+  textLen : Nat
+
+def fInsnAt (fp : FProg) (pc : Nat) : Option Insn :=
+  if pc < fp.slotCount then
+    some (decodeSlot (pagedSlot fp.textPages fp.slotsPerPage pc)
+      (pagedSlot fp.textPages fp.slotsPerPage (pc + 1)))
+  else none
+
+def fSyscallAt : List (Nat × Syscall) → Nat → Option Syscall
+  | [], _ => none
+  | (p, sys) :: rest, pc =>
+      if p = pc then some sys else fSyscallAt rest pc
+
+/-- One overlay write entry: address, size, bytes. -/
+abbrev FEntry := Nat × Nat × List Nat
+
+/-- Overlay writes bucketed by 4 GiB region index, newest
+    entry first in each bucket. -/
+abbrev FWrites := List FEntry
+
+def fScanEntries (entries : List FEntry) (fallback : Nat)
+    (addr : Nat) : Nat :=
+  match entries with
+  | [] => fallback
+  | (a, sz, bs) :: rest =>
+      if a ≤ addr && addr < a + sz then
+        (bs.getD (addr - a) 0) % 256
+      else fScanEntries rest fallback addr
+
+def fMemByte (entries : FWrites) (base : Nat → Nat)
+    (addr : Nat) : Nat :=
+  fScanEntries entries (base addr) addr
+
+def fInsertWrite (entries : FWrites) (addr : Nat)
+    (bs : List Nat) : FWrites :=
+  (addr, bs.length, bs) :: entries
+
+structure FState where
+  regs : List Nat
+  pc : Nat
+  stack : List Frame
+  writes : FWrites
+  baseMem : Nat → Nat
+  regions : List Region
+  logs : List (List Nat)
+  returnData : List Nat
+
+inductive FOutcome where
+  | running (s : FState)
+  | halted (r0 : Nat) (s : FState)
+  | fault (f : Fault) (s : FState)
+
+def fReg (s : FState) (i : Nat) : Nat := s.regs.getD i 0
+
+def fSetReg (s : FState) (i v : Nat) : FState :=
+  { s with regs := s.regs.set i v }
+
+def fMem (s : FState) : Nat → Nat :=
+  fun addr => fMemByte s.writes s.baseMem addr
+
+def fLoadStep (s : FState) (size dst addr : Nat) : FOutcome :=
+  if accessOk s.regions addr size false then
+    .running { fSetReg s dst (readBytes (fMem s) addr size) with
+      pc := s.pc + 1 }
+  else .fault (.unmappedRead addr size) s
+
+def fStoreStep (s : FState) (size addr value : Nat) : FOutcome :=
+  if accessOk s.regions addr size true then
+    .running { s with
+      writes := fInsertWrite s.writes addr (toBytes size value)
+      pc := s.pc + 1 }
+  else if accessOk s.regions addr size false then
+    .fault (.roWrite addr) s
+  else .fault (.unmappedWrite addr size) s
+
+def fWriteBytes (s : FState) (addr : Nat) (bs : List Nat) :
+    FState :=
+  { s with writes := fInsertWrite s.writes addr bs }
+
+def fSyscallStep (s : FState) (sys : Syscall) : FOutcome :=
+  let next (s' : FState) : FOutcome :=
+    .running { s' with pc := s.pc + 1 }
+  match sys with
+  | .abort => .fault .abort s
+  | .unknown hash => .fault (.unknownSyscall hash) s
+  | .log =>
+      if accessOk s.regions (fReg s 1) (fReg s 2) false then
+        next (fSetReg { s with
+          logs := s.logs ++ [readList (fMem s) (fReg s 1)
+            (fReg s 2)] } 0 0)
+      else .fault (.unmappedRead (fReg s 1) (fReg s 2)) s
+  | .log64 =>
+      next (fSetReg { s with
+        logs := s.logs ++ [[fReg s 1, fReg s 2, fReg s 3,
+          fReg s 4, fReg s 5]] } 0 0)
+  | .logPubkey =>
+      if accessOk s.regions (fReg s 1) 32 false then
+        next (fSetReg { s with
+          logs := s.logs ++ [readList (fMem s) (fReg s 1) 32] }
+          0 0)
+      else .fault (.unmappedRead (fReg s 1) 32) s
+  | .memcpy | .memmove =>
+      if accessOk s.regions (fReg s 2) (fReg s 3) false
+          && accessOk s.regions (fReg s 1) (fReg s 3) true then
+        next (fSetReg (fWriteBytes s (fReg s 1)
+            (readList (fMem s) (fReg s 2) (fReg s 3)))
+          0 (fReg s 1))
+      else .fault (.unmappedWrite (fReg s 1) (fReg s 3)) s
+  | .memset =>
+      if accessOk s.regions (fReg s 1) (fReg s 3) true then
+        next (fSetReg (fWriteBytes s (fReg s 1)
+            (List.replicate (fReg s 3) (fReg s 2 % 256)))
+          0 (fReg s 1))
+      else .fault (.unmappedWrite (fReg s 1) (fReg s 3)) s
+  | .memcmp =>
+      if accessOk s.regions (fReg s 1) (fReg s 3) false
+          && accessOk s.regions (fReg s 2) (fReg s 3) false then
+        let a := readList (fMem s) (fReg s 1) (fReg s 3)
+        let b := readList (fMem s) (fReg s 2) (fReg s 3)
+        next (fSetReg s 0
+          (if a = b then 0 else if b < a then 1 else mask64))
+      else .fault (.unmappedRead (fReg s 1) (fReg s 3)) s
+  | .setReturnData =>
+      if accessOk s.regions (fReg s 1) (fReg s 2) false then
+        next (fSetReg { s with
+          returnData := readList (fMem s) (fReg s 1)
+            (fReg s 2) } 0 0)
+      else .fault (.unmappedRead (fReg s 1) (fReg s 2)) s
+  | .getReturnData =>
+      let take := min (fReg s 2) s.returnData.length
+      if accessOk s.regions (fReg s 1) take true then
+        next (fSetReg (fWriteBytes s (fReg s 1)
+            (s.returnData.take take))
+          0 s.returnData.length)
+      else .fault (.unmappedWrite (fReg s 1) take) s
+
+def fCallTo (s : FState) (target : Nat) : FOutcome :=
+  if maxCallDepth ≤ s.stack.length then .fault .callDepth s
+  else
+    let frame : Frame := {
+      retPc := s.pc + 1
+      saved6 := fReg s 6
+      saved7 := fReg s 7
+      saved8 := fReg s 8
+      saved9 := fReg s 9
+      saved10 := fReg s 10 }
+    .running { fSetReg s 10
+        (fReg s 10 + stackFrame + stackGap) with
+      pc := target
+      stack := frame :: s.stack }
+
+def fStep (fp : FProg) (s : FState) : FOutcome :=
+  match fInsnAt fp s.pc with
+  | none => .fault (.pcOutOfText s.pc) s
+  | some insn =>
+    match insn with
+    | .unsupported op => .fault (.unsupportedOpcode op) s
+    | .exit =>
+        match s.stack with
+        | [] => .halted (fReg s 0) s
+        | frame :: rest =>
+            let s1 := fSetReg s 6 frame.saved6
+            let s2 := fSetReg s1 7 frame.saved7
+            let s3 := fSetReg s2 8 frame.saved8
+            let s4 := fSetReg s3 9 frame.saved9
+            let s5 := fSetReg s4 10 frame.saved10
+            .running { s5 with pc := frame.retPc, stack := rest }
+    | .alu wide code dst src imm useReg =>
+        if code = 8 then
+          let mask := if wide then mask64 else mask32
+          .running { fSetReg s dst
+              ((mask + 1 - fReg s dst % (mask + 1))
+                % (mask + 1)) with pc := s.pc + 1 }
+        else
+          let operand := if useReg then fReg s src else u64 imm
+          match aluOp wide code (fReg s dst) operand with
+          | none => .fault (.unsupportedAlu code) s
+          | some value =>
+              let mask := if wide then mask64 else mask32
+              .running { fSetReg s dst (value % (mask + 1)) with
+                pc := s.pc + 1 }
+    | .jump code dst src imm off useReg =>
+        let operand := if useReg then fReg s src else u64 imm
+        match jumpTaken code (fReg s dst) operand with
+        | none => .fault (.unsupportedJump code) s
+        | some false => .running { s with pc := s.pc + 1 }
+        | some true =>
+            match relPc s.pc off with
+            | none => .fault .badJump s
+            | some target => .running { s with pc := target }
+    | .load size dst src off =>
+        fLoadStep s size dst ((fReg s src : Int) + off).toNat
+    | .storeImm size dst off imm =>
+        fStoreStep s size ((fReg s dst : Int) + off).toNat
+          (u64 imm)
+    | .storeReg size dst src off =>
+        fStoreStep s size ((fReg s dst : Int) + off).toNat
+          (fReg s src)
+    | .lddw dst imm64 =>
+        .running { fSetReg s dst (imm64 % 2 ^ 64) with
+          pc := s.pc + 2 }
+    | .callImm imm =>
+        match fSyscallAt fp.syscalls s.pc with
+        | some sys => fSyscallStep s sys
+        | none =>
+            match relPc s.pc imm with
+            | none => .fault .badJump s
+            | some target => fCallTo s target
+    | .callx reg =>
+        let target := fReg s reg
+        if programBase ≤ target
+            ∧ target < programBase + fp.imageLen then
+          fCallTo s ((target - programBase - fp.textOffset) / 8)
+        else if target < fp.textLen then
+          fCallTo s (target / 8)
+        else .fault (.badCallx target) s
+
+def runFastTraceFuel (fp : FProg) :
+    Nat → FState → FOutcome × List Nat
+  | 0, s => (.running s, [])
+  | n + 1, s =>
+      match fStep fp s with
+      | .running s' =>
+          let r := runFastTraceFuel fp n s'
+          (r.1, s.pc :: r.2)
+      | o => (o, [s.pc])
+
+/-- Paged initial memory: image pages at programBase, input
+    pages at inputBase, zero elsewhere. -/
+def pagedMem (imagePages inputPages : List Nat)
+    (pageSize imageLen inputLen : Nat) : Nat → Nat :=
+  fun a =>
+    if programBase ≤ a && a < programBase + imageLen then
+      pagedByte imagePages pageSize (a - programBase)
+    else if inputBase ≤ a && a < inputBase + inputLen then
+      pagedByte inputPages pageSize (a - inputBase)
+    else 0
+
+def fInitState (imageLen inputLen : Nat) (baseMem : Nat → Nat)
+    (entryPc : Nat) : FState where
+  regs := [0, inputBase, 0, 0, 0, 0, 0, 0, 0, 0,
+    stackBase + stackFrame]
+  pc := entryPc
+  stack := []
+  writes := []
+  baseMem := baseMem
+  regions := [
+    (programBase, imageLen, false),
+    (stackBase,
+      stackFrame + maxCallDepth * (stackFrame + stackGap), true),
+    (heapBase, heapSize, true),
+    (inputBase, inputLen, true)]
+  logs := []
+  returnData := []
+
+/-- Abstraction of a fast program into the semantics `Prog`:
+    same instruction decode, syscall table and geometry. -/
+def absProg (fp : FProg) : Prog where
+  insnAt := fInsnAt fp
+  syscallAt := fSyscallAt fp.syscalls
+  textOffset := fp.textOffset
+  imageLen := fp.imageLen
+  textLen := fp.textLen
+
+/-- Abstraction of a fast state into the semantics `State`:
+    registers read by list index, memory is the overlay
+    scan over the paged base memory. -/
+def absState (s : FState) : State where
+  regs := fun i => fReg s i
+  pc := s.pc
+  stack := s.stack
+  mem := fMem s
+  regions := s.regions
+  logs := s.logs
+  returnData := s.returnData
+
+def absOutcome : FOutcome → Outcome
+  | .running s => .running (absState s)
+  | .halted r0 s => .halted r0 (absState s)
+  | .fault f s => .fault f (absState s)
+
+theorem getD_set (regs : List Nat) (i v j : Nat)
+    (hi : i < regs.length) :
+    (regs.set i v).getD j 0
+      = if j = i then v else regs.getD j 0 := by
+  induction regs generalizing i j with
+  | nil => simp at hi
+  | cons x xs ih =>
+      cases i with
+      | zero =>
+          cases j with
+          | zero => simp [List.set, List.getD]
+          | succ j => simp [List.set, List.getD]
+      | succ i =>
+          cases j with
+          | zero => simp [List.set, List.getD]
+          | succ j =>
+              have hi' : i < xs.length := by
+                simpa using hi
+              have h := ih i j hi'
+              simp only [List.set, List.getD,
+                List.getElem?_cons_succ] at h ⊢
+              by_cases hji : j = i <;> simp [hji] at h ⊢
+                <;> exact h
+
+theorem absState_fSetReg {s : FState} {i v : Nat}
+    (hlen : s.regs.length = 11) (hi : i < 11) :
+    absState (fSetReg s i v) = setReg (absState s) i v := by
+  have hi' : i < s.regs.length := by omega
+  unfold absState fSetReg setReg fReg
+  congr 1
+  funext j
+  exact getD_set s.regs i v j hi'
+
+theorem writeBytes_pointwise (mem : Nat → Nat) (a : Nat)
+    (bs : List Nat) (addr : Nat) :
+    writeBytes mem a bs addr
+      = if a ≤ addr ∧ addr < a + bs.length then
+          (bs.getD (addr - a) 0) % 256
+        else mem addr := by
+  induction bs generalizing a with
+  | nil =>
+      have h : ¬ (a ≤ addr ∧ addr < a + ([] : List Nat).length) := by
+        simp
+      rw [ite_eq_right h]
+      simp [writeBytes]
+  | cons b rest ih =>
+      by_cases haddr : addr = a
+      · subst haddr
+        simp [writeBytes, List.getD]
+      · have h1 : writeBytes mem a (b :: rest) addr
+            = writeBytes mem (a + 1) rest addr := by
+          simp [writeBytes, haddr]
+        rw [h1, ih (a + 1)]
+        by_cases hrange : a ≤ addr ∧ addr < a + (b :: rest).length
+        · have hrange' : a + 1 ≤ addr
+              ∧ addr < a + 1 + rest.length := by
+            simp only [List.length_cons] at hrange
+            omega
+          rw [ite_eq_left hrange, ite_eq_left hrange']
+          have hidx : addr - a = (addr - (a + 1)) + 1 := by
+            omega
+          rw [hidx]
+          simp [List.getD]
+        · have hrange' : ¬ (a + 1 ≤ addr
+              ∧ addr < a + 1 + rest.length) := by
+            intro h
+            apply hrange
+            simp only [List.length_cons]
+            omega
+          rw [ite_eq_right hrange, ite_eq_right hrange']
+
+/-- Overlay insert is exactly a semantics memory write. -/
+theorem fMem_fWriteBytes (s : FState) (addr : Nat)
+    (bs : List Nat) :
+    fMem (fWriteBytes s addr bs)
+      = writeBytes (fMem s) addr bs := by
+  funext a
+  unfold fMem fWriteBytes fInsertWrite fMemByte
+  rw [writeBytes_pointwise]
+  simp only [fScanEntries]
+  by_cases h : addr ≤ a ∧ a < addr + bs.length
+  · rw [ite_eq_left h]
+    have hb : (addr ≤ a && a < addr + bs.length) = true := by
+      simp [h]
+    rw [hb]
+    rfl
+  · rw [ite_eq_right h]
+    have hb : (addr ≤ a && a < addr + bs.length) = false := by
+      by_cases h1 : addr ≤ a <;> by_cases h2 : a < addr + bs.length
+      · exact absurd ⟨h1, h2⟩ h
+      · simp [h2]
+      · simp [h1]
+      · simp [h1]
+    rw [hb]
+    rfl
+
+theorem fMem_fSetReg (s : FState) (i v : Nat) :
+    fMem (fSetReg s i v) = fMem s := rfl
+
+theorem fMem_insertWrite (s : FState) (addr : Nat)
+    (bs : List Nat) :
+    fMem { s with writes := fInsertWrite s.writes addr bs }
+      = writeBytes (fMem s) addr bs :=
+  fMem_fWriteBytes s addr bs
+
+theorem absState_fWriteBytes (s : FState) (addr : Nat)
+    (bs : List Nat) :
+    absState (fWriteBytes s addr bs)
+      = { absState s with
+          mem := writeBytes (absState s).mem addr bs } := by
+  unfold absState
+  congr 1
+  exact fMem_fWriteBytes s addr bs
+
+
+theorem absState_regions (s : FState) :
+    (absState s).regions = s.regions := rfl
+
+theorem absState_pc (s : FState) : (absState s).pc = s.pc := rfl
+
+theorem absState_stack (s : FState) :
+    (absState s).stack = s.stack := rfl
+
+theorem absState_mem (s : FState) :
+    (absState s).mem = fMem s := rfl
+
+theorem absState_regs (s : FState) (i : Nat) :
+    (absState s).regs i = fReg s i := rfl
+
+theorem absState_logs (s : FState) :
+    (absState s).logs = s.logs := rfl
+
+theorem absState_returnData (s : FState) :
+    (absState s).returnData = s.returnData := rfl
+
+theorem absState_pc_update (s : FState) (p : Nat) :
+    absState { s with pc := p } = { absState s with pc := p } :=
+  rfl
+
+theorem absState_pc_stack_update (s : FState) (p : Nat)
+    (st : List Frame) :
+    absState { s with pc := p, stack := st }
+      = { absState s with pc := p, stack := st } := rfl
+
+theorem absState_logs_update (s : FState)
+    (logs : List (List Nat)) :
+    absState { s with logs := logs }
+      = { absState s with logs := logs } := rfl
+
+theorem absState_returnData_update (s : FState)
+    (rd : List Nat) :
+    absState { s with returnData := rd }
+      = { absState s with returnData := rd } := rfl
+
+theorem absState_insertWrite (s : FState) (addr : Nat)
+    (bs : List Nat) :
+    absState { s with writes := fInsertWrite s.writes addr bs }
+      = { absState s with
+          mem := writeBytes (absState s).mem addr bs } := by
+  show absState (fWriteBytes s addr bs) = _
+  exact absState_fWriteBytes s addr bs
+
+theorem absState_insertWrite_pc (s : FState) (addr : Nat)
+    (bs : List Nat) (p : Nat) :
+    absState { s with
+        writes := fInsertWrite s.writes addr bs, pc := p }
+      = { absState s with
+          mem := writeBytes (absState s).mem addr bs,
+          pc := p } := by
+  show absState { fWriteBytes s addr bs with pc := p } = _
+  rw [absState_pc_update, absState_fWriteBytes]
+
+theorem fLoadStep_abs {s : FState} {size dst addr : Nat}
+    (hlen : s.regs.length = 11) (hdst : dst < 11) :
+    loadStep (absState s) size dst addr
+      = absOutcome (fLoadStep s size dst addr) := by
+  unfold loadStep fLoadStep
+  simp only [absState_regions, absState_pc, absState_mem]
+  split <;> simp_all [absOutcome, absState_pc_update,
+    absState_fSetReg, hlen, hdst]
+
+theorem fStoreStep_abs {s : FState} {size addr value : Nat} :
+    storeStep (absState s) size addr value
+      = absOutcome (fStoreStep s size addr value) := by
+  unfold storeStep fStoreStep
+  simp only [absState_regions, absState_pc, absState_mem]
+  by_cases h : accessOk s.regions addr size true = true
+  · simp [h, absOutcome, absState_insertWrite_pc, absState_mem,
+      absState_regions]
+  · by_cases h2 : accessOk s.regions addr size false = true
+    · simp [h, h2, absOutcome]
+    · simp [h, h2, absOutcome]
+
+theorem fSyscallStep_abs {s : FState} {sys : Syscall}
+    (hlen : s.regs.length = 11) :
+    syscallStep (absState s) sys
+      = absOutcome (fSyscallStep s sys) := by
+  cases sys <;>
+    unfold syscallStep fSyscallStep <;>
+    simp only [absState_regions, absState_pc, absState_mem,
+      absState_regs, absState_logs, absState_returnData] <;>
+    (try split) <;>
+    simp_all [absOutcome, absState_pc_update,
+      absState_logs_update, absState_returnData_update,
+      absState_fSetReg, absState_fWriteBytes,
+      absState_insertWrite, absState_logs,
+      absState_returnData, absState_pc, absState_mem,
+      absState_regions, absState_stack, hlen] <;>
+    simp [getD_set, fMem_insertWrite, hlen, setReg, absState,
+      fSetReg, fWriteBytes, fMem, fReg] <;>
+    refine ⟨?_, ?_⟩ <;>
+    first
+      | (funext j
+         exact (getD_set s.regs 0 _ j (by omega)).symm)
+      | (show writeBytes (fMem s) _ _
+            = fMem (fSetReg (fWriteBytes s _ _) 0 _)
+         rw [fMem_fSetReg, fMem_fWriteBytes])
+
+theorem fCallTo_abs {s : FState} {target : Nat}
+    (hlen : s.regs.length = 11) :
+    callTo (absState s) target
+      = absOutcome (fCallTo s target) := by
+  unfold callTo fCallTo
+  simp only [absState_stack, absState_pc, absState_regs]
+  by_cases h : maxCallDepth ≤ s.stack.length
+  · simp [h, absOutcome]
+  · simp only [h, ite_false, absOutcome,
+      absState_pc_stack_update,
+      absState_fSetReg hlen (by omega : (10 : Nat) < 11)]
+
+/-- Destination-register bound the simulation needs: the
+    semantics register file is a function (any index
+    writes), the fast one is an 11-element list. Decoded
+    Memo instructions satisfy it (dst nibble of an executed
+    instruction is a real register); the receipt checks it
+    over the whole decoded text. -/
+def insnDstOk : Insn → Prop
+  | .alu _ _ dst _ _ _ => dst < 11
+  | .load _ dst _ _ => dst < 11
+  | .lddw dst _ => dst < 11
+  | _ => True
+
+theorem absProg_insnAt (fp : FProg) :
+    (absProg fp).insnAt = fInsnAt fp := rfl
+
+theorem absProg_syscallAt (fp : FProg) :
+    (absProg fp).syscallAt = fSyscallAt fp.syscalls := rfl
+
+theorem absProg_textOffset (fp : FProg) :
+    (absProg fp).textOffset = fp.textOffset := rfl
+
+theorem absProg_imageLen (fp : FProg) :
+    (absProg fp).imageLen = fp.imageLen := rfl
+
+theorem absProg_textLen (fp : FProg) :
+    (absProg fp).textLen = fp.textLen := rfl
+
+theorem fSetReg_regs_length (s : FState) (i v : Nat) :
+    (fSetReg s i v).regs.length = s.regs.length :=
+  List.length_set
+
+theorem fStep_abs {fp : FProg} {s : FState}
+    (hlen : s.regs.length = 11)
+    (hdst : ∀ insn, fInsnAt fp s.pc = some insn
+      → insnDstOk insn) :
+    step (absProg fp) (absState s)
+      = absOutcome (fStep fp s) := by
+  unfold step fStep
+  simp only [absProg_insnAt, absProg_syscallAt,
+    absProg_textOffset, absProg_imageLen, absProg_textLen,
+    absState_pc, absState_stack, absState_regs]
+  cases hinsn : fInsnAt fp s.pc with
+  | none => rfl
+  | some insn =>
+      have hok := hdst insn hinsn
+      cases insn with
+      | unsupported op => rfl
+      | exit =>
+          cases hstack : s.stack with
+          | nil => rfl
+          | cons frame rest =>
+              simp only [absState_stack, hstack]
+              simp [absOutcome, absState_pc_stack_update,
+                absState_fSetReg, fSetReg_regs_length, hlen]
+      | alu wide code dst src imm useReg =>
+          have hdst' : dst < 11 := hok
+          by_cases hcode : code = 8
+          · simp [hcode, absOutcome, absState_pc_update,
+              absState_fSetReg, hlen, hdst', absState_regs]
+          · simp only [hcode, ite_false, absState_regs]
+            cases hmatch : aluOp wide code (fReg s dst)
+                (if useReg then fReg s src else u64 imm) with
+            | none => rfl
+            | some value =>
+                simp [absOutcome, absState_pc_update,
+                  absState_fSetReg, hlen, hdst']
+      | jump code dst src imm off useReg =>
+          simp only [absState_regs]
+          cases hmatch : jumpTaken code (fReg s dst)
+              (if useReg then fReg s src else u64 imm) with
+          | none => rfl
+          | some taken =>
+              cases taken with
+              | false =>
+                  simp [absOutcome, absState_pc_update, absState_stack]
+              | true =>
+                  cases hrel : relPc s.pc off with
+                  | none => rfl
+                  | some target =>
+                      simp [absOutcome, absState_pc_update,
+                        absState_stack]
+      | load size dst src off =>
+          have hdst' : dst < 11 := hok
+          simp only [absState_regs]
+          exact fLoadStep_abs hlen hdst'
+      | storeImm size dst off imm =>
+          simp only [absState_regs]
+          exact fStoreStep_abs
+      | storeReg size dst src off =>
+          simp only [absState_regs]
+          exact fStoreStep_abs
+      | lddw dst imm64 =>
+          have hdst' : dst < 11 := hok
+          simp [absOutcome, absState_pc_update,
+            absState_fSetReg, hlen, hdst']
+      | callImm imm =>
+          dsimp only
+          cases hsys : fSyscallAt fp.syscalls s.pc with
+          | some sys => exact fSyscallStep_abs hlen
+          | none =>
+              cases hrel : relPc s.pc imm with
+              | none => rfl
+              | some target => exact fCallTo_abs hlen
+      | callx reg =>
+          simp only [absState_regs]
+          by_cases h1 : programBase ≤ fReg s reg
+              ∧ fReg s reg < programBase + fp.imageLen
+          · simp [h1, fCallTo_abs hlen]
+          · by_cases h2 : fReg s reg < fp.textLen
+            · simp [h1, h2, fCallTo_abs hlen]
+            · simp [h1, h2, absOutcome]
+
+/-- Fast steps preserve the register-list length, so the
+    simulation invariant carries across a run. -/
+theorem fStep_regs_length {fp : FProg} {s s' : FState}
+    (h : fStep fp s = .running s') :
+    s'.regs.length = s.regs.length := by
+  unfold fStep at h
+  cases hinsn : fInsnAt fp s.pc with
+  | none => simp [hinsn] at h
+  | some insn =>
+      cases insn <;>
+        simp only [hinsn] at h <;>
+        (try simp only [fLoadStep, fStoreStep, fSyscallStep,
+            fCallTo] at h) <;>
+        (try split at h) <;>
+        (try simp_all [fSetReg, fWriteBytes,
+            List.length_set]) <;>
+        (try split at h) <;>
+        (try cases h) <;>
+        (try split at h) <;>
+        (try cases h) <;>
+        simp_all [fSetReg, List.length_set]
+
+
+/-- One-pass fast execution is the semantics execution:
+    outcome and pc trace agree with `runFuel` / `traceFuel`
+    on the abstracted program and state, given the
+    register-length invariant and the destination bound on
+    every instruction the program can present. -/
+theorem runFastTraceFuel_abs {fp : FProg}
+    (hdst : ∀ pc insn, fInsnAt fp pc = some insn
+      → insnDstOk insn) :
+    ∀ (n : Nat) (s : FState), s.regs.length = 11 →
+      absOutcome (runFastTraceFuel fp n s).1
+        = runFuel (absProg fp) n (absState s)
+      ∧ (runFastTraceFuel fp n s).2
+        = traceFuel (absProg fp) n (absState s) := by
+  intro n
+  induction n with
+  | zero => intro s _; exact ⟨rfl, rfl⟩
+  | succ n ih =>
+      intro s hlen
+      have hstep := fStep_abs hlen (hdst s.pc)
+      cases hfast : fStep fp s with
+      | running s' =>
+          have hlen' : s'.regs.length = 11 := by
+            have := fStep_regs_length hfast
+            omega
+          obtain ⟨hout, htrace⟩ := ih s' hlen'
+          have hrun : runFuel (absProg fp) (n + 1) (absState s)
+              = runFuel (absProg fp) n (absState s') := by
+            show (match step (absProg fp) (absState s) with
+                  | .running s'' =>
+                      runFuel (absProg fp) n s''
+                  | o => o) = _
+            rw [hstep, hfast]
+            rfl
+          have htr : traceFuel (absProg fp) (n + 1)
+                (absState s)
+              = s.pc :: traceFuel (absProg fp) n
+                  (absState s') := by
+            rw [traceFuel_succ, hstep, hfast]
+            rfl
+          simp only [runFastTraceFuel, hfast]
+          constructor
+          · show absOutcome (runFastTraceFuel fp n s').1 = _
+            rw [hout, hrun]
+          · show s.pc :: (runFastTraceFuel fp n s').2 = _
+            rw [htrace, htr]
+      | halted r0 s' =>
+          have hrun : runFuel (absProg fp) (n + 1) (absState s)
+              = .halted r0 (absState s') := by
+            show (match step (absProg fp) (absState s) with
+                  | .running s'' =>
+                      runFuel (absProg fp) n s''
+                  | o => o) = _
+            rw [hstep, hfast]
+            rfl
+          have htr : traceFuel (absProg fp) (n + 1)
+                (absState s) = [s.pc] := by
+            rw [traceFuel_succ, hstep, hfast]
+            rfl
+          simp only [runFastTraceFuel, hfast, absOutcome]
+          exact ⟨hrun.symm, htr.symm⟩
+      | fault f s' =>
+          have hrun : runFuel (absProg fp) (n + 1) (absState s)
+              = .fault f (absState s') := by
+            show (match step (absProg fp) (absState s) with
+                  | .running s'' =>
+                      runFuel (absProg fp) n s''
+                  | o => o) = _
+            rw [hstep, hfast]
+            rfl
+          have htr : traceFuel (absProg fp) (n + 1)
+                (absState s) = [s.pc] := by
+            rw [traceFuel_succ, hstep, hfast]
+            rfl
+          simp only [runFastTraceFuel, hfast, absOutcome]
+          exact ⟨hrun.symm, htr.symm⟩
+
+theorem packTrace_append (base : Nat) :
+    ∀ (l1 l2 : List Nat),
+      packTrace base (l1 ++ l2)
+        = packTrace base l1
+          + base ^ l1.length * packTrace base l2 := by
+  intro l1
+  induction l1 with
+  | nil => intro l2; simp [packTrace]
+  | cons p ps ih =>
+      intro l2
+      simp only [List.cons_append, packTrace, List.length_cons,
+        ih l2, Nat.pow_succ, Nat.mul_add]
+      ac_rfl
+
+/-- Trace composition across a checkpoint: if the first
+    fuel segment ends still running in `s'`, the whole
+    trace is the first segment's trace followed by the
+    second segment's trace from `s'`. With `runFuel_append`
+    this is what chains checkpointed chunks into one
+    execution. -/
+theorem traceFuel_append_running (prog : Prog) :
+    ∀ (m n : Nat) (s s' : State),
+      runFuel prog m s = .running s' →
+      traceFuel prog (m + n) s
+        = traceFuel prog m s ++ traceFuel prog n s' := by
+  intro m
+  induction m with
+  | zero =>
+      intro n s s' h
+      have : s' = s := by
+        have h' : runFuel prog 0 s = .running s' := h
+        simp only [runFuel] at h'
+        injection h' with h''
+        exact h''.symm
+      subst this
+      simp [traceFuel]
+  | succ m ih =>
+      intro n s s' h
+      have hstep : ∃ s'', step prog s = .running s''
+          ∧ runFuel prog m s'' = .running s' := by
+        have h' : (match step prog s with
+            | .running s'' => runFuel prog m s''
+            | o => o) = .running s' := h
+        cases hst : step prog s with
+        | running s'' => exact ⟨s'', rfl, by rwa [hst] at h'⟩
+        | halted r0 s'' => rw [hst] at h'; simp at h'
+        | fault f s'' => rw [hst] at h'; simp at h'
+      obtain ⟨s'', hst, hrun⟩ := hstep
+      have h1 : traceFuel prog (m + 1 + n) s
+          = s.pc :: traceFuel prog (m + n) s'' := by
+        have : m + 1 + n = (m + n) + 1 := by omega
+        rw [this, traceFuel_succ, hst]
+      have h2 : traceFuel prog (m + 1) s
+          = s.pc :: traceFuel prog m s'' := by
+        rw [traceFuel_succ, hst]
+      rw [h1, h2, ih n s'' s' hrun]
+      rfl
+
+theorem pagedSlot_length (pages : List Nat)
+    (slotsPerPage pc : Nat) :
+    (pagedSlot pages slotsPerPage pc).length = 8 :=
+  toBytes_length 8 _
+
+theorem fInsnAt_none {fp : FProg} {pc : Nat}
+    (h : ¬ pc < fp.slotCount) : fInsnAt fp pc = none := by
+  simp [fInsnAt, h]
+
+theorem fInsnAt_some {fp : FProg} {pc : Nat}
+    (h : pc < fp.slotCount) :
+    fInsnAt fp pc
+      = some (decodeSlot
+          (pagedSlot fp.textPages fp.slotsPerPage pc)
+          (pagedSlot fp.textPages fp.slotsPerPage (pc + 1))) := by
+  simp [fInsnAt, h]
+
+theorem pagedMem_image {imagePages inputPages : List Nat}
+    {pageSize imageLen inputLen a : Nat}
+    (h1 : programBase ≤ a) (h2 : a < programBase + imageLen) :
+    pagedMem imagePages inputPages pageSize imageLen inputLen a
+      = pagedByte imagePages pageSize (a - programBase) := by
+  simp [pagedMem, h1, h2]
+
+theorem pagedMem_input {imagePages inputPages : List Nat}
+    {pageSize imageLen inputLen a : Nat}
+    (himg : ¬ (programBase ≤ a ∧ a < programBase + imageLen))
+    (h1 : inputBase ≤ a) (h2 : a < inputBase + inputLen) :
+    pagedMem imagePages inputPages pageSize imageLen inputLen a
+      = pagedByte inputPages pageSize (a - inputBase) := by
+  unfold pagedMem
+  have hb1 : (programBase ≤ a
+      && a < programBase + imageLen) = false := by
+    by_cases ha : programBase ≤ a
+      <;> by_cases hb : a < programBase + imageLen
+    · exact absurd ⟨ha, hb⟩ himg
+    · simp [hb]
+    · simp [ha]
+    · simp [ha]
+  rw [hb1]
+  simp [h1, h2]
+
+theorem pagedMem_zero {imagePages inputPages : List Nat}
+    {pageSize imageLen inputLen a : Nat}
+    (himg : ¬ (programBase ≤ a ∧ a < programBase + imageLen))
+    (hin : ¬ (inputBase ≤ a ∧ a < inputBase + inputLen)) :
+    pagedMem imagePages inputPages pageSize imageLen inputLen a
+      = 0 := by
+  unfold pagedMem
+  have hb1 : (programBase ≤ a
+      && a < programBase + imageLen) = false := by
+    by_cases ha : programBase ≤ a
+      <;> by_cases hb : a < programBase + imageLen
+    · exact absurd ⟨ha, hb⟩ himg
+    · simp [hb]
+    · simp [ha]
+    · simp [ha]
+  have hb2 : (inputBase ≤ a
+      && a < inputBase + inputLen) = false := by
+    by_cases ha : inputBase ≤ a
+      <;> by_cases hb : a < inputBase + inputLen
+    · exact absurd ⟨ha, hb⟩ hin
+    · simp [hb]
+    · simp [ha]
+    · simp [ha]
+  rw [hb1, hb2]
+  rfl
+
+theorem fInitState_regs_length (imageLen inputLen : Nat)
+    (baseMem : Nat → Nat) (entryPc : Nat) :
+    (fInitState imageLen inputLen baseMem entryPc).regs.length
+      = 11 := rfl
+
+/-- The fast entry state abstracts to the semantics entry
+    state (same registers, regions, empty stack/logs) at
+    the entry pc, over whatever base memory encoding. -/
+theorem absState_fInitState (imageLen inputLen : Nat)
+    (baseMem : Nat → Nat) (entryPc : Nat) :
+    absState (fInitState imageLen inputLen baseMem entryPc)
+      = { initState imageLen inputLen baseMem with
+          pc := entryPc } := by
+  unfold absState fInitState initState fMem fReg
+  congr 1
+  funext i
+  match i with
+  | 0 => rfl
+  | 1 => rfl
+  | 2 => rfl
+  | 3 => rfl
+  | 4 => rfl
+  | 5 => rfl
+  | 6 => rfl
+  | 7 => rfl
+  | 8 => rfl
+  | 9 => rfl
+  | 10 => rfl
+  | _ + 11 => rfl
+
+
 
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can

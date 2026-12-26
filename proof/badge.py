@@ -47,6 +47,9 @@ RECEIPTS = {
         "proof/receipts/spl-governance-2026-12-26.json",
     "jupiter-v6":
         "proof/receipts/jupiter-v6-2026-12-26.json",
+    "metaplex-token-metadata":
+        "proof/receipts/"
+        "metaplex-token-metadata-2026-12-26.json",
 }
 
 COLORS = {

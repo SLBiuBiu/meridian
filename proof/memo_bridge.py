@@ -106,6 +106,16 @@ LEAN_THEOREMS = [
     "MissingRequiredSignature halt, registers and logs "
     "(semantics model + whole text + one input; receipt "
     "proof/bridge-receipts/memo-whole-text-2026-12-26.json)",
+    "Sbpf.lean signed trace agreement: fast-layer "
+    "simulation (fStep_abs / runFastTraceFuel_abs) plus "
+    "kernel decide over the signed valid (14,956 steps, "
+    "r0 = 0) and signed invalid-data (13,921 steps, "
+    "r0 = 3 << 32) executions in 2,500-step checkpointed "
+    "chunks, sol_log_ reached in both, every chunk ending "
+    "in the exact interpreter checkpoint state with the "
+    "exact pc-trace segment (semantics model + two inputs; "
+    "receipt "
+    "proof/bridge-receipts/memo-signed-trace-2026-12-26.json)",
 ]
 
 REMAINING_OBLIGATIONS = [

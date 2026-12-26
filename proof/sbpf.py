@@ -349,6 +349,8 @@ class _Memory:
         if not writable:
             raise _Fault(f"fault:ro-write:{name}:{addr:#x}")
         buf[addr - base:addr - base + len(data)] = data
+        if getattr(self, "record_writes", None) is not None:
+            self.record_writes.append((addr, bytes(data)))
 
 
 def _alu(code, a, operand, wide):
@@ -387,18 +389,26 @@ def _alu(code, a, operand, wide):
 
 
 def run_program(data, input_data=b"", max_steps=1000000,
-                trace=False):
+                trace=False, snapshots=()):
     """Execute a v0 ELF (bytes, or a load_program dict) with
     input_data mapped at INPUT_BASE, r1 = INPUT_BASE.
 
     Outcome: ok, r0, halt (exit/abort/fault/step-limit), fault
     (named or None), logs, return_data, steps, visited_pcs,
     visited_count, branch_outcomes {pc: [bool]}, branch
-    both/visited counts, syscalls hit (name -> count), regs."""
+    both/visited counts, syscalls hit (name -> count), regs.
+    snapshots: step counts at which to record a checkpoint
+    state (pc/regs/stack/logs/return_data plus every memory
+    write so far, in execution order) under "snapshots";
+    used to chain kernel-decided execution chunks against
+    this interpreter (proof/sbpf_signed.py)."""
     loaded = data if isinstance(data, dict) else load_program(data)
     text = loaded["text"]
     n = len(text) // 8
     mem = _Memory(loaded["image"], input_data)
+    want_snapshots = set(snapshots)
+    mem.record_writes = [] if want_snapshots else None
+    taken_snapshots = {}
     regs = [0] * 11
     regs[1] = INPUT_BASE
     regs[10] = STACK_BASE + STACK_FRAME
@@ -449,8 +459,21 @@ def run_program(data, input_data=b"", max_steps=1000000,
             mem.write(regs[1], return_data[:take])
             regs[0] = len(return_data)
 
+    def take_snapshot():
+        taken_snapshots[steps] = {
+            "steps": steps, "pc": pc, "regs": list(regs),
+            "stack": [[ret, *saved] for ret, saved in stack],
+            "logs": list(logs),
+            "return_data": list(return_data),
+            "writes": [[addr, list(data)]
+                       for addr, data in mem.record_writes],
+        }
+
     try:
         while steps < max_steps:
+            if steps in want_snapshots:
+                take_snapshot()
+                want_snapshots.discard(steps)
             if not 0 <= pc < n:
                 raise _Fault(f"fault:pc-out-of-text:{pc}")
             op, regs_b, off, imm = struct.unpack_from(
@@ -581,6 +604,10 @@ def run_program(data, input_data=b"", max_steps=1000000,
         "branch_sites_both_outcomes": both,
         "syscalls": syscall_hits,
         "trace": trace_pcs,
+        "snapshots": taken_snapshots,
+        "writes": ([[addr, list(data)]
+                    for addr, data in mem.record_writes]
+                   if mem.record_writes is not None else None),
         "entry_pc": loaded["entry_pc"],
         "level": "sbpf-interpreter-v0-regions",
         "not": ["validator", "CPI", "runtime CU metering",
