@@ -2162,6 +2162,366 @@ theorem runFastTraceFuel_abs_of_dstBoundOk {fp : FProg}
         = traceFuel (absProg fp) n (absState s) :=
   runFastTraceFuel_abs (fDstBoundOk_sound h)
 
+/-- Byte-map trie for overlay equality: a binary trie
+    keyed by address bits, depth 35 (every region base the
+    model writes is below 2^35: stack at 2^33, heap at
+    3 * 2^32, input at 2^34). Checking two overlays agree
+    by scanning both at every covered address is
+    quadratic and the kernel runs out of memory on a real
+    checkpoint (measured); inserting each entry's bytes
+    into a trie is linear in the written bytes, and trie
+    equality is then one structural comparison. -/
+inductive FTrie where
+  | leaf (v : Option Nat)
+  | node (l r : FTrie)
+deriving DecidableEq
+
+def fTrieInsert : Nat → Nat → Nat → FTrie → FTrie
+  | 0, _, v, _ => .leaf (some v)
+  | d + 1, addr, v, .leaf _ =>
+      if addr % 2 = 0 then
+        .node (fTrieInsert d (addr / 2) v (.leaf none))
+          (.leaf none)
+      else
+        .node (.leaf none)
+          (fTrieInsert d (addr / 2) v (.leaf none))
+  | d + 1, addr, v, .node l r =>
+      if addr % 2 = 0 then
+        .node (fTrieInsert d (addr / 2) v l) r
+      else
+        .node l (fTrieInsert d (addr / 2) v r)
+
+def fTrieLookup : Nat → Nat → FTrie → Option Nat
+  | 0, _, .leaf v => v
+  | 0, _, .node _ _ => none
+  | _ + 1, _, .leaf _ => none
+  | d + 1, addr, .node l r =>
+      if addr % 2 = 0 then fTrieLookup d (addr / 2) l
+      else fTrieLookup d (addr / 2) r
+
+/-- Insert one entry's bytes at consecutive addresses,
+    reduced mod 256 exactly as `fScanEntries` reads them. -/
+def fTrieInsertBytes : Nat → List Nat → FTrie → FTrie
+  | _, [], t => t
+  | a, b :: bs, t =>
+      fTrieInsertBytes (a + 1) bs
+        (fTrieInsert 35 a (b % 256) t)
+
+/-- Trie of an overlay: head entry inserted over the
+    trie of the rest, so the newest write wins, matching
+    `fScanEntries`. -/
+def fTrieOf : FWrites → FTrie
+  | [] => .leaf none
+  | (a, _, bs) :: rest =>
+      fTrieInsertBytes a bs (fTrieOf rest)
+
+/-- Entry-level well-formedness the trie checker needs:
+    the size field is the byte-list length (the scan
+    covers by size, the trie inserts by bytes) and the
+    covered range stays inside the trie depth. -/
+def fOverlayBounded (e : FWrites) : Bool :=
+  e.all fun entry =>
+    (entry.2.1 == entry.2.2.length)
+      && decide (entry.1 + entry.2.1 ≤ 2 ^ 35)
+
+/-- Kernel-decidable overlay equality: both overlays
+    bounded and their byte-map tries equal. This is the
+    check the checkpoint compaction between decided
+    chunks needs: a chunk ends with its write overlay in
+    history form and the next chunk starts from the
+    compacted coalesced form, and until now that byte-map
+    equality was checked in Python, not decided by the
+    kernel. Soundness is proved below; completeness is
+    not claimed (equal byte maps whose tries differ in
+    shape would be rejected, so a rejection alone is not
+    a proof the maps differ). -/
+def fOverlayEqBool (e1 e2 : FWrites) : Bool :=
+  fOverlayBounded e1 && fOverlayBounded e2
+    && (fTrieOf e1 == fTrieOf e2)
+
+theorem fTrieLookup_leaf_none (d a : Nat) :
+    fTrieLookup d a (.leaf none) = none := by
+  cases d <;> rfl
+
+theorem fTrieLookup_insert :
+    ∀ (d addr v : Nat) (t : FTrie) (a : Nat),
+      a < 2 ^ d → addr < 2 ^ d →
+      fTrieLookup d a (fTrieInsert d addr v t)
+        = if a = addr then some v
+          else fTrieLookup d a t := by
+  intro d
+  induction d with
+  | zero =>
+      intro addr v t a ha haddr
+      have : a = addr := by omega
+      simp [fTrieInsert, fTrieLookup, this]
+  | succ d ih =>
+      intro addr v t a ha haddr
+      have ha2 : a / 2 < 2 ^ d := by
+        have h : 2 ^ (d + 1) = 2 * 2 ^ d := by
+          rw [Nat.pow_succ]; omega
+        omega
+      have haddr2 : addr / 2 < 2 ^ d := by
+        have h : 2 ^ (d + 1) = 2 * 2 ^ d := by
+          rw [Nat.pow_succ]; omega
+        omega
+      cases t with
+      | leaf w =>
+          by_cases hbit : addr % 2 = 0
+          · by_cases abit : a % 2 = 0
+            · simp only [fTrieInsert, hbit, if_true,
+                fTrieLookup, abit, if_true]
+              rw [ih (addr / 2) v (.leaf none) (a / 2)
+                ha2 haddr2]
+              by_cases heq : a = addr
+              · have : a / 2 = addr / 2 := by omega
+                simp [heq, this]
+              · have hne : a / 2 ≠ addr / 2 := by omega
+                simp [heq, hne, fTrieLookup_leaf_none]
+            · have hne : a ≠ addr := by omega
+              simp [fTrieInsert, hbit, fTrieLookup, abit,
+                hne, fTrieLookup_leaf_none]
+          · by_cases abit : a % 2 = 0
+            · have hne : a ≠ addr := by omega
+              simp [fTrieInsert, hbit, fTrieLookup, abit,
+                hne, fTrieLookup_leaf_none]
+            · simp only [fTrieInsert, hbit, if_false,
+                fTrieLookup, abit, if_false]
+              rw [ih (addr / 2) v (.leaf none) (a / 2)
+                ha2 haddr2]
+              by_cases heq : a = addr
+              · have : a / 2 = addr / 2 := by omega
+                simp [heq, this]
+              · have hne : a / 2 ≠ addr / 2 := by omega
+                simp [heq, hne, fTrieLookup_leaf_none]
+      | node l r =>
+          by_cases hbit : addr % 2 = 0
+          · by_cases abit : a % 2 = 0
+            · simp only [fTrieInsert, hbit, if_true,
+                fTrieLookup, abit, if_true]
+              rw [ih (addr / 2) v l (a / 2) ha2 haddr2]
+              by_cases heq : a = addr
+              · have : a / 2 = addr / 2 := by omega
+                simp [heq, this]
+              · have hne : a / 2 ≠ addr / 2 := by omega
+                simp [heq, hne]
+            · have hne : a ≠ addr := by omega
+              simp [fTrieInsert, hbit, fTrieLookup, abit,
+                hne, fTrieLookup_leaf_none]
+          · by_cases abit : a % 2 = 0
+            · have hne : a ≠ addr := by omega
+              simp [fTrieInsert, hbit, fTrieLookup, abit,
+                hne, fTrieLookup_leaf_none]
+            · simp only [fTrieInsert, hbit, if_false,
+                fTrieLookup, abit, if_false]
+              rw [ih (addr / 2) v r (a / 2) ha2 haddr2]
+              by_cases heq : a = addr
+              · have : a / 2 = addr / 2 := by omega
+                simp [heq, this]
+              · have hne : a / 2 ≠ addr / 2 := by omega
+                simp [heq, hne]
+
+theorem fTrieLookup_insertBytes :
+    ∀ (bs : List Nat) (a : Nat) (t : FTrie) (addr : Nat),
+      addr < 2 ^ 35 → a + bs.length ≤ 2 ^ 35 →
+      fTrieLookup 35 addr (fTrieInsertBytes a bs t)
+        = if a ≤ addr ∧ addr < a + bs.length then
+            some (bs.getD (addr - a) 0 % 256)
+          else fTrieLookup 35 addr t := by
+  intro bs
+  induction bs with
+  | nil =>
+      intro a t addr _ _
+      have hnot : ¬ (a ≤ addr ∧ addr < a + ([] : List Nat).length) := by
+        simp only [List.length_nil, Nat.add_zero]
+        omega
+      rw [if_neg hnot]
+      rfl
+  | cons b bs ih =>
+      intro a t addr haddr hbound
+      have hlen : (b :: bs).length = bs.length + 1 := rfl
+      rw [hlen] at hbound
+      show fTrieLookup 35 addr
+          (fTrieInsertBytes (a + 1) bs
+            (fTrieInsert 35 a (b % 256) t)) = _
+      rw [ih (a + 1) (fTrieInsert 35 a (b % 256) t) addr
+        haddr (by omega)]
+      by_cases heq : addr = a
+      · rw [heq]
+        have hnot : ¬ (a + 1 ≤ a
+            ∧ a < a + 1 + bs.length) := by omega
+        rw [if_neg hnot]
+        rw [fTrieLookup_insert 35 a (b % 256) t a
+          (by omega) (by omega)]
+        simp
+      · by_cases hcov : a + 1 ≤ addr
+            ∧ addr < a + 1 + bs.length
+        · rw [if_pos hcov]
+          have hcov' : a ≤ addr
+              ∧ addr < a + (b :: bs).length := by
+            simp only [List.length_cons]; omega
+          rw [if_pos hcov']
+          have hidx : addr - a = (addr - (a + 1)) + 1 := by
+            omega
+          rw [hidx]
+          simp [List.getD]
+        · rw [if_neg hcov]
+          have hcov' : ¬ (a ≤ addr
+              ∧ addr < a + (b :: bs).length) := by
+            simp only [List.length_cons]; omega
+          rw [if_neg hcov']
+          rw [fTrieLookup_insert 35 a (b % 256) t addr
+            haddr (by omega)]
+          simp [heq]
+
+theorem fOverlayBounded_iff {e : FWrites} :
+    fOverlayBounded e = true ↔
+      ∀ entry ∈ e, entry.2.1 = entry.2.2.length
+        ∧ entry.1 + entry.2.1 ≤ 2 ^ 35 := by
+  simp only [fOverlayBounded, List.all_eq_true,
+    Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+
+theorem fTrieLookup_trieOf :
+    ∀ (e : FWrites) (addr fallback : Nat),
+      addr < 2 ^ 35 → fOverlayBounded e = true →
+      (fTrieLookup 35 addr (fTrieOf e)).getD fallback
+        = fScanEntries e fallback addr := by
+  intro e
+  induction e with
+  | nil =>
+      intro addr fallback _ _
+      rfl
+  | cons entry rest ih =>
+      obtain ⟨a, sz, bs⟩ := entry
+      intro addr fallback haddr hbound
+      have hhead : sz = bs.length
+          ∧ a + sz ≤ 2 ^ 35 :=
+        fOverlayBounded_iff.mp hbound (a, sz, bs)
+          (List.mem_cons_self)
+      have hrest : fOverlayBounded rest = true := by
+        apply fOverlayBounded_iff.mpr
+        intro entry hmem
+        exact fOverlayBounded_iff.mp hbound entry
+          (List.mem_cons_of_mem _ hmem)
+      show (fTrieLookup 35 addr
+          (fTrieInsertBytes a bs (fTrieOf rest))).getD
+            fallback
+        = fScanEntries ((a, sz, bs) :: rest) fallback addr
+      rw [fTrieLookup_insertBytes bs a (fTrieOf rest) addr
+        haddr (by omega)]
+      by_cases hcov : a ≤ addr ∧ addr < a + sz
+      · have hcov' : a ≤ addr
+            ∧ addr < a + bs.length := by omega
+        rw [if_pos hcov']
+        simp only [fScanEntries, hcov.1, hcov.2,
+          Bool.and_eq_true, decide_eq_true_eq]
+        simp
+      · have hcov' : ¬ (a ≤ addr
+            ∧ addr < a + bs.length) := by omega
+        rw [if_neg hcov']
+        have hcond : ¬ (a ≤ addr && addr < a + sz) := by
+          simp only [Bool.and_eq_true,
+            decide_eq_true_eq]
+          exact hcov
+        simp only [fScanEntries, hcond, if_false]
+        exact ih addr fallback haddr hrest
+
+theorem fScanEntries_eq_fallback_of_bounded
+    {e : FWrites} {addr : Nat}
+    (hbound : fOverlayBounded e = true)
+    (haddr : 2 ^ 35 ≤ addr) (fallback : Nat) :
+    fScanEntries e fallback addr = fallback := by
+  induction e with
+  | nil => rfl
+  | cons entry rest ih =>
+      obtain ⟨a, sz, bs⟩ := entry
+      have hhead : sz = bs.length
+          ∧ a + sz ≤ 2 ^ 35 :=
+        fOverlayBounded_iff.mp hbound (a, sz, bs)
+          (List.mem_cons_self)
+      have hrest : fOverlayBounded rest = true := by
+        apply fOverlayBounded_iff.mpr
+        intro entry hmem
+        exact fOverlayBounded_iff.mp hbound entry
+          (List.mem_cons_of_mem _ hmem)
+      have hcond : ¬ (a ≤ addr && addr < a + sz) := by
+        simp only [Bool.and_eq_true, decide_eq_true_eq]
+        omega
+      simp only [fScanEntries, hcond, if_false]
+      exact ih hrest
+
+/-- An accepted overlay-equality check is byte-map
+    equality over every base memory and every address,
+    not only the covered ones. -/
+theorem fOverlayEqBool_sound {e1 e2 : FWrites}
+    (h : fOverlayEqBool e1 e2 = true)
+    (base : Nat → Nat) (addr : Nat) :
+    fMemByte e1 base addr = fMemByte e2 base addr := by
+  simp only [fOverlayEqBool, Bool.and_eq_true,
+    beq_iff_eq] at h
+  obtain ⟨⟨hb1, hb2⟩, htrie⟩ := h
+  by_cases haddr : addr < 2 ^ 35
+  · show fScanEntries e1 (base addr) addr
+      = fScanEntries e2 (base addr) addr
+    rw [← fTrieLookup_trieOf e1 addr (base addr) haddr hb1,
+      ← fTrieLookup_trieOf e2 addr (base addr) haddr hb2,
+      htrie]
+  · show fScanEntries e1 (base addr) addr
+      = fScanEntries e2 (base addr) addr
+    rw [fScanEntries_eq_fallback_of_bounded hb1
+        (by omega),
+      fScanEntries_eq_fallback_of_bounded hb2
+        (by omega)]
+
+/-- Overlay byte-map equality survives the same later
+    write on both sides, so a compacted checkpoint stays
+    byte-map-equal to the history form through every
+    subsequent store. -/
+theorem fMemByte_insertWrite_congr {e1 e2 : FWrites}
+    (h : fOverlayEqBool e1 e2 = true)
+    (addr : Nat) (bs : List Nat)
+    (base : Nat → Nat) (a : Nat) :
+    fMemByte (fInsertWrite e1 addr bs) base a
+      = fMemByte (fInsertWrite e2 addr bs) base a := by
+  show fScanEntries ((addr, bs.length, bs) :: e1)
+      (base a) a
+    = fScanEntries ((addr, bs.length, bs) :: e2)
+      (base a) a
+  by_cases hcov : addr ≤ a ∧ a < addr + bs.length
+  · simp [fScanEntries, hcov.1, hcov.2]
+  · have hcond : ¬ (addr ≤ a && a < addr + bs.length) := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact hcov
+    simp only [fScanEntries, hcond, if_false]
+    exact fOverlayEqBool_sound h base a
+
+/-- Two fast states that agree field by field and whose
+    write overlays pass the equality check abstract to the
+    same semantics state. With the chunk decides this is
+    what chains a history-form chunk end to the compacted
+    checkpoint the next chunk starts from, in the model,
+    instead of the compaction being Python-checked. -/
+theorem absState_overlay_congr {s1 s2 : FState}
+    (hregs : s1.regs = s2.regs) (hpc : s1.pc = s2.pc)
+    (hstack : s1.stack = s2.stack)
+    (hbase : s1.baseMem = s2.baseMem)
+    (hregions : s1.regions = s2.regions)
+    (hlogs : s1.logs = s2.logs)
+    (hret : s1.returnData = s2.returnData)
+    (hover : fOverlayEqBool s1.writes s2.writes = true) :
+    absState s1 = absState s2 := by
+  have hmem : fMem s1 = fMem s2 := by
+    funext addr
+    show fMemByte s1.writes s1.baseMem addr
+      = fMemByte s2.writes s2.baseMem addr
+    rw [hbase]
+    exact fOverlayEqBool_sound hover s2.baseMem addr
+  show (⟨fun i => s1.regs.getD i 0, s1.pc, s1.stack,
+      fMem s1, s1.regions, s1.logs, s1.returnData⟩ : State)
+    = ⟨fun i => s2.regs.getD i 0, s2.pc, s2.stack,
+      fMem s2, s2.regions, s2.logs, s2.returnData⟩
+  rw [hregs, hpc, hstack, hmem, hregions, hlogs, hret]
+
 theorem packTrace_append (base : Nat) :
     ∀ (l1 l2 : List Nat),
       packTrace base (l1 ++ l2)
