@@ -3,6 +3,25 @@
 Meridian is built every day now, in public. Newest first. Each entry is one
 shipped, verified change — no roadmaps, no promises.
 
+## 2026-12-26 — Iteration 5: Token/ATA validator, whole-text Lean, ninth receipt
+- Validator/BPF: pinned SPL Token and Associated Token ELFs
+  preloaded at canonical IDs, fixture pins hard-checked.
+  Token 25-case behavior model runs as signed validator
+  transactions with account bytes read back after every case.
+  ATA creation captures CPI depth 2 into SPL Token/System,
+  inner instructions and return data; refusal/idempotent
+  leave bytes unchanged. Genesis preload wrapping labelled.
+- Bridge: whole Memo text packed in Lean, kernel-decided
+  all-supported and exact census over 7,024 instruction
+  starts. Unsigned-account execution kernel-decides to
+  interpreter 565-pc trace and MissingRequiredSignature.
+  Other paths exercised, equivalence not proved.
+- Receipt: Jupiter v6 ninth receipt, live off-curve PDA
+  authority, no verified build record, behavior unchecked,
+  verified fresh. ATA behavior leg 16/16 in LiteSVM with
+  SPL Token CPI dependency pinned.
+- 415 tests. Site and README main points updated.
+
 ## 2026-12-26 — Iteration 4: Memo on validator, slice checker, eighth receipt
 - Validator/BPF: pinned real Memo ELF preloaded at canonical ID
   (genesis preload, not loader deploy; upgradeable loader refuses

@@ -117,3 +117,11 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   relation equal: recorded deploy slot matches the current
   deployment. No rebuild run, source correspondence unchecked,
   behavior unchecked, verified fresh after issue.
+
+- `jupiter-v6-2026-12-26.json` / `.md` — Jupiter Aggregator v6,
+  ninth program receipted, live off-curve PDA authority, no
+  verified build record, behavior unchecked, verified fresh.
+- `associated-token-2026-12-26-behavior.json` / `.md` — ATA
+  reissued with 16/16 LiteSVM behavior leg and pinned SPL
+  Token CPI dependency; RecoverNested and Token-2022 path
+  unchecked.
