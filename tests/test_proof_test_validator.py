@@ -730,6 +730,189 @@ class TransactionShapeTest(unittest.TestCase):
                         (found / "solana-test-validator").exists())
 
 
+class LookupTableTest(unittest.TestCase):
+    def _v0_parts(self):
+        payer = test_validator.Keypair(bytes([1]) * 32)
+        table = bytes([9]) * 32
+        src, dst, mint = (bytes([2]) * 32, bytes([3]) * 32,
+                          bytes([4]) * 32)
+        token = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        tx = test_validator.build_v0_transaction(
+            payer, [payer],
+            [(token,
+              [(src, False, True), (mint, False, False),
+               (dst, False, True), (payer.pubkey, True, False)],
+              bytes([12]) + struct.pack("<Q", 5) + b"\x06")],
+            [(table, [(0, src), (1, dst)], [(2, mint)])],
+            bytes(32))
+        return payer, table, src, dst, mint, token, tx
+
+    def test_v0_tx_layout(self):
+        payer, table, _src, _dst, _mint, token, tx = \
+            self._v0_parts()
+        self.assertEqual(tx[0], 1)  # one signature
+        msg = tx[1 + 64:]
+        # Version prefix, then header: 1 signer, 0 readonly
+        # signed, 1 readonly unsigned (the token program is
+        # the only static nonsigner; src/dst/mint load).
+        self.assertEqual(msg[0], 0x80)
+        self.assertEqual(msg[1:4], bytes([1, 0, 1]))
+        self.assertEqual(msg[4], 2)  # static key count
+        self.assertEqual(msg[5:37], payer.pubkey)
+        self.assertEqual(msg[37:69], token)
+        self.assertEqual(msg[69:101], bytes(32))  # blockhash
+        self.assertEqual(msg[101], 1)  # instruction count
+        # Program index 1 (static), accounts src=2, mint=4,
+        # dst=3, payer=0: loaded writable (src, dst) come
+        # before loaded readonly (mint) after the 2 statics.
+        self.assertEqual(msg[102], 1)
+        self.assertEqual(msg[103], 4)
+        self.assertEqual(msg[104:108], bytes([2, 4, 3, 0]))
+        self.assertEqual(msg[108], 10)  # data length
+        rest = msg[119:]
+        self.assertEqual(rest[0], 1)  # lookup count
+        self.assertEqual(rest[1:33], table)
+        self.assertEqual(rest[33], 2)  # writable indexes
+        self.assertEqual(rest[34:36], bytes([0, 1]))
+        self.assertEqual(rest[36], 1)  # readonly indexes
+        self.assertEqual(rest[37], 2)
+        self.assertEqual(len(rest), 38)
+
+    def test_v0_rejects_signer_and_program_in_lookup(self):
+        payer, table, src, _dst, _mint, token, _tx = \
+            self._v0_parts()
+        with self.assertRaises(ValueError):
+            test_validator.build_v0_transaction(
+                payer, [payer],
+                [(token, [(payer.pubkey, True, False)], b"")],
+                [(table, [], [(0, payer.pubkey)])], bytes(32))
+        with self.assertRaises(ValueError):
+            test_validator.build_v0_transaction(
+                payer, [payer],
+                [(token, [(payer.pubkey, True, False)], b"")],
+                [(table, [], [(0, token)])], bytes(32))
+        with self.assertRaises(ValueError):
+            test_validator.build_v0_transaction(
+                payer, [payer],
+                [(token, [(src, False, True),
+                          (payer.pubkey, True, False)], b"")],
+                [(table, [(0, src)], [(1, src)])], bytes(32))
+
+    def test_lookup_table_instruction_shapes(self):
+        authority = bytes([1]) * 32
+        payer = bytes([2]) * 32
+        table, bump = test_validator.lookup_table_address(
+            authority, 12345)
+        again, again_bump = test_validator.find_program_address(
+            [authority, struct.pack("<Q", 12345)],
+            chain.b58decode(test_validator.ALT_PROGRAM_ID))
+        self.assertEqual((table, bump), (again, again_bump))
+        pid, accounts, data = \
+            test_validator.create_lookup_table_instruction(
+                table, authority, payer, 12345, bump)
+        self.assertEqual(
+            pid, chain.b58decode(test_validator.ALT_PROGRAM_ID))
+        self.assertEqual(data, struct.pack("<IQB", 0, 12345,
+                                           bump))
+        self.assertEqual([a[0] for a in accounts],
+                         [table, authority, payer,
+                          chain.b58decode(
+                              test_validator.SYSTEM_PROGRAM)])
+        _pid, _accounts, data = \
+            test_validator.extend_lookup_table_instruction(
+                table, authority, payer,
+                [bytes([3]) * 32, bytes([4]) * 32])
+        self.assertEqual(data, struct.pack("<IQ", 2, 2)
+                         + bytes([3]) * 32 + bytes([4]) * 32)
+        _pid, accounts, data = \
+            test_validator.freeze_lookup_table_instruction(
+                table, authority)
+        self.assertEqual(data, struct.pack("<I", 1))
+        self.assertEqual(accounts, [(table, False, True),
+                                    (authority, True, False)])
+
+    def test_parse_lookup_table(self):
+        authority = bytes([7]) * 32
+        addresses = [bytes([8]) * 32, bytes([9]) * 32]
+        data = (struct.pack("<IQQ", 1, 2 ** 64 - 1, 4242)
+                + bytes([0, 1]) + authority + b"\x00\x00"
+                + b"".join(addresses))
+        self.assertEqual(len(data), 56 + 64)
+        parsed = test_validator.parse_lookup_table(data)
+        self.assertEqual(parsed["state_type"], 1)
+        self.assertTrue(parsed["active"])
+        self.assertEqual(parsed["last_extended_slot"], 4242)
+        self.assertEqual(parsed["last_extended_start_index"], 0)
+        self.assertEqual(parsed["authority"],
+                         chain.b58encode(authority))
+        self.assertEqual(parsed["addresses"],
+                         [chain.b58encode(a) for a in addresses])
+        frozen = bytearray(data)
+        frozen[21] = 0
+        frozen[22:54] = bytes(32)
+        self.assertIsNone(test_validator.parse_lookup_table(
+            bytes(frozen))["authority"])
+        for bad in (None, b"", data[:55], data + b"\x00"):
+            with self.assertRaises(ValueError):
+                test_validator.parse_lookup_table(bad)
+
+    def test_parse_tx_evidence_v0(self):
+        ev = test_validator.parse_tx_evidence({
+            "slot": 9, "version": 0,
+            "meta": {"fee": 5000, "computeUnitsConsumed": 6000,
+                     "err": None, "logMessages": [],
+                     "loadedAddresses": {
+                         "writable": ["A", "B"],
+                         "readonly": ["C"]}}})
+        self.assertEqual(ev["version"], 0)
+        self.assertEqual(ev["loaded_addresses"],
+                         {"writable": ["A", "B"],
+                          "readonly": ["C"]})
+        self.assertIsNone(
+            test_validator.parse_tx_evidence(None)["version"])
+
+    def test_v0_lookup_leg_ok_gate(self):
+        leg = {
+            "all_agree": True,
+            "program_id": test_validator.ALT_PROGRAM_ID,
+            "table_owner": test_validator.ALT_PROGRAM_ID,
+            "steps": [
+                {"step": name, "err": err, "unchanged": True}
+                for name, err in (
+                    ("createLookupTable", None),
+                    ("extendWrongAuthority", {"x": 1}),
+                    ("extendLookupTable", None),
+                    ("freezeLookupTable", None),
+                    ("v0TransferCheckedAndMemo", None),
+                    ("extendAfterFreeze", {"x": 1}))],
+            "created": {"addresses": []},
+            "extended": {"addresses": ["a", "b", "c"]},
+            "expected_addresses": ["a", "b", "c"],
+            "frozen": {"authority": None, "active": True},
+            "token_bytes_match": True,
+            "minted": 100, "moved": 40,
+            "src_amount_before": 100, "dst_amount_before": 0,
+            "src_amount_after": 60, "dst_amount_after": 40,
+            "v0_version": 0, "loaded_match": True,
+            "out_of_range_rejected": "invalid index",
+            "unchanged_after_out_of_range": True}
+        self.assertTrue(
+            test_validator._v0_lookup_leg_ok(leg))
+        # A landed out-of-range transaction, a legacy
+        # version, or a still-authorized table each fail.
+        for key, value in (("out_of_range_rejected", None),
+                           ("v0_version", "legacy"),
+                           ("loaded_match", False)):
+            broken = dict(leg, **{key: value})
+            self.assertFalse(
+                test_validator._v0_lookup_leg_ok(broken),
+                key)
+        broken = dict(leg, frozen={"authority": "x",
+                                   "active": True})
+        self.assertFalse(
+            test_validator._v0_lookup_leg_ok(broken))
+
+
 @unittest.skipUnless(
     os.environ.get("MERIDIAN_TEST_VALIDATOR") == "1",
     "integration: set MERIDIAN_TEST_VALIDATOR=1 with Agave installed")
@@ -927,6 +1110,33 @@ class TestValidatorIntegrationTest(unittest.TestCase):
             lookup["table_b"]["decoded"]["addresses"],
             [lookup["addresses"][name]
              for name in ("x", "y")])
+
+        lookup = out["v0_lookup_table"]
+        self.assertTrue(
+            test_validator._v0_lookup_leg_ok(lookup), lookup)
+        self.assertEqual(lookup["table_owner"],
+                         test_validator.ALT_PROGRAM_ID)
+        self.assertEqual(
+            [s["err"] is None for s in lookup["steps"]],
+            [True, False, True, True, True, False])
+        self.assertEqual(lookup["created"]["addresses"], [])
+        self.assertEqual(lookup["extended"]["addresses"],
+                         lookup["expected_addresses"])
+        self.assertIsNone(lookup["frozen"]["authority"])
+        self.assertTrue(lookup["frozen"]["active"])
+        self.assertEqual(lookup["src_amount_before"],
+                         lookup["minted"])
+        self.assertEqual(lookup["dst_amount_after"],
+                         lookup["moved"])
+        self.assertEqual(lookup["v0_version"], 0)
+        self.assertEqual(
+            lookup["loaded_addresses"]["writable"],
+            [lookup["src"], lookup["dst"]])
+        self.assertEqual(
+            lookup["loaded_addresses"]["readonly"],
+            [lookup["mint"]])
+        self.assertTrue(lookup["out_of_range_rejected"])
+        self.assertTrue(lookup["unchanged_after_out_of_range"])
 
 
 if __name__ == "__main__":

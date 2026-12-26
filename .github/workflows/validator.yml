@@ -207,6 +207,36 @@ jobs:
           for case in lookup["cases"]:
               assert case["evidence"]["available"], case
               assert case["evidence"]["compute_units"] > 0, case
+          lookup = out["v0_lookup_table"]
+          assert lookup["all_agree"], lookup
+          assert lookup["program_id"] == "AddressLookupTab1e1111111111111111111111111", lookup
+          assert lookup["table_owner"] == lookup["program_id"], lookup
+          assert [s["step"] for s in lookup["steps"]] == ["createLookupTable", "extendWrongAuthority", "extendLookupTable", "freezeLookupTable", "v0TransferCheckedAndMemo", "extendAfterFreeze"], lookup
+          assert [s["err"] is None for s in lookup["steps"]] == [True, False, True, True, True, False], lookup
+          assert lookup["steps"][1]["unchanged"] and lookup["steps"][5]["unchanged"], lookup
+          assert lookup["created"]["addresses"] == [], lookup
+          assert lookup["created"]["data_len"] == 56, lookup
+          assert lookup["extended"]["addresses"] == lookup["expected_addresses"], lookup
+          assert len(lookup["expected_addresses"]) == 3, lookup
+          assert lookup["extended"]["data_len"] == 56 + 32 * 3, lookup
+          assert lookup["frozen"]["authority"] is None and lookup["frozen"]["active"], lookup
+          assert lookup["frozen"]["addresses"] == lookup["expected_addresses"], lookup
+          assert lookup["activation_slot"] > lookup["extended"]["last_extended_slot"], lookup
+          assert lookup["token_bytes_match"], lookup
+          assert lookup["src_amount_before"] == lookup["minted"] == 1000000, lookup
+          assert lookup["dst_amount_before"] == 0, lookup
+          assert lookup["src_amount_after"] == 750000, lookup
+          assert lookup["dst_amount_after"] == lookup["moved"] == 250000, lookup
+          assert lookup["v0_version"] == 0, lookup
+          assert lookup["loaded_match"], lookup
+          assert lookup["loaded_addresses"]["writable"] == [lookup["src"], lookup["dst"]], lookup
+          assert lookup["loaded_addresses"]["readonly"] == [lookup["mint"]], lookup
+          assert lookup["out_of_range_index"] == 9, lookup
+          assert lookup["out_of_range_rejected"], lookup
+          assert lookup["unchanged_after_out_of_range"], lookup
+          for step in lookup["steps"]:
+              assert step["evidence"]["available"], step
+              assert step["evidence"]["compute_units"] > 0, step
           assert out["sbpf_version"] == 3, out
           print("agave leg ok, slot", out["slot"])
           PY

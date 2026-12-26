@@ -111,6 +111,23 @@ table cap, and v0 transactions resolving accounts
 through a table are not exercised.
 This is not an audit.
 
+Then the versioned-transaction leg: a real Address Lookup
+Table (the runtime's native program at its canonical id,
+not a preloaded ELF) is created, extended, and frozen on
+the local validator, its account bytes parsed and checked
+after every step, and a v0 transaction then executes the
+pinned SPL Token and Memo programs with the token source
+and destination resolved as writable lookup entries and
+the mint as a readonly one. Program ids and signers stay
+static keys, as v0 sanitization requires; a lookup index
+past the end of the table is refused before landing.
+Wrong-authority extension and extension after freeze are
+refused with the table bytes unchanged. Deactivation and
+close are not exercised: a deactivated table stays usable
+through its cooldown, so a same-run refusal would not be
+evidence about deactivation. One table, three addresses,
+one v0 transaction shape; not an audit.
+
 Backends: Surfpool offline (default when present; LiteSVM-based
 local validator replacement, RPC transactions processed
 in-process, not Agave consensus) or Agave solana-test-validator.
@@ -300,6 +317,104 @@ def build_transaction(fee_payer, signers, instructions, blockhash):
         msg += _compact_u16(len(data)) + data
     by_pubkey = {kp.pubkey: kp for kp in signers}
     sigs = [by_pubkey[k].sign(msg) for k in keys[:num_signers]]
+    return _compact_u16(len(sigs)) + b"".join(sigs) + msg
+
+
+def build_v0_transaction(fee_payer, signers, instructions,
+                         lookups, blockhash):
+    """Signed v0 transaction bytes. Pure.
+
+    instructions use the build_transaction shape. lookups is
+    [(table_pubkey, [(table_index, pubkey), ...] writable,
+    [(table_index, pubkey), ...] readonly)]; the index is the
+    entry's position in the on-chain table, the pubkey is
+    what the caller expects to resolve there. Accounts named
+    in a lookup are loaded addresses, appended after the
+    static keys (all writable first, then readonly); every
+    other account, every program id, and every signer is a
+    static key. That split is not a style choice: v0
+    sanitization refuses signer and program-id accounts
+    resolved through a lookup table, so naming one here is a
+    ValueError instead of a transaction the validator would
+    reject for a reason the caller did not intend. A table
+    index past the end of the real table is deliberately
+    still encodable: refusing it is the validator's job, and
+    the lookup leg checks that it does."""
+    loaded_writable = []
+    loaded_readonly = []
+    seen_loaded = set()
+    for _table, writable, readonly in lookups:
+        for entries, bucket in ((writable, loaded_writable),
+                                (readonly, loaded_readonly)):
+            for _index, pubkey in entries:
+                if pubkey in seen_loaded:
+                    raise ValueError(
+                        "account named twice in lookups")
+                seen_loaded.add(pubkey)
+                bucket.append(pubkey)
+    metas = {}
+
+    def note(pubkey, signer, writable):
+        old = metas.get(pubkey, (False, False))
+        metas[pubkey] = (old[0] or signer, old[1] or writable)
+
+    note(fee_payer.pubkey, True, True)
+    for program_id, accounts, _ in instructions:
+        if program_id in seen_loaded:
+            raise ValueError(
+                "program id cannot resolve via lookup table")
+        note(program_id, False, False)
+        for pubkey, signer, writable in accounts:
+            if pubkey in seen_loaded:
+                if signer:
+                    raise ValueError(
+                        "signer cannot resolve via lookup "
+                        "table")
+                continue
+            note(pubkey, signer, writable)
+    if fee_payer.pubkey in seen_loaded:
+        raise ValueError("fee payer cannot resolve via "
+                         "lookup table")
+
+    def rank(item):
+        pubkey, (signer, writable) = item
+        return (0 if pubkey == fee_payer.pubkey else 1,
+                0 if signer else 2, 0 if writable else 1)
+
+    static_keys = [k for k, _ in sorted(metas.items(),
+                                        key=rank)]
+    index = {k: i for i, k in enumerate(static_keys)}
+    for offset, pubkey in enumerate(
+            loaded_writable + loaded_readonly):
+        index[pubkey] = len(static_keys) + offset
+    num_signers = sum(1 for k in static_keys if metas[k][0])
+    num_ro_signed = sum(1 for k in static_keys
+                        if metas[k][0] and not metas[k][1])
+    num_ro_unsigned = sum(1 for k in static_keys
+                          if not metas[k][0]
+                          and not metas[k][1])
+    # 0x80 is the version prefix: version 0 with the high bit
+    # set, where a legacy message starts with its header.
+    msg = b"\x80" + bytes([num_signers, num_ro_signed,
+                           num_ro_unsigned])
+    msg += _compact_u16(len(static_keys)) \
+        + b"".join(static_keys) + blockhash
+    msg += _compact_u16(len(instructions))
+    for program_id, accounts, data in instructions:
+        msg += bytes([index[program_id]])
+        msg += _compact_u16(len(accounts))
+        msg += bytes(index[a[0]] for a in accounts)
+        msg += _compact_u16(len(data)) + data
+    msg += _compact_u16(len(lookups))
+    for table, writable, readonly in lookups:
+        msg += table
+        msg += _compact_u16(len(writable)) \
+            + bytes(i for i, _pk in writable)
+        msg += _compact_u16(len(readonly)) \
+            + bytes(i for i, _pk in readonly)
+    by_pubkey = {kp.pubkey: kp for kp in signers}
+    sigs = [by_pubkey[k].sign(msg)
+            for k in static_keys[:num_signers]]
     return _compact_u16(len(sigs)) + b"".join(sigs) + msg
 
 
@@ -567,7 +682,8 @@ def parse_tx_evidence(result):
                 "compute_units": None, "err": None,
                 "log_tail": [], "cpi": cpi_log_evidence([]),
                 "inner_instruction_count": None,
-                "inner_max_stack_height": None}
+                "inner_max_stack_height": None,
+                "version": None, "loaded_addresses": None}
     meta = result.get("meta") or {}
     logs = meta.get("logMessages") or []
     inner = [ix for group in meta.get("innerInstructions") or []
@@ -582,7 +698,12 @@ def parse_tx_evidence(result):
             "inner_instruction_count": len(inner),
             "inner_max_stack_height": max(
                 (ix.get("stackHeight") or 0 for ix in inner),
-                default=0)}
+                default=0),
+            # "legacy" or 0 for a versioned transaction, and
+            # the addresses the runtime resolved through its
+            # lookup tables, where the backend reports them.
+            "version": result.get("version"),
+            "loaded_addresses": meta.get("loadedAddresses")}
 
 
 # --- pinned real Memo ELF leg --------------------------------------
@@ -1378,6 +1499,74 @@ def lookup_table_decode(data):
         "addresses": [
             chain.b58encode(data[56 + 32 * i:56 + 32 * (i + 1)])
             for i in range((len(data) - 56) // 32)],
+    }
+
+
+# v0 execution leg helpers (same program/layout as above).
+ALT_PROGRAM_ID = LOOKUP_TABLE_PROGRAM_ID
+ALT_META_LEN = LOOKUP_TABLE_META_LEN
+_ALT_ACTIVE = LOOKUP_TABLE_NEVER_DEACTIVATED
+
+
+def create_lookup_table_instruction(table_pubkey,
+                                    authority_pubkey,
+                                    payer_pubkey, recent_slot,
+                                    bump):
+    return (chain.b58decode(ALT_PROGRAM_ID),
+            [(table_pubkey, False, True),
+             (authority_pubkey, True, False),
+             (payer_pubkey, True, True),
+             (chain.b58decode(SYSTEM_PROGRAM), False, False)],
+            struct.pack("<IQB", 0, recent_slot, bump))
+
+
+def extend_lookup_table_instruction(table_pubkey,
+                                    authority_pubkey,
+                                    payer_pubkey, addresses):
+    return (chain.b58decode(ALT_PROGRAM_ID),
+            [(table_pubkey, False, True),
+             (authority_pubkey, True, False),
+             (payer_pubkey, True, True),
+             (chain.b58decode(SYSTEM_PROGRAM), False, False)],
+            struct.pack("<IQ", 2, len(addresses))
+            + b"".join(addresses))
+
+
+def freeze_lookup_table_instruction(table_pubkey,
+                                    authority_pubkey):
+    return (chain.b58decode(ALT_PROGRAM_ID),
+            [(table_pubkey, False, True),
+             (authority_pubkey, True, False)],
+            struct.pack("<I", 1))
+
+
+def parse_lookup_table(data):
+    """Table account bytes -> metadata + addresses. Pure.
+    Raises ValueError on a length the layout cannot produce,
+    so a truncated or padded read fails instead of parsing
+    as a shorter table."""
+    if data is None or len(data) < ALT_META_LEN \
+            or (len(data) - ALT_META_LEN) % 32:
+        raise ValueError(
+            f"lookup table data length "
+            f"{None if data is None else len(data)} is not "
+            f"{ALT_META_LEN} + 32*n")
+    state_type, deactivation_slot, last_extended_slot = \
+        struct.unpack_from("<IQQ", data, 0)
+    authority = None
+    if data[21]:
+        authority = chain.b58encode(data[22:54])
+    return {
+        "state_type": state_type,
+        "deactivation_slot": deactivation_slot,
+        "active": deactivation_slot == _ALT_ACTIVE,
+        "last_extended_slot": last_extended_slot,
+        "last_extended_start_index": data[20],
+        "authority": authority,
+        "addresses": [
+            chain.b58encode(data[ALT_META_LEN + 32 * i:
+                                 ALT_META_LEN + 32 * (i + 1)])
+            for i in range((len(data) - ALT_META_LEN) // 32)],
         "data_len": len(data),
     }
 
@@ -1821,6 +2010,307 @@ def _lookup_table_leg(url, payer):
     return leg
 
 
+def _v0_lookup_leg(url, payer):
+    """Create, extend, and freeze a real lookup table, then
+    execute the pinned SPL Token and Memo programs in one v0
+    transaction whose token source/destination resolve as
+    writable lookup entries and whose mint resolves as a
+    readonly one.
+
+    The token accounts are this leg's own (fresh mint, src
+    funded by MintTo, empty dst), so the v0 transfer's exact
+    before/after account bytes are predictable through
+    behavior.encode_account. Refusals: extension signed by
+    the wrong authority and extension after freeze land and
+    error with the table bytes unchanged; a v0 transaction
+    naming a lookup index past the end of the table is
+    refused at send time and never lands, with the token
+    bytes unchanged. Deactivation/close are not exercised
+    (a deactivated table stays usable through its cooldown,
+    so no same-run refusal could evidence them)."""
+    token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+    memo_key = chain.b58decode(memo_bridge.MEMO_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    mallory = Keypair()
+    mint_kp, src_kp, dst_kp = Keypair(), Keypair(), Keypair()
+    decimals = behavior.DECIMALS
+    minted, moved = 1_000_000, 250_000
+
+    def account_bytes(amount):
+        return behavior.encode_account({
+            "initialized": True, "mint": mint_kp.pubkey,
+            "owner": payer.pubkey, "amount": amount,
+            "delegate": None, "state": 1, "is_native": None,
+            "delegated_amount": 0, "close_authority": None})
+
+    # Token setup over legacy transactions: create and
+    # initialize the mint and both accounts, mint to src.
+    setup = []
+    for label, kp, space in (
+            ("create-mint", mint_kp, behavior.MINT_LEN),
+            ("create-src", src_kp, behavior.ACCOUNT_LEN),
+            ("create-dst", dst_kp, behavior.ACCOUNT_LEN)):
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [space])
+        sig, status = _send(url, payer, [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, space) + token_key)])
+        setup.append({"step": label, "sig": sig,
+                      "err": status.get("err")})
+    for label, accounts, data in (
+            ("initialize-mint",
+             [(mint_kp.pubkey, False, True)],
+             bytes([20, decimals]) + payer.pubkey
+             + b"\x01" + payer.pubkey),
+            ("initialize-src",
+             [(src_kp.pubkey, False, True),
+              (mint_kp.pubkey, False, False)],
+             bytes([18]) + payer.pubkey),
+            ("initialize-dst",
+             [(dst_kp.pubkey, False, True),
+              (mint_kp.pubkey, False, False)],
+             bytes([18]) + payer.pubkey),
+            ("mint-to-src",
+             [(mint_kp.pubkey, False, True),
+              (src_kp.pubkey, False, True),
+              (payer.pubkey, True, False)],
+             bytes([7]) + struct.pack("<Q", minted))):
+        sig, status = _send(url, payer, [payer],
+                            [(token_key, accounts, data)])
+        setup.append({"step": label, "sig": sig,
+                      "err": status.get("err")})
+    _lamports, src_before = _read_account(url, src_kp.pubkey)
+    _lamports, dst_before = _read_account(url, dst_kp.pubkey)
+
+    # Table lifecycle. recent_slot must be in the slot-hash
+    # history when the create lands; the current processed
+    # slot is, and the PDA is derived from it.
+    recent_slot = _rpc(url, "getSlot",
+                       [{"commitment": "processed"}])
+    table_pubkey, bump = lookup_table_address(
+        payer.pubkey, recent_slot)
+    table_address = chain.b58encode(table_pubkey)
+    addresses = [src_kp.pubkey, dst_kp.pubkey, mint_kp.pubkey]
+    steps = []
+
+    def table_state():
+        value = _rpc(url, "getAccountInfo", [table_address, {
+            "encoding": "base64",
+            "commitment": "processed"}])["value"]
+        if value is None:
+            return None, None, None
+        data = base64.b64decode(value["data"][0])
+        return value, data, parse_lookup_table(data)
+
+    sig, status = _send(url, payer, [payer], [
+        create_lookup_table_instruction(
+            table_pubkey, payer.pubkey, payer.pubkey,
+            recent_slot, bump)])
+    value, created_data, created = table_state()
+    steps.append({"step": "createLookupTable", "sig": sig,
+                  "err": status.get("err"),
+                  "evidence": _tx_evidence(url, sig)})
+    # Wrong authority cannot extend, even with the real
+    # payer paying: landed, refused, bytes unchanged.
+    sig, status = _send(url, payer, [payer, mallory], [
+        extend_lookup_table_instruction(
+            table_pubkey, mallory.pubkey, payer.pubkey,
+            addresses)])
+    _value, after_wrong_authority, _parsed = table_state()
+    steps.append({
+        "step": "extendWrongAuthority", "sig": sig,
+        "err": status.get("err"),
+        "error_kind": instruction_error_kind(
+            status.get("err")),
+        "unchanged": after_wrong_authority == created_data,
+        "evidence": _tx_evidence(url, sig)})
+    sig, status = _send(url, payer, [payer], [
+        extend_lookup_table_instruction(
+            table_pubkey, payer.pubkey, payer.pubkey,
+            addresses)])
+    _value, _extended_data, extended = table_state()
+    steps.append({"step": "extendLookupTable", "sig": sig,
+                  "err": status.get("err"),
+                  "evidence": _tx_evidence(url, sig)})
+    # Addresses extended in a slot are usable from the next
+    # slot on; wait until the processed slot passes the
+    # extension slot before freezing and spending through
+    # the table, so the v0 leg is not racing activation.
+    activation_slot = None
+    for _ in range(60):
+        slot = _rpc(url, "getSlot",
+                    [{"commitment": "processed"}])
+        if extended and slot > extended["last_extended_slot"]:
+            activation_slot = slot
+            break
+        time.sleep(0.5)
+    sig, status = _send(url, payer, [payer], [
+        freeze_lookup_table_instruction(
+            table_pubkey, payer.pubkey)])
+    _value, frozen_data, frozen = table_state()
+    steps.append({"step": "freezeLookupTable", "sig": sig,
+                  "err": status.get("err"),
+                  "evidence": _tx_evidence(url, sig)})
+
+    # The v0 transaction: TransferChecked on the pinned SPL
+    # Token ELF with src/dst writable through the table and
+    # the mint readonly through it, plus a Memo instruction
+    # in the same transaction. Program ids and the payer
+    # signer are static keys, as sanitization requires.
+    lookups = [(table_pubkey,
+                [(0, src_kp.pubkey), (1, dst_kp.pubkey)],
+                [(2, mint_kp.pubkey)])]
+    instructions = [
+        (token_key,
+         [(src_kp.pubkey, False, True),
+          (mint_kp.pubkey, False, False),
+          (dst_kp.pubkey, False, True),
+          (payer.pubkey, True, False)],
+         bytes([12]) + struct.pack("<Q", moved)
+         + bytes([decimals])),
+        (memo_key, [(payer.pubkey, True, False)],
+         b"v0 lookup transfer"),
+    ]
+    sig, status = _send_v0(url, payer, [payer], instructions,
+                           lookups)
+    v0_evidence = _tx_evidence(url, sig)
+    _lamports, src_after = _read_account(url, src_kp.pubkey)
+    _lamports, dst_after = _read_account(url, dst_kp.pubkey)
+    loaded = v0_evidence.get("loaded_addresses") or {}
+    steps.append({"step": "v0TransferCheckedAndMemo",
+                  "sig": sig, "err": status.get("err"),
+                  "evidence": v0_evidence})
+
+    # Frozen means frozen: extension now lands and errors,
+    # table bytes unchanged.
+    sig, status = _send(url, payer, [payer], [
+        extend_lookup_table_instruction(
+            table_pubkey, payer.pubkey, payer.pubkey,
+            [mallory.pubkey])])
+    _value, after_frozen_extend, _parsed = table_state()
+    steps.append({
+        "step": "extendAfterFreeze", "sig": sig,
+        "err": status.get("err"),
+        "error_kind": instruction_error_kind(
+            status.get("err")),
+        "unchanged": after_frozen_extend == frozen_data,
+        "evidence": _tx_evidence(url, sig)})
+
+    # An index past the end of the table never lands: the
+    # send itself is refused, and the token bytes the
+    # transaction would have moved are unchanged.
+    oor_rejected = None
+    try:
+        _send_v0(url, payer, [payer], instructions,
+                 [(table_pubkey,
+                   [(0, src_kp.pubkey), (9, dst_kp.pubkey)],
+                   [(2, mint_kp.pubkey)])])
+    except RuntimeError as exc:
+        oor_rejected = str(exc)
+    _lamports, src_final = _read_account(url, src_kp.pubkey)
+    _lamports, dst_final = _read_account(url, dst_kp.pubkey)
+    _value, table_final_data, table_final = table_state()
+
+    expected_addresses = [chain.b58encode(a) for a in addresses]
+    return {
+        "program_id": ALT_PROGRAM_ID,
+        "note": "native runtime program at its canonical "
+                "id, created/extended/frozen on the local "
+                "validator; no ELF is preloaded or pinned "
+                "for it. The v0 transaction executes the "
+                "pinned SPL Token and Memo bytes with "
+                "src/dst resolved writable and the mint "
+                "readonly through the frozen table; program "
+                "ids and the signer are static keys, as v0 "
+                "sanitization requires. Deactivation and "
+                "close are not exercised: a deactivated "
+                "table stays usable through its cooldown, "
+                "so a same-run refusal would not evidence "
+                "them. One table, three addresses, one v0 "
+                "shape; not an audit",
+        "table_address": table_address,
+        "table_bump": bump,
+        "recent_slot": recent_slot,
+        "activation_slot": activation_slot,
+        "setup": setup,
+        "steps": steps,
+        "created": created,
+        "extended": extended,
+        "frozen": frozen,
+        "final": table_final,
+        "table_owner": (value or {}).get("owner"),
+        "expected_addresses": expected_addresses,
+        "mint": mint_kp.address,
+        "src": src_kp.address,
+        "dst": dst_kp.address,
+        "minted": minted,
+        "moved": moved,
+        "src_amount_before": behavior.decode_account(
+            src_before)["amount"] if src_before else None,
+        "dst_amount_before": behavior.decode_account(
+            dst_before)["amount"] if dst_before else None,
+        "src_amount_after": behavior.decode_account(
+            src_after)["amount"] if src_after else None,
+        "dst_amount_after": behavior.decode_account(
+            dst_after)["amount"] if dst_after else None,
+        "token_bytes_match": (
+            src_before == account_bytes(minted)
+            and dst_before == account_bytes(0)
+            and src_after == account_bytes(minted - moved)
+            and dst_after == account_bytes(moved)),
+        "v0_version": v0_evidence.get("version"),
+        "loaded_addresses": loaded,
+        "loaded_match": (
+            loaded.get("writable")
+            == [src_kp.address, dst_kp.address]
+            and loaded.get("readonly") == [mint_kp.address]),
+        "out_of_range_index": 9,
+        "out_of_range_rejected": oor_rejected,
+        "unchanged_after_out_of_range": (
+            oor_rejected is not None
+            and src_final == src_after
+            and dst_final == dst_after
+            and table_final_data == frozen_data),
+        "all_agree": bool(
+            all(s["err"] is None for s in setup)
+            and [s["err"] is None for s in steps]
+            == [True, False, True, True, True, False]
+            and steps[1]["unchanged"]
+            and steps[5]["unchanged"]
+            and created is not None
+            and created["state_type"] == 1
+            and created["active"]
+            and created["authority"] == payer.address
+            and created["addresses"] == []
+            and created["data_len"] == ALT_META_LEN
+            and extended is not None
+            and extended["addresses"] == expected_addresses
+            and extended["authority"] == payer.address
+            and extended["last_extended_start_index"] == 0
+            and extended["data_len"]
+            == ALT_META_LEN + 32 * len(addresses)
+            and activation_slot is not None
+            and frozen is not None
+            and frozen["authority"] is None
+            and frozen["active"]
+            and frozen["addresses"] == expected_addresses
+            and (value or {}).get("owner") == ALT_PROGRAM_ID
+            and src_before == account_bytes(minted)
+            and dst_before == account_bytes(0)
+            and src_after == account_bytes(minted - moved)
+            and dst_after == account_bytes(moved)
+            and v0_evidence.get("version") == 0
+            and loaded.get("writable")
+            == [src_kp.address, dst_kp.address]
+            and loaded.get("readonly") == [mint_kp.address]
+            and oor_rejected is not None
+            and src_final == src_after
+            and dst_final == dst_after
+            and table_final_data == frozen_data),
+    }
+
+
 def _tx_evidence(url, sig, tries=20):
     for _ in range(tries):
         try:
@@ -1929,6 +2419,23 @@ def _send(url, fee_payer, signers, instructions):
         [{"commitment": "processed"}])["value"]["blockhash"])
     tx = build_transaction(fee_payer, signers, instructions,
                            blockhash)
+    sig = _rpc(url, "sendTransaction",
+               [base64.b64encode(tx).decode(),
+                {"encoding": "base64", "skipPreflight": True,
+                 "preflightCommitment": "processed"}])
+    return sig, _confirm(url, sig)
+
+
+def _send_v0(url, fee_payer, signers, instructions, lookups):
+    """Send a v0 transaction; same confirmation path as
+    _send. A lookup index the table does not contain is
+    refused by the RPC send itself (RuntimeError from
+    chain.rpc), before any signature exists to confirm."""
+    blockhash = chain.b58decode(_rpc(
+        url, "getLatestBlockhash",
+        [{"commitment": "processed"}])["value"]["blockhash"])
+    tx = build_v0_transaction(fee_payer, signers, instructions,
+                              lookups, blockhash)
     sig = _rpc(url, "sendTransaction",
                [base64.b64encode(tx).decode(),
                 {"encoding": "base64", "skipPreflight": True,
@@ -2456,6 +2963,7 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
             ata_2022["preload"] = preload
             lookup_table = _lookup_table_leg(url, payer)
             lookup_table["preload"] = preload
+            v0_lookup_table = _v0_lookup_leg(url, payer)
             # Per-transaction evidence where the backend
             # provides it: slot, fee, compute units, log tail
             # from getTransaction at confirmed commitment.
@@ -2569,6 +3077,7 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 "associated_token": associated_token,
                 "associated_token_2022": ata_2022,
                 "address_lookup_table": lookup_table,
+                "v0_lookup_table": v0_lookup_table,
             }
         finally:
             proc.terminate()
@@ -2674,6 +3183,39 @@ def _lookup_table_leg_ok(leg):
             == LOOKUP_TABLE_NEVER_DEACTIVATED
         and len(table_b.get("addresses") or []) == 2)
 
+
+def _v0_lookup_leg_ok(leg):
+    steps = leg.get("steps") or []
+    return bool(
+        leg.get("all_agree")
+        and leg.get("program_id") == ALT_PROGRAM_ID
+        and leg.get("table_owner") == ALT_PROGRAM_ID
+        and [s.get("step") for s in steps] == [
+            "createLookupTable", "extendWrongAuthority",
+            "extendLookupTable", "freezeLookupTable",
+            "v0TransferCheckedAndMemo", "extendAfterFreeze"]
+        and [s.get("err") is None for s in steps]
+        == [True, False, True, True, True, False]
+        and steps[1].get("unchanged")
+        and steps[5].get("unchanged")
+        and (leg.get("created") or {}).get("addresses") == []
+        and (leg.get("extended") or {}).get("addresses")
+        == leg.get("expected_addresses")
+        and len(leg.get("expected_addresses") or []) == 3
+        and (leg.get("frozen") or {}).get("authority") is None
+        and (leg.get("frozen") or {}).get("active")
+        and leg.get("token_bytes_match")
+        and leg.get("src_amount_before") == leg.get("minted")
+        and leg.get("dst_amount_before") == 0
+        and leg.get("src_amount_after")
+        == leg.get("minted") - leg.get("moved")
+        and leg.get("dst_amount_after") == leg.get("moved")
+        and leg.get("v0_version") == 0
+        and leg.get("loaded_match")
+        and leg.get("out_of_range_rejected")
+        and leg.get("unchanged_after_out_of_range"))
+
+
 def main():
     out = run()
     print(json.dumps(out, indent=2))
@@ -2684,6 +3226,7 @@ def main():
     token_2022 = out.get("token_2022") or {}
     ata_2022 = out.get("associated_token_2022") or {}
     lookup_table = out.get("address_lookup_table") or {}
+    v0_lookup_table = out.get("v0_lookup_table") or {}
     ok = out.get("level") == "test-validator" \
         and out["receipt"]["elf_hash_matches"] \
         and out["receipt"]["authority_is_deployer"] \
@@ -2730,6 +3273,7 @@ def main():
         and _ata_leg_ok(ata_2022,
                         behavior.TOKEN_2022_PROGRAM_ID) \
         and _lookup_table_leg_ok(lookup_table) \
+        and _v0_lookup_leg_ok(v0_lookup_table) \
         and (out.get("backend") != "agave"
              or ((life.get("tx_evidence") or {}).get(
                      "settle", {}).get("compute_units")
