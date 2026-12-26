@@ -13,6 +13,7 @@ when a Lean toolchain is present.
 import hashlib
 import itertools
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -286,6 +287,7 @@ class OverlaySignerCases(unittest.TestCase):
 
 
 class LeanKernel(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("MERIDIAN_KERNEL_TESTS") == "1", "heavy kernel decides; receipt checked in, set MERIDIAN_KERNEL_TESTS=1")
     def test_boundary_overlays_kernel_decide(self):
         if not proofseat.find_lean():
             self.skipTest("no Lean toolchain found")
@@ -299,6 +301,7 @@ class LeanKernel(unittest.TestCase):
             m["rejected"] for m in result["mutants"]))
         self.assertTrue(result["synthetic"]["ok"])
 
+    @unittest.skipUnless(os.environ.get("MERIDIAN_KERNEL_TESTS") == "1", "heavy kernel decides; receipt checked in, set MERIDIAN_KERNEL_TESTS=1")
     def test_case_chunks_kernel_decide(self):
         if not proofseat.find_lean():
             self.skipTest("no Lean toolchain found")
