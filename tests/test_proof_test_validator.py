@@ -531,10 +531,11 @@ class TransactionShapeTest(unittest.TestCase):
              "recover-wrong-owner-mint",
              "recover-wrong-nested-mint",
              "recover-unsigned-wallet",
+             "recover-wrong-token-program",
              "recover-nested"])
         self.assertEqual(
             [ok for _l, _ix, ok, _r, _s in cases],
-                         [False, False, False, False, False, True])
+            [False, False, False, False, False, False, True])
         pid, accounts, data = cases[-1][1]
         self.assertEqual(
             pid, chain.b58decode(test_validator.ATA_PROGRAM_ID))
@@ -568,12 +569,39 @@ class TransactionShapeTest(unittest.TestCase):
             [*accounts[:5],
              (addresses["wallet"], False, True),
              *accounts[6:]])
+        # The wrong-token-program case is the correct
+        # instruction with only the token program account
+        # swapped to the other pinned token program, under
+        # which none of the ATA addresses derive.
+        wrong_program = cases[5][1][1]
+        self.assertEqual(
+            wrong_program,
+            [*accounts[:6],
+             (chain.b58decode(
+                 behavior.TOKEN_2022_PROGRAM_ID),
+              False, False)])
         # Each case is signed by the wallet it names, so a
         # refusal is the derivation mismatch alone.
         self.assertEqual(
             [signer for _l, _ix, _ok, _r, signer in cases],
             ["mallory", "wallet", "wallet", "wallet",
-             "none", "wallet"])
+             "none", "wallet", "wallet"])
+        # The Token-2022 variant names Token-2022 in the
+        # correct instruction and SPL Token in the
+        # wrong-token-program refusal, nothing else moving.
+        cases_2022 = test_validator.recover_nested_cases(
+            addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, _ix, _ok, _r, _s
+             in cases_2022],
+            [label for label, _ix, _ok, _r, _s in cases])
+        self.assertEqual(
+            cases_2022[-1][1][1],
+            [*accounts[:6],
+             (chain.b58decode(
+                 behavior.TOKEN_2022_PROGRAM_ID),
+              False, False)])
+        self.assertEqual(cases_2022[5][1][1], accounts)
         # The modeled amounts prove addition onto the
         # destination, not an overwrite of it.
         self.assertGreater(test_validator.RECOVER_NESTED_AMOUNT,
@@ -589,10 +617,14 @@ class TransactionShapeTest(unittest.TestCase):
                   "recover-wrong-owner-mint",
                   "recover-wrong-nested-mint",
                   "recover-unsigned-wallet",
+                  "recover-wrong-token-program",
                   "recover-nested"]
         leg = {
             "all_agree": True, "pre_state_match": True,
             "wallet_signed": True,
+            "token_program_id": behavior.TOKEN_PROGRAM_ID,
+            "account_data_len": behavior.ACCOUNT_LEN,
+            "extension_tail_hex": "",
             "cases": [{"label": label,
                        "actual_ok": label == "recover-nested",
                        "unchanged": label != "recover-nested"}
@@ -632,6 +664,27 @@ class TransactionShapeTest(unittest.TestCase):
              test_validator.RECOVER_NESTED_AMOUNT}))
         self.assertFalse(test_validator._recover_nested_leg_ok(
             {**leg, "inner_instruction_count": 1}))
+        # The Token-2022 gate wants the 170-byte account
+        # with the ImmutableOwner tail and Token-2022 CPI
+        # evidence; the SPL leg does not pass it, and a
+        # Token-2022 leg modeled at 165 bytes fails too.
+        leg_2022 = {
+            **leg,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "account_data_len": behavior.ACCOUNT_LEN + 5,
+            "extension_tail_hex": "0207000000",
+            "cpi_inner_program_ids":
+                [behavior.TOKEN_2022_PROGRAM_ID]}
+        self.assertTrue(test_validator._recover_nested_leg_ok(
+            leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            leg, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            {**leg_2022,
+             "account_data_len": behavior.ACCOUNT_LEN,
+             "extension_tail_hex": ""},
+            behavior.TOKEN_2022_PROGRAM_ID))
 
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
