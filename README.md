@@ -348,3 +348,8 @@ Proof gate: `python3 proof/prcheck.py proof/examples/gate.json` exits 1 on stale
 
 Every field in a receipt JSON file is explained in the [receipt JSON field glossary](docs/receipt-fields.md).
 
+
+## Contributors
+
+- [@zaiduuxd](https://github.com/zaiduuxd) — receipt JSON field glossary ([#17](https://github.com/meridian-network-33/meridian/pull/17))
+
