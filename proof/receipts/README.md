@@ -153,3 +153,14 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   under the current authority; absence pinned, no rebuild run.
   Canonical IDL and security metadata absences pinned. Behavior
   unchecked, verified fresh after issue.
+
+- `meteora-dlmm-2026-12-26.json` / `.md` — Meteora DLMM,
+  `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`, upgradeable
+  loader, off-curve PDA upgrade authority (deployed slot
+  484841302), 1,769,016-byte deployed bytes sha256
+  `54a3415532ebe838778ff29383f6ea3f2e063cb250d39ed1981e8858210e567a`
+  at issue. Thirteenth program receipted. No verified-build
+  record under the current authority; absence pinned, no
+  rebuild run, source correspondence unchecked. Canonical IDL
+  and security metadata absences pinned. Behavior unchecked,
+  verified fresh after issue. Not an audit.
