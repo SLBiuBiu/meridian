@@ -3,6 +3,26 @@
 Meridian is built every day now, in public. Newest first. Each entry is one
 shipped, verified change — no roadmaps, no promises.
 
+## 2026-12-26 — Iteration 9: RecoverNested, dst bound, thirteenth receipt
+- Validator/BPF: ATA RecoverNested leg against pinned Associated
+  Token and SPL Token ELFs on the local validator. Five refusals
+  (wrong wallet/destination/owner mint/nested mint, unsigned)
+  leave bytes and lamports unchanged; recovery adds exact bytes,
+  closes nested account, rent lands in wallet, CPI depth 2 into
+  SPL Token. Surfpool locally green; Agave CI asserts the leg.
+  Token-2022 nested path not exercised.
+- Bridge: destination-register bound kernel-decided in Lean over
+  all 7,233 Memo slots including lddw second slots, soundness
+  theorems proved, standard axioms only. Multibyte signed and
+  two-account one-signer executions kernel-decided, 13/13 chunks,
+  4/4 tamper mutants rejected. Eight kernel-decided inputs;
+  whole-program equivalence still not proved.
+- Receipt: Meteora DLMM thirteenth receipt, 1,769,016-byte ELF,
+  live off-curve PDA authority, no verified build record,
+  canonical metadata absences pinned, behavior unchecked,
+  verified fresh, badge fresh. Not an audit.
+- 458 tests. Site and README main points updated.
+
 ## 2026-12-26 — Iteration 8: v0 lookup execution, trace mutants, twelfth receipt
 - Validator/BPF: a real lookup table is created, extended to
   three addresses, and frozen on the local validator, then one
