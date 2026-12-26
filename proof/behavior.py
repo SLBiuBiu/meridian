@@ -36,14 +36,20 @@ import chain
 import validator
 
 TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+TOKEN_2022_PROGRAM_ID = \
+    "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
 MINT_LEN = 82
 ACCOUNT_LEN = 165
 DECIMALS = 6
 
 
-def _seed(label):
+def _seed(label, program_id=TOKEN_PROGRAM_ID):
+    # SPL Token seeds stay byte-identical to the first leg;
+    # other programs derive distinct throwaway keys.
+    suffix = "" if program_id == TOKEN_PROGRAM_ID \
+        else f" {program_id}"
     return hashlib.sha256(
-        f"meridian token behavior throwaway {label} v1"
+        f"meridian token behavior throwaway {label} v1{suffix}"
         .encode()).digest()
 
 
@@ -183,7 +189,7 @@ def _blank_account():
             "close_authority": None}
 
 
-def token_cases():
+def token_cases(program_id=TOKEN_PROGRAM_ID):
     """The fixed instruction sequence plus model predictions.
 
     Returns (keys, cases). keys maps role -> 32-byte pubkey for
@@ -196,19 +202,41 @@ def token_cases():
     bytes left to compare, only absence or zero lamports).
     Amounts are raw base units at 6 decimals.
     """
-    keys = {role: ed25519_pubkey(_seed(role))
+    keys = {role: ed25519_pubkey(_seed(role, program_id))
             for role in ("payer", "mallory", "mint", "src", "dst")}
     payer, mallory = keys["payer"], keys["mallory"]
     mint = {"initialized": False, "decimals": 0, "supply": 0,
             "mint_authority": None, "freeze_authority": None}
     src, dst = _blank_account(), _blank_account()
     cases = []
+    burned = [0]  # cumulative burn, for supply conservation
+    minted = [0]  # cumulative mint
 
     def case(name, instruction, data, accounts, ok, reason=None):
+        # Named invariants over the model state after the step.
+        # Supply conservation: every minted base unit is in
+        # src, in dst, or burned. Exercised on these cases,
+        # not proved over all inputs.
+        invariants = {
+            "supply_conservation":
+                mint["supply"] == src["amount"] + dst["amount"]
+                and minted[0] == mint["supply"] + burned[0],
+            "supply": mint["supply"],
+            "src_amount": src["amount"],
+            "dst_amount": dst["amount"],
+            "burned_cumulative": burned[0],
+            "balances_within_supply":
+                src["amount"] <= mint["supply"]
+                and dst["amount"] <= mint["supply"],
+            "account_states_valid":
+                src["state"] in (0, 1, 2)
+                and dst["state"] in (0, 1, 2),
+        }
         cases.append({
             "name": name, "instruction": instruction,
             "data": data, "accounts": accounts,
             "expect_ok": ok, "expect_reason": reason,
+            "invariants": invariants,
             "model": {"mint": encode_mint(mint),
                       "src": encode_account(src),
                       "dst": ("closed" if dst.get("closed")
@@ -221,9 +249,9 @@ def token_cases():
     u64 = lambda n: struct.pack("<Q", n)  # noqa: E731
 
     mint.update(initialized=True, decimals=DECIMALS,
-                mint_authority=payer, freeze_authority=None)
+                mint_authority=payer, freeze_authority=payer)
     case("initialize_mint", "InitializeMint2",
-         bytes([20, DECIMALS]) + payer + _ix_coption(None),
+         bytes([20, DECIMALS]) + payer + _ix_coption(payer),
          [meta("mint", writable=True)], True)
     for role, acct in (("src", src), ("dst", dst)):
         acct.update(initialized=True, mint=keys["mint"],
@@ -232,6 +260,7 @@ def token_cases():
              bytes([18]) + payer,
              [meta(role, writable=True), meta("mint")], True)
     mint["supply"] += 1_000_000
+    minted[0] += 1_000_000
     src["amount"] += 1_000_000
     case("mint_to_src", "MintTo", bytes([7]) + u64(1_000_000),
          [meta("mint", writable=True),
@@ -270,31 +299,50 @@ def token_cases():
          [meta("src", writable=True), meta("mallory"),
           meta("payer", signer=True)], True)
     src["amount"] -= 60_000
-    # Spending the full delegated amount clears the delegate
-    # (zero tag, stale pubkey bytes left in the slot).
-    src.update(delegate=None, delegate_stale=mallory,
+    # Spending the full delegated amount clears the delegate.
+    # SPL Token zeroes the COption tag but leaves the stale
+    # pubkey bytes in the slot; Token-2022 zeroes the slot
+    # too (observed on the pinned ELF in LiteSVM, 2026-12-26;
+    # the model states the difference per program instead of
+    # masking the field out).
+    stale = mallory if program_id == TOKEN_PROGRAM_ID else None
+    src.update(delegate=None, delegate_stale=stale,
                delegated_amount=0)
     dst["amount"] += 60_000
     case("transfer_by_delegate", "Transfer",
          bytes([3]) + u64(60_000),
          [meta("src", writable=True), meta("dst", writable=True),
           meta("mallory", signer=True)], True)
-    src.update(delegate=None, delegate_stale=mallory,
+    src.update(delegate=None, delegate_stale=stale,
                delegated_amount=0)
     case("revoke_delegate", "Revoke", bytes([5]),
          [meta("src", writable=True),
           meta("payer", signer=True)], True)
     dst["amount"] -= 60_000
     mint["supply"] -= 60_000
+    burned[0] += 60_000
     case("burn", "Burn", bytes([8]) + u64(60_000),
          [meta("dst", writable=True),
           meta("mint", writable=True),
           meta("payer", signer=True)], True)
-    case("freeze_without_freeze_authority", "FreezeAccount",
+    case("freeze_by_wrong_authority", "FreezeAccount",
          bytes([10]),
          [meta("src", writable=True), meta("mint"),
+          meta("mallory", signer=True)], False,
+         "signer is not the freeze authority")
+    src["state"] = 2
+    case("freeze_src", "FreezeAccount", bytes([10]),
+         [meta("src", writable=True), meta("mint"),
+          meta("payer", signer=True)], True)
+    case("transfer_from_frozen", "Transfer",
+         bytes([3]) + u64(1),
+         [meta("src", writable=True), meta("dst", writable=True),
           meta("payer", signer=True)], False,
-         "mint has no freeze authority")
+         "source account is frozen")
+    src["state"] = 1
+    case("thaw_src", "ThawAccount", bytes([11]),
+         [meta("src", writable=True), meta("mint"),
+          meta("payer", signer=True)], True)
     case("mint_to_overflow", "MintTo",
          bytes([7]) + u64(2 ** 64 - 1),
          [meta("mint", writable=True),
@@ -312,6 +360,7 @@ def token_cases():
           meta("payer", signer=True)], False,
          "authority moved; the old authority can no longer mint")
     mint["supply"] += 60_000
+    minted[0] += 60_000
     dst["amount"] += 60_000
     case("mint_to_new_authority", "MintTo",
          bytes([7]) + u64(60_000),
@@ -319,7 +368,7 @@ def token_cases():
           meta("dst", writable=True),
           meta("mallory", signer=True)], True)
     case("reinitialize_mint", "InitializeMint2",
-         bytes([20, DECIMALS]) + payer + _ix_coption(None),
+         bytes([20, DECIMALS]) + payer + _ix_coption(payer),
          [meta("mint", writable=True)], False,
          "mint is already initialized")
     case("close_nonempty_account", "CloseAccount", bytes([9]),
@@ -341,25 +390,26 @@ def token_cases():
     return keys, cases
 
 
-def _scenario(elf, keys, cases):
+def _scenario(elf, keys, cases,
+              program_id=TOKEN_PROGRAM_ID):
     b64 = lambda raw: base64.b64encode(raw).decode()  # noqa: E731
     return {
         "payer_lamports": 2_000_000_000,
-        "signer_seeds": {role: b64(_seed(role))
+        "signer_seeds": {role: b64(_seed(role, program_id))
                          for role in ("payer", "mallory")},
         "programs": {"token": {
-            "address": TOKEN_PROGRAM_ID, "elf_b64": b64(elf)}},
+            "address": program_id, "elf_b64": b64(elf)}},
         "accounts": {
             "mint": {"address": chain.b58encode(keys["mint"]),
-                     "owner": TOKEN_PROGRAM_ID,
+                     "owner": program_id,
                      "lamports": 10_000_000,
                      "data_b64": b64(bytes(MINT_LEN))},
             "src": {"address": chain.b58encode(keys["src"]),
-                    "owner": TOKEN_PROGRAM_ID,
+                    "owner": program_id,
                     "lamports": 10_000_000,
                     "data_b64": b64(bytes(ACCOUNT_LEN))},
             "dst": {"address": chain.b58encode(keys["dst"]),
-                    "owner": TOKEN_PROGRAM_ID,
+                    "owner": program_id,
                     "lamports": 10_000_000,
                     "data_b64": b64(bytes(ACCOUNT_LEN))},
             "mallory": {"address": chain.b58encode(keys["mallory"]),
@@ -398,6 +448,16 @@ def compare_cases(cases, results):
             fields[role] = decode_mint(raw) if role == "mint" \
                 else decode_account(raw)
             match = match and raw == expected
+        observed_supply = fields.get("mint", {}).get("supply")
+        observed_balances = sum(
+            fields.get(role, {}).get("amount", 0)
+            for role in ("src", "dst"))
+        invariants_hold = bool(
+            case["invariants"]["supply_conservation"]
+            and case["invariants"]["balances_within_supply"]
+            and case["invariants"]["account_states_valid"]
+            and observed_supply == observed_balances)
+        match = match and invariants_hold
         compared.append({
             "name": case["name"],
             "instruction": case["instruction"],
@@ -419,6 +479,8 @@ def compare_cases(cases, results):
                 for role in ("mint", "src", "dst")},
             "observed_sha256": observed,
             "observed_fields": fields,
+            "invariants": case["invariants"],
+            "invariants_hold": invariants_hold,
             "match": bool(match),
         })
     return compared
@@ -427,7 +489,7 @@ def compare_cases(cases, results):
 UNCHECKED = [
     "instructions outside the case list (SyncNative, "
     "GetAccountDataSize, InitializeImmutableOwner, multisig "
-    "authority paths, freeze/thaw with a set freeze authority)",
+    "authority paths)",
     "amounts, decimals and account shapes outside the fixed "
     "case sequence; agreement is per case, not over all inputs",
     "CPI into or out of the program, and behavior under a "
@@ -440,10 +502,23 @@ UNCHECKED = [
 ]
 
 
-def run_token_behavior(elf):
-    """Execute the pinned ELF in LiteSVM against the model."""
-    keys, cases = token_cases()
-    out = validator.run_scenario(_scenario(elf, keys, cases))
+UNCHECKED_2022 = [
+    "Token-2022 extensions (transfer fees, transfer hooks, "
+    "confidential transfers, immutable owner, mint close "
+    "authority, permanent delegate, interest-bearing and "
+    "other extension TLV state): base instructions only, "
+    "sampled behavior, not an audit",
+    *UNCHECKED]
+
+
+def run_token_behavior(elf, program_id=TOKEN_PROGRAM_ID):
+    """Execute the pinned ELF in LiteSVM against the model.
+    Same base-instruction sequence for SPL Token and SPL
+    Token-2022; for Token-2022 that is sampled base behavior
+    only, extensions unchecked."""
+    keys, cases = token_cases(program_id)
+    out = validator.run_scenario(
+        _scenario(elf, keys, cases, program_id))
     if out["level"] != "litesvm":
         return {"level": "not-run", "reason": out.get("reason"),
                 "stderr": out.get("stderr")}
@@ -463,7 +538,7 @@ def run_token_behavior(elf):
                   "step by step against an independent state "
                   "model predicting exact account bytes and "
                   "success/failure",
-        "program_id": TOKEN_PROGRAM_ID,
+        "program_id": program_id,
         "elf_sha256": hashlib.sha256(elf).hexdigest(),
         "keys": {role: chain.b58encode(keys[role])
                  for role in keys},
@@ -475,13 +550,35 @@ def run_token_behavior(elf):
         "cases_matched": sum(c["match"] for c in compared),
         "cases_total": len(compared),
         "all_match": all(c["match"] for c in compared),
+        "invariants": [
+            "supply conservation after every case: mint "
+            "supply equals src plus dst balances, and total "
+            "minted equals supply plus cumulative burned "
+            "(exercised on these cases, not proved)",
+            "no modeled balance exceeds supply; account "
+            "states stay in uninitialized/initialized/frozen",
+            "freeze blocks transfer from the frozen account "
+            "until thaw, on the sampled case",
+        ],
         "notes": [
             "clearing a delegate (full delegated spend, then "
             "Revoke) zeroes the COption tag but leaves the "
             "delegate pubkey bytes in the account data; the "
             "model predicts that residue byte for byte",
-        ],
-        "unchecked": UNCHECKED,
+        ] + (["Token-2022 leg is base-instruction behavior "
+              "sampled in LiteSVM; extensions are unchecked "
+              "and this is not an audit"]
+             if program_id == TOKEN_2022_PROGRAM_ID else [])
+            + (["clearing a delegate zeroes the whole "
+                "COption slot on Token-2022, where SPL Token "
+                "leaves the stale pubkey bytes; the model "
+                "predicts each program's residue byte for "
+                "byte"]
+               if program_id == TOKEN_2022_PROGRAM_ID
+               else []),
+        "unchecked": (UNCHECKED_2022
+                      if program_id == TOKEN_2022_PROGRAM_ID
+                      else UNCHECKED),
         "not": ["validator consensus", "block production",
                 "mainnet state", "a proof over all inputs",
                 "source correspondence", "an audit"],
@@ -490,10 +587,11 @@ def run_token_behavior(elf):
 
 def run_behavior(program_id, elf):
     """Behavior leg for a program, or None if none is modeled."""
-    if program_id == TOKEN_PROGRAM_ID:
-        return run_token_behavior(elf)
+    if program_id in (TOKEN_PROGRAM_ID,
+                      TOKEN_2022_PROGRAM_ID):
+        return run_token_behavior(elf, program_id)
     return None
 
 
 def modeled_programs():
-    return [TOKEN_PROGRAM_ID]
+    return [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]

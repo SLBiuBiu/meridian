@@ -77,11 +77,11 @@ class Layouts(unittest.TestCase):
 class ModelSequence(unittest.TestCase):
     def test_case_shape(self):
         _keys, cases = behavior.token_cases()
-        self.assertEqual(len(cases), 22)
+        self.assertEqual(len(cases), 25)
         names = [c["name"] for c in cases]
         self.assertEqual(len(set(names)), len(names))
         failures = [c for c in cases if not c["expect_ok"]]
-        self.assertEqual(len(failures), 8)
+        self.assertEqual(len(failures), 9)
         for case in failures:
             self.assertTrue(case["expect_reason"], case["name"])
 
@@ -91,6 +91,46 @@ class ModelSequence(unittest.TestCase):
             if not case["expect_ok"]:
                 self.assertEqual(case["model"], prev["model"],
                                  case["name"])
+
+    def test_invariants_hold_every_case(self):
+        for program_id in behavior.modeled_programs():
+            _keys, cases = behavior.token_cases(program_id)
+            self.assertEqual(len(cases), 25)
+            for case in cases:
+                inv = case["invariants"]
+                self.assertTrue(inv["supply_conservation"],
+                                case["name"])
+                self.assertTrue(inv["balances_within_supply"],
+                                case["name"])
+                self.assertTrue(inv["account_states_valid"],
+                                case["name"])
+
+    def test_freeze_thaw_sequence_modelled(self):
+        _keys, cases = behavior.token_cases()
+        by_name = {c["name"]: c for c in cases}
+        frozen = behavior.decode_account(
+            by_name["freeze_src"]["model"]["src"])
+        thawed = behavior.decode_account(
+            by_name["thaw_src"]["model"]["src"])
+        self.assertEqual(frozen["state"], 2)
+        self.assertEqual(thawed["state"], 1)
+        self.assertFalse(
+            by_name["transfer_from_frozen"]["expect_ok"])
+        self.assertFalse(
+            by_name["freeze_by_wrong_authority"]["expect_ok"])
+
+    def test_delegate_residue_differs_by_program(self):
+        # SPL Token leaves stale delegate bytes in the cleared
+        # slot; Token-2022 zeroes the slot. Both byte-exact.
+        _k, spl = behavior.token_cases()
+        _k, t22 = behavior.token_cases(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        spl_src = {c["name"]: c for c in spl}[
+            "transfer_by_delegate"]["model"]["src"]
+        t22_src = {c["name"]: c for c in t22}[
+            "transfer_by_delegate"]["model"]["src"]
+        self.assertNotEqual(spl_src[76:108], bytes(32))
+        self.assertEqual(t22_src[76:108], bytes(32))
 
     def test_final_model_state(self):
         keys, cases = behavior.token_cases()
@@ -134,6 +174,8 @@ class Comparator(unittest.TestCase):
         compared = behavior.compare_cases(
             cases, fake_results(cases))
         self.assertTrue(all(c["match"] for c in compared))
+        self.assertTrue(all(c["invariants_hold"]
+                            for c in compared))
         self.assertEqual(
             compared[0]["model_sha256"]["mint"],
             hashlib.sha256(cases[0]["model"]["mint"]).hexdigest())

@@ -38,8 +38,10 @@ RECEIPTS = {
     "program-metadata":
         "proof/receipts/program-metadata-2026-12-26.json",
     "spl-token-2022":
-        "proof/receipts/spl-token-2022-2026-12-26.json",
+        "proof/receipts/spl-token-2022-2026-12-26-behavior.json",
     "squads-v4": "proof/receipts/squads-v4-2026-12-26.json",
+    "address-lookup-table":
+        "proof/receipts/address-lookup-table-2026-12-26.json",
 }
 
 COLORS = {

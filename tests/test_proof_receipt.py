@@ -248,5 +248,40 @@ class CheckedInReceipt(unittest.TestCase):
             [False, False])
 
 
+    def test_address_lookup_table_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "address-lookup-table-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "AddressLookupTab1e1111111111111111111111111")
+        self.assertEqual(r["program"]["bytecode_len"], 170144)
+        self.assertIsNone(r["program"]["upgrade_authority"])
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "none")
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+
+    def test_token_2022_behavior_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "spl-token-2022-2026-12-26-behavior.json")
+        r = json.loads(path.read_text())
+        behavior = r["behavior"]
+        self.assertEqual(behavior["level"], "litesvm")
+        self.assertEqual(behavior["cases_total"], 25)
+        self.assertEqual(behavior["cases_matched"], 25)
+        self.assertTrue(all(
+            c["invariants_hold"] for c in behavior["cases"]))
+        names = {c["name"] for c in behavior["cases"]}
+        self.assertTrue(
+            {"mint_to_src", "transfer", "burn", "freeze_src",
+             "transfer_from_frozen", "thaw_src"} <= names)
+        self.assertTrue(any("extensions" in u
+                            for u in behavior["unchecked"]))
+
+
 if __name__ == "__main__":
     unittest.main()
