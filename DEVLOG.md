@@ -1021,3 +1021,6 @@ badge and Action are live.
 
 ## 2026-12-26 iteration 10
 Validator: Token-2022 RecoverNested leg, wrong-token-program refusal both legs. Bridge: overlay compaction checker proved in Lean, two-signers Memo trace kernel-decided, equivalence not proved. Receipt: Kamino Lend fourteenth, verified fresh, verified build record predates deployment. 467 tests.
+
+## 2026-12-26 iteration 11
+Validator: multisig authority legs both token programs, over-threshold initialization accepted and funds immovable. Bridge: overlay checker completeness proved, exact byte-map decision, equivalence not proved. Receipt: Marinade Finance fifteenth, verified fresh, no verified build record. 481 tests.
