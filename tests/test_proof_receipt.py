@@ -414,6 +414,35 @@ class CheckedInReceipt(unittest.TestCase):
             [True, False])
         self.assertIsNone(r.get("behavior"))
 
+    def test_raydium_amm_v4_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "raydium-amm-v4-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8")
+        self.assertEqual(r["program"]["bytecode_len"], 1406384)
+        self.assertEqual(r["elf"]["text_len"], 270224)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         445763204)
+        # Live off-curve PDA upgrade authority. No verified-
+        # build record under it; absence is pinned, so one
+        # appearing stales this receipt. No rebuild is run.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "FytDrVzDybM1TwFQPGb8qaxZR7dBCzNeqT3vtQsceZQK")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+
 
 if __name__ == "__main__":
     unittest.main()

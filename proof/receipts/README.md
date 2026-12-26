@@ -143,3 +143,13 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   the current deployment, so it does not cover these bytes; no
   rebuild run. Canonical IDL present, security absence pinned.
   Behavior unchecked, verified fresh after issue.
+
+- `raydium-amm-v4-2026-12-26.json` / `.md` — Raydium AMM v4,
+  `675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8`, upgradeable
+  loader, off-curve PDA upgrade authority (deployed slot
+  445763204), 1,406,384-byte deployed bytes sha256
+  `3bcf0828cf38e5f703adbf31dc1bf81f0a1254dcb176ca950ae52231c20e6d14`
+  at issue. Twelfth program receipted. No verified-build record
+  under the current authority; absence pinned, no rebuild run.
+  Canonical IDL and security metadata absences pinned. Behavior
+  unchecked, verified fresh after issue.
