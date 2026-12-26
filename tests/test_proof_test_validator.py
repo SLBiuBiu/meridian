@@ -514,6 +514,125 @@ class TransactionShapeTest(unittest.TestCase):
             owner, mint)
         self.assertNotEqual(address, spl_address)
 
+    def test_recover_nested_case_shapes(self):
+        # Distinct stand-in pubkeys per role; the shapes are
+        # what is asserted here, the validator leg asserts
+        # the program's answers to them.
+        addresses = {
+            role: bytes([n]) * 32 for n, role in enumerate((
+                "nested", "nested_mint", "destination",
+                "owner_ata", "owner_mint", "wallet",
+                "mallory"), start=21)}
+        cases = test_validator.recover_nested_cases(addresses)
+        self.assertEqual(
+            [label for label, _ix, _ok, _r, _s in cases],
+            ["recover-wrong-wallet",
+             "recover-wrong-destination",
+             "recover-wrong-owner-mint",
+             "recover-wrong-nested-mint",
+             "recover-unsigned-wallet",
+             "recover-nested"])
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s in cases],
+                         [False, False, False, False, False, True])
+        pid, accounts, data = cases[-1][1]
+        self.assertEqual(
+            pid, chain.b58decode(test_validator.ATA_PROGRAM_ID))
+        self.assertEqual(data, b"\x02")
+        self.assertEqual(accounts, [
+            (addresses["nested"], False, True),
+            (addresses["nested_mint"], False, False),
+            (addresses["destination"], False, True),
+            (addresses["owner_ata"], False, False),
+            (addresses["owner_mint"], False, False),
+            # The wallet signs and receives the rent.
+            (addresses["wallet"], True, True),
+            (chain.b58decode(behavior.TOKEN_PROGRAM_ID),
+             False, False)])
+        # Each derivation refusal changes exactly one
+        # account from the correct instruction, so a refusal
+        # on the validator is attributable to that one
+        # derivation mismatch; the unsigned case changes
+        # none and differs only in who signs.
+        for _label, ix, _ok, _reason, _signer in cases[:4]:
+            changed = [a != b for a, b in
+                       zip(ix[1], accounts, strict=True)]
+            self.assertEqual(sum(changed), 1)
+            self.assertEqual(ix[0], pid)
+            self.assertEqual(ix[2], b"\x02")
+        # The unsigned case is the correct instruction with
+        # only the wallet's signer flag dropped.
+        unsigned = cases[4][1][1]
+        self.assertEqual(
+            unsigned,
+            [*accounts[:5],
+             (addresses["wallet"], False, True),
+             *accounts[6:]])
+        # Each case is signed by the wallet it names, so a
+        # refusal is the derivation mismatch alone.
+        self.assertEqual(
+            [signer for _l, _ix, _ok, _r, signer in cases],
+            ["mallory", "wallet", "wallet", "wallet",
+             "none", "wallet"])
+        # The modeled amounts prove addition onto the
+        # destination, not an overwrite of it.
+        self.assertGreater(test_validator.RECOVER_NESTED_AMOUNT,
+                           0)
+        self.assertGreater(
+            test_validator.RECOVER_DESTINATION_AMOUNT, 0)
+        self.assertGreater(test_validator.RECOVER_OWNER_AMOUNT,
+                           0)
+
+    def test_recover_nested_leg_gate(self):
+        labels = ["recover-wrong-wallet",
+                  "recover-wrong-destination",
+                  "recover-wrong-owner-mint",
+                  "recover-wrong-nested-mint",
+                  "recover-unsigned-wallet",
+                  "recover-nested"]
+        leg = {
+            "all_agree": True, "pre_state_match": True,
+            "wallet_signed": True,
+            "cases": [{"label": label,
+                       "actual_ok": label == "recover-nested",
+                       "unchanged": label != "recover-nested"}
+                      for label in labels],
+            "nested_closed": True,
+            "nested_lamports_before": 2039280,
+            "wallet_lamports_delta": 2039280,
+            "destination_bytes_match": True,
+            "destination_amount_before":
+                test_validator.RECOVER_DESTINATION_AMOUNT,
+            "nested_amount":
+                test_validator.RECOVER_NESTED_AMOUNT,
+            "destination_amount_after":
+                test_validator.RECOVER_DESTINATION_AMOUNT
+                + test_validator.RECOVER_NESTED_AMOUNT,
+            "owner_ata_unchanged": True,
+            "cpi_max_depth": 2,
+            "cpi_inner_program_ids":
+                [behavior.TOKEN_PROGRAM_ID],
+            "inner_instruction_count": 2}
+        self.assertTrue(
+            test_validator._recover_nested_leg_ok(leg))
+        # An unsigned wallet, a refusal that moved state, rent
+        # that did not reach the wallet, a destination that
+        # lost the pre-existing balance, or a missing close
+        # CPI each fail the gate.
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            {**leg, "wallet_signed": False}))
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            {**leg, "cases": [
+                {**leg["cases"][0], "unchanged": False},
+                *leg["cases"][1:]]}))
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            {**leg, "wallet_lamports_delta": 0}))
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            {**leg, "destination_amount_after":
+             test_validator.RECOVER_NESTED_AMOUNT}))
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            {**leg, "inner_instruction_count": 1}))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32
