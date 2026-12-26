@@ -135,3 +135,11 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   absence not claimed, no rebuild run). Canonical metadata
   absences pinned. Behavior unchecked. Verified fresh live
   after issue.
+
+- `orca-whirlpool-2026-12-26.json` / `.md` — Orca Whirlpool,
+  `whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc`, upgradeable
+  loader, off-curve PDA upgrade authority. Eleventh program
+  receipted. Verified-build record present but recorded before
+  the current deployment, so it does not cover these bytes; no
+  rebuild run. Canonical IDL present, security absence pinned.
+  Behavior unchecked, verified fresh after issue.

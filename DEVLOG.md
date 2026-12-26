@@ -3,6 +3,26 @@
 Meridian is built every day now, in public. Newest first. Each entry is one
 shipped, verified change — no roadmaps, no promises.
 
+## 2026-12-26 — Iteration 7: lookup table validator, input classes, eleventh receipt
+- Validator/BPF: pinned Address Lookup Table ELF preloaded at
+  canonical ID, 27-case signed model (create/extend/freeze/
+  deactivate refusals, duplicate append verbatim) with exact
+  bytes/owner/lamports read back after every case. Genesis
+  preload wrapping labelled; close-after-cooldown, 256 cap and
+  v0 resolution unchecked.
+- Bridge: three more Memo executions kernel-decided in Lean
+  (signed empty data, zero accounts valid, zero accounts
+  invalid UTF-8), 8/8 chunk decides, 6/6 tamper mutants
+  rejected, standard axioms only. Five kernel-decided inputs
+  total; whole-program equivalence not proved.
+- Receipt: Orca Whirlpool eleventh receipt, off-curve PDA
+  authority, verified-build record predates current deployment
+  so it does not cover these bytes, canonical IDL present,
+  security absence pinned, behavior unchecked, verified fresh,
+  badge fresh. Not an audit.
+- 439 tests. Site main points updated; README count left for
+  after PR #17 merges to avoid a docs conflict.
+
 ## 2026-12-26 — Iteration 6: Token-2022 validator, signed Lean traces, tenth receipt
 - Validator/BPF: pinned Token-2022 ELF preloaded at canonical ID,
   25-case behavior model as signed validator transactions with
