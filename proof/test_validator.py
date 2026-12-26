@@ -109,8 +109,9 @@ carrying extensions, a lookup-table close after the
 deactivation cooldown, and the 256-address table cap
 are not exercised. This is not an audit.
 
-Then the RecoverNested leg, against the same pinned
-Associated Token and SPL Token bytes: a wallet's ATA for
+Then the RecoverNested legs, against the same pinned
+Associated Token bytes and each pinned token program in
+turn (SPL Token, then Token-2022): a wallet's ATA for
 one mint is itself the owner of a second ATA for another
 mint, funded with tokens that no key can move directly,
 because the nested account's owner is a PDA. Four
@@ -124,10 +125,16 @@ pre-created ATA for the nested mint and closes the
 nested account, its rent landing in the wallet. The
 fee payer is a separate key, and the ATA program signs
 the token transfer and close CPIs with the owner ATA's
-PDA seeds. Exact account bytes are modeled before and
-after. SPL Token only -- a Token-2022 nested account,
-a destination the recovery itself creates, and a
-zero-balance nested account are not exercised.
+PDA seeds. Each leg also names the other token program
+in an otherwise correct instruction, which is refused
+unchanged: the token program is a derivation seed, so
+the three ATA addresses do not derive under it. The
+Token-2022 accounts are 170 bytes, the ImmutableOwner
+tail the ATA program initializes modeled exactly, like
+the ATA leg above. Both mints in each leg are
+extension-free; a destination the recovery itself
+creates, a zero-balance nested account, and mints
+carrying extensions are not exercised.
 
 Then the versioned-transaction leg: a real Address Lookup
 Table (the runtime's native program at its canonical id,
@@ -1485,7 +1492,9 @@ def recover_nested_instruction(nested, nested_mint,
             b"\x02")
 
 
-def recover_nested_cases(addresses):
+def recover_nested_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
     """(label, instruction, expect_ok, reason, signer)
     rows. Pure. signer names the wallet key that signs
     the case ("mallory" only where mallory is the named
@@ -1498,8 +1507,17 @@ def recover_nested_cases(addresses):
     the correct instruction, so the refusal is
     attributable to that one derivation mismatch; the
     unsigned refusal changes none and drops only the
-    wallet's signer flag. The correct instruction runs
+    wallet's signer flag, and the wrong-token-program
+    refusal changes only the token program account to
+    the other pinned token program, under which none of
+    the three ATA addresses derive (the token program
+    is a derivation seed). The correct instruction runs
     last because it closes the nested account."""
+    wrong_token_program_id = (
+        behavior.TOKEN_PROGRAM_ID
+        if token_program_id
+        == behavior.TOKEN_2022_PROGRAM_ID
+        else behavior.TOKEN_2022_PROGRAM_ID)
     base = {role: addresses[role] for role in (
         "nested", "nested_mint", "destination", "owner_ata",
         "owner_mint", "wallet")}
@@ -1525,20 +1543,35 @@ def recover_nested_cases(addresses):
                   else "wallet")
         rows.append((label,
                      recover_nested_instruction(
-                         **{**base, **override}),
+                         **{**base, **override},
+                         token_program_id=token_program_id),
                      False, reason, signer))
     rows.append(("recover-unsigned-wallet",
                  recover_nested_instruction(
-                     **base, wallet_signer=False),
+                     **base,
+                     token_program_id=token_program_id,
+                     wallet_signer=False),
                  False, "the wallet must sign the recovery",
                  "none"))
+    rows.append(("recover-wrong-token-program",
+                 recover_nested_instruction(
+                     **base,
+                     token_program_id=wrong_token_program_id),
+                 False,
+                 "the ATA addresses do not derive under "
+                 "the other token program",
+                 "wallet"))
     rows.append(("recover-nested",
-                 recover_nested_instruction(**base),
+                 recover_nested_instruction(
+                     **base,
+                     token_program_id=token_program_id),
                  True, None, "wallet"))
     return rows
 
 
-def _recover_nested_leg(url, payer):
+def _recover_nested_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
     """Recover a funded nested ATA on the validator.
 
     Setup creates two mints and three ATAs through the
@@ -1553,16 +1586,27 @@ def _recover_nested_leg(url, payer):
     must close the nested account, add its full balance
     to the destination's exact modeled bytes, leave the
     owner ATA byte-identical, and move the nested rent
-    to the wallet. SPL Token only; a Token-2022 nested
-    account and a destination created by the recovery
-    itself are not exercised."""
+    to the wallet. Run for both pinned token programs:
+    the Token-2022 accounts carry the 5-byte
+    ImmutableOwner tail (170 bytes), modeled exactly.
+    Both mints are extension-free; a destination created
+    by the recovery itself and a zero-balance nested
+    account are not exercised."""
     ata_key = chain.b58decode(ATA_PROGRAM_ID)
-    token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+    token_key = chain.b58decode(token_program_id)
     system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    # Distinct throwaway keys per token program, so the
+    # Token-2022 mints are not the SPL leg's mint accounts
+    # (those are already owned by SPL Token). The SPL
+    # names are unchanged from the first RecoverNested
+    # leg, so its addresses are too.
+    suffix = "-2022" if is_2022 else ""
 
     def throwaway(name):
         return Keypair(hashlib.sha256(
-            f"meridian-recover-nested-{name}".encode()
+            f"meridian-recover-nested{suffix}-{name}".encode()
         ).digest())
 
     wallet = throwaway("wallet")
@@ -1596,10 +1640,12 @@ def _recover_nested_leg(url, payer):
             + b"\x00")])
     owner_mint = mint_kps["owner_mint"].pubkey
     nested_mint = mint_kps["nested_mint"].pubkey
-    owner_ata, _bump = ata_address(wallet.pubkey, owner_mint)
-    nested, _bump = ata_address(owner_ata, nested_mint)
-    destination, _bump = ata_address(wallet.pubkey,
-                                     nested_mint)
+    owner_ata, _bump = ata_address(
+        wallet.pubkey, owner_mint, token_program_id)
+    nested, _bump = ata_address(
+        owner_ata, nested_mint, token_program_id)
+    destination, _bump = ata_address(
+        wallet.pubkey, nested_mint, token_program_id)
     for step, address, owner, mint in (
             ("create-owner-ata", owner_ata, wallet.pubkey,
              owner_mint),
@@ -1629,12 +1675,19 @@ def _recover_nested_leg(url, payer):
              (payer.pubkey, True, False)],
             bytes([7]) + struct.pack("<Q", amount))])
 
+    # Exact modeled account bytes: the 165-byte base
+    # account, plus for Token-2022 the ImmutableOwner
+    # tail the ATA program initializes (account type 2,
+    # TLV type 7, length 0), as in the ATA leg.
+    expected_tail = (bytes([2]) + struct.pack("<HH", 7, 0)
+                     if is_2022 else b"")
+
     def modeled(mint, owner, amount):
         return behavior.encode_account({
             "initialized": True, "mint": mint, "owner": owner,
             "amount": amount, "delegate": None, "state": 1,
             "is_native": None, "delegated_amount": 0,
-            "close_authority": None})
+            "close_authority": None}) + expected_tail
 
     expected_before = {
         "nested": modeled(nested_mint, owner_ata,
@@ -1667,7 +1720,8 @@ def _recover_nested_leg(url, payer):
     rows = []
     signer_kps = {"wallet": wallet, "mallory": mallory}
     for label, instruction, expect_ok, reason, signer in \
-            recover_nested_cases(addresses):
+            recover_nested_cases(addresses,
+                                 token_program_id):
         signers = [payer] if signer == "none" else \
             [payer, signer_kps[signer]]
         sig, status = _send(url, payer, signers,
@@ -1694,19 +1748,25 @@ def _recover_nested_leg(url, payer):
     wallet_delta = final["wallet"][0] - before["wallet"][0]
     destination_after = final["destination"][1]
     leg = {
-        "note": "pinned Associated Token and SPL Token "
-                "bytes preloaded at their canonical ids, "
-                "as in the ATA legs; the nested account's "
-                "owner is the owner ATA (a PDA), so only "
-                "RecoverNested can move its balance. The "
-                "wallet signs every case it is named in "
-                "and the fee payer is a separate key; the "
-                "ATA program signs the transfer and close "
-                "CPIs with the owner ATA's PDA seeds. SPL Token "
-                "only: a Token-2022 nested account, a "
-                "destination created by the recovery "
-                "itself, and a zero-balance nested "
-                "account are not exercised; not an audit",
+        "note": "pinned Associated Token and "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at their canonical "
+                "ids, as in the ATA legs; the nested "
+                "account's owner is the owner ATA (a PDA), "
+                "so only RecoverNested can move its "
+                "balance. The wallet signs every case it "
+                "is named in and the fee payer is a "
+                "separate key; the ATA program signs the "
+                "transfer and close CPIs with the owner "
+                "ATA's PDA seeds. Both mints are "
+                "extension-free; a destination created by "
+                "the recovery itself and a zero-balance "
+                "nested account are not exercised; "
+                "not an audit",
+        "token_program_id": token_program_id,
+        "account_data_len": behavior.ACCOUNT_LEN
+                            + len(expected_tail),
+        "extension_tail_hex": expected_tail.hex(),
         "wallet": wallet.address,
         "wallet_signed": True,
         "owner_mint": chain.b58encode(owner_mint),
@@ -1752,8 +1812,7 @@ def _recover_nested_leg(url, payer):
         and leg["destination_bytes_match"]
         and leg["owner_ata_unchanged"]
         and cpi["max_depth"] == 2
-        and cpi["inner_program_ids"]
-        == [behavior.TOKEN_PROGRAM_ID]
+        and cpi["inner_program_ids"] == [token_program_id]
         and leg["inner_instruction_count"] == 2)
     return leg
 
@@ -3299,6 +3358,9 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
             ata_2022["preload"] = preload
             recover_nested = _recover_nested_leg(url, payer)
             recover_nested["preload"] = preload
+            recover_nested_2022 = _recover_nested_leg(
+                url, payer, behavior.TOKEN_2022_PROGRAM_ID)
+            recover_nested_2022["preload"] = preload
             lookup_table = _lookup_table_leg(url, payer)
             lookup_table["preload"] = preload
             v0_lookup_table = _v0_lookup_leg(url, payer)
@@ -3416,6 +3478,8 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 "associated_token_2022": ata_2022,
                 "associated_token_recover_nested":
                     recover_nested,
+                "associated_token_recover_nested_2022":
+                    recover_nested_2022,
                 "address_lookup_table": lookup_table,
                 "v0_lookup_table": v0_lookup_table,
             }
@@ -3490,27 +3554,40 @@ def _ata_leg_ok(leg, token_program_id):
         and leg.get("unchanged_after_refusal_and_idempotent"))
 
 
-def _recover_nested_leg_ok(leg):
-    """Main-gate shape for the RecoverNested leg. Pure.
-    Five refusals leave every watched account
-    unchanged; the recovery closes the nested account,
-    adds its full balance onto the destination's, leaves
-    the owner ATA untouched, and moves the nested rent
-    to the wallet, which signed."""
+def _recover_nested_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a RecoverNested leg against
+    one token program. Pure. Six refusals leave every
+    watched account unchanged; the recovery closes the
+    nested account, adds its full balance onto the
+    destination's, leaves the owner ATA untouched, and
+    moves the nested rent to the wallet, which signed.
+    The account length must match the token program:
+    170 bytes with the ImmutableOwner tail for
+    Token-2022, 165 for SPL Token."""
     cases = leg.get("cases") or []
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
     return bool(
         leg.get("all_agree")
         and leg.get("pre_state_match")
         and leg.get("wallet_signed") is True
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("account_data_len") == (
+            behavior.ACCOUNT_LEN + 5 if is_2022
+            else behavior.ACCOUNT_LEN)
+        and leg.get("extension_tail_hex") == (
+            "0207000000" if is_2022 else "")
         and [c.get("label") for c in cases] == [
             "recover-wrong-wallet",
             "recover-wrong-destination",
             "recover-wrong-owner-mint",
             "recover-wrong-nested-mint",
             "recover-unsigned-wallet",
+            "recover-wrong-token-program",
             "recover-nested"]
         and [c.get("actual_ok") for c in cases]
-        == [False, False, False, False, False, True]
+        == [False, False, False, False, False, False, True]
         and all(c.get("unchanged") for c in cases[:-1])
         and leg.get("nested_closed")
         and leg.get("nested_lamports_before")
@@ -3523,7 +3600,7 @@ def _recover_nested_leg_ok(leg):
         and leg.get("owner_ata_unchanged")
         and leg.get("cpi_max_depth") == 2
         and leg.get("cpi_inner_program_ids")
-        == [behavior.TOKEN_PROGRAM_ID]
+        == [token_program_id]
         and leg.get("inner_instruction_count") == 2)
 
 
@@ -3604,6 +3681,8 @@ def main():
     ata_2022 = out.get("associated_token_2022") or {}
     recover_nested = out.get(
         "associated_token_recover_nested") or {}
+    recover_nested_2022 = out.get(
+        "associated_token_recover_nested_2022") or {}
     lookup_table = out.get("address_lookup_table") or {}
     v0_lookup_table = out.get("v0_lookup_table") or {}
     ok = out.get("level") == "test-validator" \
@@ -3652,6 +3731,9 @@ def main():
         and _ata_leg_ok(ata_2022,
                         behavior.TOKEN_2022_PROGRAM_ID) \
         and _recover_nested_leg_ok(recover_nested) \
+        and _recover_nested_leg_ok(
+            recover_nested_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
         and _lookup_table_leg_ok(lookup_table) \
         and _v0_lookup_leg_ok(v0_lookup_table) \
         and (out.get("backend") != "agave"

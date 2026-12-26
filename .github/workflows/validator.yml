@@ -187,8 +187,10 @@ jobs:
           assert recover["preload"] == "agave genesis --bpf-program", recover
           assert recover["all_agree"] and recover["pre_state_match"], recover
           assert recover["wallet_signed"] is True, recover
-          assert [c["label"] for c in recover["cases"]] == ["recover-wrong-wallet", "recover-wrong-destination", "recover-wrong-owner-mint", "recover-wrong-nested-mint", "recover-unsigned-wallet", "recover-nested"], recover
-          assert [c["actual_ok"] for c in recover["cases"]] == [False, False, False, False, False, True], recover
+          assert recover["token_program_id"] == "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", recover
+          assert recover["account_data_len"] == 165 and recover["extension_tail_hex"] == "", recover
+          assert [c["label"] for c in recover["cases"]] == ["recover-wrong-wallet", "recover-wrong-destination", "recover-wrong-owner-mint", "recover-wrong-nested-mint", "recover-unsigned-wallet", "recover-wrong-token-program", "recover-nested"], recover
+          assert [c["actual_ok"] for c in recover["cases"]] == [False, False, False, False, False, False, True], recover
           assert all(c["unchanged"] for c in recover["cases"][:-1]), recover
           assert recover["nested_closed"], recover
           assert recover["wallet_lamports_delta"] == recover["nested_lamports_before"] > 0, recover
@@ -202,6 +204,30 @@ jobs:
           assert recover["cpi_inner_program_ids"] == ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"], recover
           assert recover["inner_instruction_count"] == 2, recover
           for case in recover["cases"]:
+              assert case["evidence"]["available"], case
+              assert case["evidence"]["compute_units"] > 0, case
+          recover_2022 = out["associated_token_recover_nested_2022"]
+          assert recover_2022["preload"] == "agave genesis --bpf-program", recover_2022
+          assert recover_2022["all_agree"] and recover_2022["pre_state_match"], recover_2022
+          assert recover_2022["wallet_signed"] is True, recover_2022
+          assert recover_2022["token_program_id"] == "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", recover_2022
+          assert recover_2022["account_data_len"] == 170 and recover_2022["extension_tail_hex"] == "0207000000", recover_2022
+          assert [c["label"] for c in recover_2022["cases"]] == ["recover-wrong-wallet", "recover-wrong-destination", "recover-wrong-owner-mint", "recover-wrong-nested-mint", "recover-unsigned-wallet", "recover-wrong-token-program", "recover-nested"], recover_2022
+          assert [c["actual_ok"] for c in recover_2022["cases"]] == [False, False, False, False, False, False, True], recover_2022
+          assert all(c["unchanged"] for c in recover_2022["cases"][:-1]), recover_2022
+          assert recover_2022["nested_closed"], recover_2022
+          assert recover_2022["wallet_lamports_delta"] == recover_2022["nested_lamports_before"] > 0, recover_2022
+          assert recover_2022["destination_bytes_match"], recover_2022
+          assert recover_2022["destination_amount_before"] == 7, recover_2022
+          assert recover_2022["nested_amount"] == 424242, recover_2022
+          assert recover_2022["destination_amount_after"] == 424249, recover_2022
+          assert recover_2022["destination_decoded"]["amount"] == 424249, recover_2022
+          assert recover_2022["owner_ata_unchanged"], recover_2022
+          assert recover_2022["nested_ata"] != recover["nested_ata"], recover_2022
+          assert recover_2022["cpi_max_depth"] == 2, recover_2022
+          assert recover_2022["cpi_inner_program_ids"] == ["TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"], recover_2022
+          assert recover_2022["inner_instruction_count"] == 2, recover_2022
+          for case in recover_2022["cases"]:
               assert case["evidence"]["available"], case
               assert case["evidence"]["compute_units"] > 0, case
           lookup = out["address_lookup_table"]
