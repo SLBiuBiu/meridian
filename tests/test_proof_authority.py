@@ -5,7 +5,9 @@ fetched account fixtures shaped like chain._account output.
 Curve and PDA vectors are the live values read 2026-12-26.
 """
 import base64
+import copy
 import hashlib
+import json
 import struct
 import sys
 import unittest
@@ -156,6 +158,122 @@ class VerifiedBuildTest(unittest.TestCase):
                          [])
 
 
+class SlotRelationEdgeCases(unittest.TestCase):
+    """Issue #12: boundaries of the deploy-slot comparison.
+
+    Fixtures only, no live RPC. Equal is the only relation
+    under which the record names the live deployment; one
+    slot either side already does not, and equal still does
+    not check bytes against the recorded repo.
+    """
+
+    def _leg(self, recorded, deployed):
+        return authority.verified_build_leg(
+            TOKEN_2022, TOKEN_2022_AUTHORITY, deployed,
+            fetched=(account(
+                record_bytes(deploy_slot=recorded),
+                owner=authority.VERIFY_PROGRAM), 10))
+
+    def test_equal_slot_names_this_deployment(self):
+        leg = self._leg(1000, 1000)
+        self.assertEqual(leg["deploy_slot_relation"], "equal")
+        self.assertIn("names this deployment", leg["note"])
+        self.assertIn("source correspondence is still "
+                      "unchecked", leg["note"])
+
+    def test_one_slot_before_and_after(self):
+        before = self._leg(999, 1000)
+        self.assertEqual(before["deploy_slot_relation"],
+                         "recorded-before-deployment")
+        self.assertIn("does not cover these bytes",
+                      before["note"])
+        after = self._leg(1001, 1000)
+        self.assertEqual(after["deploy_slot_relation"],
+                         "recorded-after-deployment")
+        self.assertIn("does not describe these bytes",
+                      after["note"])
+
+    def test_unknown_deployed_slot(self):
+        leg = self._leg(1000, None)
+        self.assertEqual(leg["deploy_slot_relation"],
+                         "unknown-deployed-slot")
+        self.assertIn("cannot be tied", leg["note"])
+
+    def test_relation_helper_boundaries(self):
+        rel = authority.deploy_slot_relation
+        self.assertEqual(rel(5, 5), "equal")
+        self.assertEqual(rel(4, 5),
+                         "recorded-before-deployment")
+        self.assertEqual(rel(6, 5),
+                         "recorded-after-deployment")
+        self.assertEqual(rel(5, None),
+                         "unknown-deployed-slot")
+        self.assertEqual(rel(None, 5),
+                         "unknown-deployed-slot")
+
+    def test_no_authority_absence_not_claimed(self):
+        cls = authority.classify_authority(None)
+        self.assertEqual(cls["classification"], "none")
+        self.assertIsNone(cls["on_curve"])
+        leg = authority.verified_build_leg(
+            TOKEN_2022, None, 1000)
+        self.assertEqual(leg["status"], "not-derivable")
+        self.assertIn("absence is not claimed", leg["reason"])
+        self.assertNotIn("address", leg)
+
+    def test_redeploy_moves_relation_without_record_change(
+            self):
+        # Same record, same authority, program redeployed one
+        # slot later: equal becomes recorded-before, and the
+        # receipt stales even though the record bytes did not
+        # move.
+        pinned = {
+            "classification": {
+                "classification": "off-curve PDA",
+                "on_curve": False,
+                "account_owner":
+                    "11111111111111111111111111111111",
+                "account_space": 0},
+            "verified_build": {
+                "status": "present", "data_sha256": "ab" * 32,
+                "deployed_slot": 1000,
+                "deploy_slot_relation": "equal",
+                "record": {"recorded_deploy_slot": 1000}}}
+        current = copy.deepcopy(pinned)
+        current["verified_build"]["deployed_slot"] = 1001
+        current["verified_build"]["deploy_slot_relation"] = \
+            "recorded-before-deployment"
+        self.assertEqual(
+            authority.leg_changes(pinned, current),
+            ["deployment-slot-moved",
+             "verified-build-relation-changed"])
+
+
+class CheckedInGovernanceReceipt(unittest.TestCase):
+    def test_eighth_receipt_equal_relation(self):
+        root = Path(__file__).resolve().parent.parent
+        path = (root / "proof" / "receipts"
+                / "spl-governance-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw")
+        vb = r["authority"]["verified_build"]
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(vb["status"], "present")
+        self.assertEqual(vb["deploy_slot_relation"], "equal")
+        self.assertEqual(
+            vb["record"]["recorded_deploy_slot"],
+            r["program"]["deployed_slot"])
+        self.assertTrue(vb["address_matches_program"])
+        self.assertTrue(vb["signer_matches_authority"])
+        self.assertIsNone(r["behavior"])
+        self.assertEqual(receipt.audit_receipt(r)["status"],
+                         "consistent")
+
+
 class ReceiptIntegration(unittest.TestCase):
     def _receipt(self):
         elf = sbpf.make_elf(sbpf.encode(0x95))
@@ -224,6 +342,66 @@ class ReceiptIntegration(unittest.TestCase):
         self.assertEqual(out["verdict"], "stale")
         self.assertIn("verified-build-changed",
                       out["authority_changes"])
+
+    def test_classification_change_stales(self):
+        r, info = self._receipt()
+        current = copy.deepcopy(r["authority"])
+        current["classification"]["classification"] = \
+            "on-curve keypair"
+        current["classification"]["on_curve"] = True
+        out = receipt.verify_against(
+            r, info, current_authority=current)
+        self.assertEqual(out["verdict"], "stale")
+        self.assertIn(
+            "authority-classification-changed:classification",
+            out["authority_changes"])
+        self.assertIn(
+            "authority-classification-changed:on_curve",
+            out["authority_changes"])
+
+    def test_lamport_only_movement_stays_fresh(self):
+        r, info = self._receipt()
+        current = copy.deepcopy(r["authority"])
+        current["classification"]["account_lamports"] = 999999
+        out = receipt.verify_against(
+            r, info, current_authority=current)
+        self.assertEqual(out["authority_changes"], [])
+        self.assertEqual(out["verdict"], "fresh")
+
+    def test_deployment_slot_move_stales(self):
+        r, info = self._receipt()
+        current = copy.deepcopy(r["authority"])
+        current["verified_build"]["deployed_slot"] += 1
+        out = receipt.verify_against(
+            r, info, current_authority=current)
+        self.assertEqual(out["verdict"], "stale")
+        self.assertIn("deployment-slot-moved",
+                      out["authority_changes"])
+
+    def test_tampered_relation_or_label_is_inconsistent(
+            self):
+        r, _info = self._receipt()
+        for mutate, marker in (
+                (lambda x: x["authority"]["verified_build"]
+                 .update(deploy_slot_relation="equal"),
+                 "deploy_slot_relation"),
+                (lambda x: x["authority"]["classification"]
+                 .update(classification="on-curve keypair"),
+                 "classification.classification"),
+                (lambda x: x["authority"]["verified_build"]
+                 .update(deployed_slot=1),
+                 "verified_build.deployed_slot"),
+                (lambda x: x["authority"]["verified_build"]
+                 .update(address_matches_program=False),
+                 "address_matches_program")):
+            tampered = copy.deepcopy(r)
+            mutate(tampered)
+            audit = receipt.audit_receipt(tampered)
+            self.assertEqual(audit["status"], "inconsistent",
+                             marker)
+            self.assertTrue(
+                any(marker in p for p in audit["problems"]),
+                audit["problems"])
 
 
 class CommitmentThreading(unittest.TestCase):
