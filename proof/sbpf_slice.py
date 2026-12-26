@@ -371,7 +371,7 @@ def render_lean_fragment(slice_data):
             for slot in slots[i:i + 4])
         lines.append(f"  {chunk},")
     lines += ["]", "", "def memoSliceSyscalls : "
-              "List (Nat × Syscall) := ["]
+              "List (Nat \u00d7 Syscall) := ["]
     for pc, name in slice_data["syscalls"].items():
         lines.append(f"  ({pc}, {lean_syscall(name)}),")
     lines += [
@@ -419,7 +419,7 @@ def render_lean_fragment(slice_data):
             f"= none := by decide",
             "",
             "private def sliceOutcome (o : Outcome) : "
-            "Nat × Nat × Nat × Nat × Nat :=",
+            "Nat \u00d7 Nat \u00d7 Nat \u00d7 Nat \u00d7 Nat :=",
             "  match o with",
             "  | .running s => (s.pc, s.regs 1, s.regs 2, "
             "s.regs 10, s.stack.length)",

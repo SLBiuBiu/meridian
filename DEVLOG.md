@@ -3,6 +3,24 @@
 Meridian is built every day now, in public. Newest first. Each entry is one
 shipped, verified change — no roadmaps, no promises.
 
+## 2026-12-26 — Iteration 4: Memo on validator, slice checker, eighth receipt
+- Validator/BPF: pinned real Memo ELF preloaded at canonical ID
+  (genesis preload, not loader deploy; upgradeable loader refuses
+  its sBPF v0 immutable-loader bytes), 8 signed cases agree with
+  model outcome and error kind, RPC hash tie match, local receipt
+  fresh. Surfpool local green; Agave CI asserts preload leg.
+- Bridge: Lean byte-level entrypoint slice checker, decode
+  classification exact, 512 slots/502 starts kernel-decided,
+  restriction lemma, Memo error-kind outcomes proved, decode
+  mutants 502/502 opcode flips rejected. Whole-program
+  equivalence not proved.
+- Receipt: SPL Governance eighth receipt, off-curve PDA authority,
+  first verified-build relation equal to current deployment,
+  no rebuild/source claim, behavior unchecked, verified fresh.
+  Redeploy slot/relation changes now stale receipts; tampered
+  equal audits inconsistent.
+- 395 tests. Site and README main points updated.
+
 ## 2026-12-26 — Iteration 3: Lean sBPF semantics, loader completion, seventh receipt
 - Bridge: `proof/Sbpf.lean`, a Lean model of the sBPF v0 core
   semantics for the subset the pinned Memo ELF executes

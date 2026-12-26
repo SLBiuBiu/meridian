@@ -109,3 +109,11 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   at issue. Seventh program receipted. Canonical metadata
   absences pinned. Behavior unchecked. Verified fresh live
   after issue.
+
+- `spl-governance-2026-12-26.json` / `.md` — SPL Governance,
+  `GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw`, upgradeable
+  loader, 1,319,856-byte ELF, off-curve PDA upgrade authority.
+  Eighth program receipted. First verified-build record with
+  relation equal: recorded deploy slot matches the current
+  deployment. No rebuild run, source correspondence unchecked,
+  behavior unchecked, verified fresh after issue.
