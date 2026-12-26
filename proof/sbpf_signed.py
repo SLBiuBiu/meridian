@@ -621,7 +621,8 @@ def kernel_check(elf, whole, cases):
                     "chunk": chunk["index"],
                     "steps": chunk["steps"],
                     "ok": run.returncode == 0,
-                    "stderr_tail": run.stderr[-500:],
+                    "output_tail": (run.stdout
+                                    + run.stderr)[-500:],
                 })
         # Tamper mutants on each case's final chunk: a
         # packed trace segment off by one and a flipped
@@ -641,7 +642,15 @@ def kernel_check(elf, whole, cases):
                     "case": case["label"],
                     "chunk": chunk["index"],
                     "tamper": tamper,
-                    "rejected": run.returncode != 0,
+                    # A genuine decide rejection prints a
+                    # kernel error (Lean reports it on
+                    # stdout); an OOM kill is silent and
+                    # must not count as rejection.
+                    "rejected": run.returncode != 0
+                    and bool((run.stdout
+                              + run.stderr).strip()),
+                    "output_tail": (run.stdout
+                                    + run.stderr)[-500:],
                 })
     return {"checked": True,
             "ok": all(r["ok"] for r in rows) and all(
