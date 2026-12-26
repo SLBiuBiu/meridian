@@ -1018,3 +1018,6 @@ Marketplace dedicated repo not created; exact publish steps in
 docs/action.md pending approval. Awesome-list PR drafts finalized in
 hidden files, not opened. Outreach (trial offers, dev.to) waits until
 badge and Action are live.
+
+## 2026-12-26 iteration 10
+Validator: Token-2022 RecoverNested leg, wrong-token-program refusal both legs. Bridge: overlay compaction checker proved in Lean, two-signers Memo trace kernel-decided, equivalence not proved. Receipt: Kamino Lend fourteenth, verified fresh, verified build record predates deployment. 467 tests.
