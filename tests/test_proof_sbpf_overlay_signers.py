@@ -287,7 +287,9 @@ class OverlaySignerCases(unittest.TestCase):
 
 
 class LeanKernel(unittest.TestCase):
-    @unittest.skipUnless(os.environ.get("MERIDIAN_KERNEL_TESTS") == "1", "heavy kernel decides; receipt checked in, set MERIDIAN_KERNEL_TESTS=1")
+    @unittest.skipUnless(
+        os.environ.get("MERIDIAN_KERNEL_TESTS") == "1",
+        "heavy kernel check; receipt checked in")
     def test_boundary_overlays_kernel_decide(self):
         if not proofseat.find_lean():
             self.skipTest("no Lean toolchain found")
@@ -301,7 +303,9 @@ class LeanKernel(unittest.TestCase):
             m["rejected"] for m in result["mutants"]))
         self.assertTrue(result["synthetic"]["ok"])
 
-    @unittest.skipUnless(os.environ.get("MERIDIAN_KERNEL_TESTS") == "1", "heavy kernel decides; receipt checked in, set MERIDIAN_KERNEL_TESTS=1")
+    @unittest.skipUnless(
+        os.environ.get("MERIDIAN_KERNEL_TESTS") == "1",
+        "heavy kernel check; receipt checked in")
     def test_case_chunks_kernel_decide(self):
         if not proofseat.find_lean():
             self.skipTest("no Lean toolchain found")
@@ -317,7 +321,9 @@ class LeanKernel(unittest.TestCase):
             m["rejected"] for m in result["mutants"]),
             result["mutants"])
 
-    @unittest.skipUnless(os.environ.get("MERIDIAN_KERNEL_TESTS") == "1", "heavy kernel audit; receipt checked in")
+    @unittest.skipUnless(
+        os.environ.get("MERIDIAN_KERNEL_TESTS") == "1",
+        "heavy kernel check; receipt checked in")
     def test_theorem_axioms_standard_only_no_escapes(self):
         audit = proofseat.audit_lean(
             [ROOT / "proof" / "Sbpf.lean"])
