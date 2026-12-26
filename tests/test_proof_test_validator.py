@@ -192,13 +192,14 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertEqual(
             [p[0] for p in test_validator.PRELOADED_PROGRAMS],
             ["memo", "spl-token", "spl-token-2022",
-             "associated-token"])
+             "associated-token", "address-lookup-table"])
         self.assertEqual(
             [p[1] for p in test_validator.PRELOADED_PROGRAMS],
             [memo_bridge.MEMO_PROGRAM_ID,
              behavior.TOKEN_PROGRAM_ID,
              behavior.TOKEN_2022_PROGRAM_ID,
-             test_validator.ATA_PROGRAM_ID])
+             test_validator.ATA_PROGRAM_ID,
+             test_validator.LOOKUP_TABLE_PROGRAM_ID])
         self.assertEqual(test_validator.fixture_pin_mismatches(),
                          [])
         # The Token-2022 pin is the checked-in receipt's pin,
@@ -215,6 +216,235 @@ class TransactionShapeTest(unittest.TestCase):
             test_validator.TOKEN_2022_ELF_SHA256)
         self.assertEqual(receipt["program"]["bytecode_len"],
                          1382016)
+
+
+    def test_lookup_table_fixture_is_pinned_deployed_bytes(self):
+        # Pin is the hash in the checked-in receipt
+        # (address-lookup-table-2026-12-26), whose program
+        # sits under the upgradeable loader with no upgrade
+        # authority; the ELF is sBPF v0, which is why the
+        # leg preloads instead of deploying through the
+        # upgradeable loader.
+        elf = test_validator.LOOKUP_TABLE_FIXTURE.read_bytes()
+        self.assertEqual(len(elf), 170144)
+        self.assertEqual(
+            hashlib.sha256(elf).hexdigest(),
+            test_validator.LOOKUP_TABLE_ELF_SHA256)
+        self.assertEqual(elf[0x30], 0)
+        receipt = json.loads((
+            Path(__file__).resolve().parent.parent / "proof"
+            / "receipts"
+            / "address-lookup-table-2026-12-26.json"
+        ).read_text())
+        self.assertEqual(
+            receipt["program_id"],
+            test_validator.LOOKUP_TABLE_PROGRAM_ID)
+        self.assertEqual(
+            receipt["program"]["bytecode_sha256"],
+            test_validator.LOOKUP_TABLE_ELF_SHA256)
+        self.assertEqual(receipt["program"]["bytecode_len"],
+                         170144)
+        self.assertIsNone(
+            receipt["program"]["upgrade_authority"])
+
+    def test_lookup_table_address_and_layout(self):
+        authority = bytes([11]) * 32
+        address, bump = test_validator.lookup_table_address(
+            authority, 12345)
+        # chain.find_program_address is the independent
+        # derivation the receipt metadata leg uses.
+        expected, expected_bump = chain.find_program_address(
+            [authority, struct.pack("<Q", 12345)],
+            test_validator.LOOKUP_TABLE_PROGRAM_ID)
+        self.assertEqual(chain.b58encode(address), expected)
+        self.assertEqual(bump, expected_bump)
+        self.assertFalse(chain.is_on_curve(address))
+        # The recent slot is a seed: another slot, another
+        # table for the same authority.
+        other, _bump = test_validator.lookup_table_address(
+            authority, 12346)
+        self.assertNotEqual(address, other)
+        x, y = bytes([21]) * 32, bytes([22]) * 32
+        state = {"exists": True, "authority": authority,
+                 "addresses": (x, y),
+                 "deactivation_slot":
+                     test_validator
+                     .LOOKUP_TABLE_NEVER_DEACTIVATED,
+                 "last_extended_slot": 999,
+                 "last_extended_slot_start_index": 0}
+        raw = test_validator.lookup_table_bytes(state)
+        self.assertEqual(len(raw), 56 + 64)
+        self.assertEqual(struct.unpack_from("<I", raw, 0),
+                         (1,))
+        self.assertEqual(
+            struct.unpack_from("<Q", raw, 4),
+            (test_validator.LOOKUP_TABLE_NEVER_DEACTIVATED,))
+        self.assertEqual(struct.unpack_from("<Q", raw, 12),
+                         (999,))
+        self.assertEqual(raw[20], 0)
+        self.assertEqual(raw[21], 1)
+        self.assertEqual(raw[22:54], authority)
+        self.assertEqual(raw[54:56], bytes(2))
+        self.assertEqual(raw[56:], x + y)
+        decoded = test_validator.lookup_table_decode(raw)
+        self.assertEqual(decoded["authority"],
+                         chain.b58encode(authority))
+        self.assertEqual(decoded["addresses"],
+                         [chain.b58encode(x),
+                          chain.b58encode(y)])
+        self.assertEqual(decoded["last_extended_slot"], 999)
+        # Frozen: authority tag 0 and the authority bytes
+        # zeroed, not left behind.
+        frozen = test_validator.lookup_table_bytes(
+            {**state, "authority": None})
+        self.assertEqual(frozen[21], 0)
+        self.assertEqual(frozen[22:54], bytes(32))
+        self.assertIsNone(
+            test_validator.lookup_table_decode(frozen)
+            ["authority"])
+        self.assertIsNone(test_validator.lookup_table_bytes(
+            test_validator.lookup_table_absent_state()))
+        with self.assertRaises(ValueError):
+            test_validator.lookup_table_decode(bytes(55))
+        with self.assertRaises(ValueError):
+            test_validator.lookup_table_decode(
+                bytes(56 + 16))
+
+    def test_lookup_table_cases_model_sequence(self):
+        payer = test_validator.Keypair(bytes([6]) * 32)
+        mallory = test_validator.Keypair(bytes([7]) * 32)
+        rows, tables, addresses = \
+            test_validator.lookup_table_cases(
+                payer.pubkey, mallory.pubkey, 1000)
+        self.assertEqual(len(rows), 27)
+        self.assertEqual(
+            [r["name"] for r in rows],
+            ["create_wrong_bump", "create", "create_again",
+             "extend_wrong_authority", "extend_empty",
+             "extend_without_payer_accounts", "extend_xy",
+             "extend_duplicate_x", "close_before_deactivate",
+             "close_wrong_authority",
+             "deactivate_wrong_authority", "deactivate",
+             "deactivate_again", "extend_after_deactivate",
+             "freeze_after_deactivate",
+             "close_immediately_after_deactivate",
+             "create_future_slot",
+             "create_b_unsigned_authority",
+             "extend_b_unsigned_authority", "extend_b_xy",
+             "freeze_b_wrong_authority",
+             "freeze_b_unsigned_authority", "freeze_b",
+             "freeze_b_again", "extend_frozen_b",
+             "deactivate_frozen_b", "close_frozen_b"])
+        # Drive the model at dummy increasing execution
+        # slots; outcomes and error kinds are the model's,
+        # stated here so a model edit cannot quietly move
+        # the expectation the validator leg checks against.
+        states = {role: test_validator
+                  .lookup_table_absent_state()
+                  for role in tables}
+        outcomes = []
+        for i, row in enumerate(rows):
+            before = test_validator.lookup_table_bytes(
+                states[row["table"]])
+            model = test_validator.lookup_table_apply(
+                states[row["table"]],
+                execution_slot=1010 + 3 * i, **row["model"])
+            states[row["table"]] = model["state"]
+            outcomes.append((model["ok"],
+                             model["error_kind"],
+                             model["cpi_depth"]))
+            if not model["ok"]:
+                # A refusal never moves the modeled bytes.
+                self.assertEqual(
+                    test_validator.lookup_table_bytes(
+                        model["state"]), before, row["name"])
+        self.assertEqual(
+            outcomes,
+            [(False, "Custom", 1),
+             (True, None, 2),
+             (True, None, 1),
+             (False, "IncorrectAuthority", 1),
+             (False, "InvalidInstructionData", 1),
+             (False, "NotEnoughAccountKeys", 1),
+             (True, None, 2),
+             (True, None, 2),
+             (False, "InvalidArgument", 1),
+             (False, "IncorrectAuthority", 1),
+             (False, "IncorrectAuthority", 1),
+             (True, None, 1),
+             (False, "InvalidArgument", 1),
+             (False, "InvalidArgument", 1),
+             (False, "InvalidArgument", 1),
+             (False, "InvalidArgument", 1),
+             (False, "InvalidInstructionData", 1),
+             (True, None, 2),
+             (False, "MissingRequiredSignature", 1),
+             (True, None, 2),
+             (False, "IncorrectAuthority", 1),
+             (False, "MissingRequiredSignature", 1),
+             (True, None, 1),
+             (False, "Immutable", 1),
+             (False, "Immutable", 1),
+             (False, "Immutable", 1),
+             (False, "Immutable", 1)])
+        # Table A ends deactivated with the duplicate x
+        # appended verbatim; table B ends frozen; the
+        # future-slot table never existed.
+        final_a = test_validator.lookup_table_decode(
+            test_validator.lookup_table_bytes(
+                states["table_a"]))
+        self.assertEqual(
+            final_a["addresses"],
+            [chain.b58encode(addresses[name])
+             for name in ("x", "y", "x")])
+        self.assertEqual(
+            final_a["last_extended_slot_start_index"], 2)
+        self.assertNotEqual(
+            final_a["deactivation_slot"],
+            test_validator.LOOKUP_TABLE_NEVER_DEACTIVATED)
+        final_b = test_validator.lookup_table_decode(
+            test_validator.lookup_table_bytes(
+                states["table_b"]))
+        self.assertIsNone(final_b["authority"])
+        self.assertEqual(len(final_b["addresses"]), 2)
+        self.assertFalse(states["table_future"]["exists"])
+        # Instruction discriminators: create 0, freeze 1,
+        # extend 2, deactivate 3, close 4.
+        self.assertEqual(
+            [struct.unpack_from("<I", r["data"], 0)[0]
+             for r in rows],
+            [0, 0, 0, 2, 2, 2, 2, 2, 4, 4, 3, 3, 3, 2, 1, 4,
+             0, 0, 2, 2, 1, 1, 1, 1, 2, 3, 4])
+
+
+    def test_lookup_table_wrong_bump_error_split(self):
+        # A wrong bump is not one error: seeds hashing
+        # on-curve fail derivation (the program's custom
+        # error 1), seeds hashing off-curve to another
+        # address fail the table-address check
+        # (InvalidArgument). Both branches occur for real
+        # authority/slot pairs, so the model computes the
+        # candidate instead of naming one kind.
+        authority = bytes([11]) * 32
+        kinds = {}
+        for recent_slot in range(2000, 2100):
+            address, bump = \
+                test_validator.lookup_table_address(
+                    authority, recent_slot)
+            model = test_validator.lookup_table_apply(
+                test_validator.lookup_table_absent_state(),
+                "create", authority, True,
+                execution_slot=recent_slot + 10,
+                recent_slot=recent_slot,
+                bump=(bump + 1) % 256,
+                table_address=address)
+            self.assertFalse(model["ok"])
+            self.assertFalse(model["state"]["exists"])
+            kinds.setdefault(model["error_kind"], recent_slot)
+            if len(kinds) == 2:
+                break
+        self.assertEqual(set(kinds),
+                         {"Custom", "InvalidArgument"})
 
     def test_token_role_seeds_derive_model_keys(self):
         # The validator leg signs for the behavior model's
@@ -402,6 +632,42 @@ class TransactionShapeTest(unittest.TestCase):
         # target and owner are Token-2022.
         self.assertFalse(test_validator._ata_leg_ok(
             ata, behavior.TOKEN_PROGRAM_ID))
+        alt_case = {"state_match": True,
+                    "lamports_match": True,
+                    "owner_match": True, "cpi_match": True}
+        alt = {
+            "fixture_matches_pin": True, "all_agree": True,
+            "cases": [alt_case] * 27,
+            "tie_verdict": "match",
+            "receipt_verdict": "fresh", "pin_sha256": pin,
+            "readback": {"bytecode_sha256": pin,
+                         "upgrade_authority": None},
+            "table_a": {"decoded": {
+                "deactivation_slot": 123,
+                "addresses": ["x", "y", "x"],
+                "last_extended_slot_start_index": 2}},
+            "table_b": {"decoded": {
+                "authority": None,
+                "deactivation_slot":
+                    test_validator
+                    .LOOKUP_TABLE_NEVER_DEACTIVATED,
+                "addresses": ["x", "y"]}}}
+        self.assertTrue(
+            test_validator._lookup_table_leg_ok(alt))
+        # A deduplicated table A, a still-live table B
+        # authority, or a lamport drift each fail the gate.
+        self.assertFalse(test_validator._lookup_table_leg_ok(
+            {**alt, "table_a": {"decoded": {
+                **alt["table_a"]["decoded"],
+                "addresses": ["x", "y", "z"]}}}))
+        self.assertFalse(test_validator._lookup_table_leg_ok(
+            {**alt, "table_b": {"decoded": {
+                **alt["table_b"]["decoded"],
+                "authority": "someone"}}}))
+        self.assertFalse(test_validator._lookup_table_leg_ok(
+            {**alt, "cases": [{**alt_case,
+                               "lamports_match": False}]
+             * 27}))
 
     def test_cpi_log_evidence(self):
         logs = [
@@ -622,6 +888,45 @@ class TestValidatorIntegrationTest(unittest.TestCase):
         self.assertTrue(ata_2022["account_bytes_match"])
         self.assertNotEqual(ata_2022["ata_address"],
                             ata["ata_address"])
+        lookup = out["address_lookup_table"]
+        self.assertTrue(
+            test_validator._lookup_table_leg_ok(lookup),
+            lookup)
+        self.assertEqual(
+            lookup["program_id"],
+            test_validator.LOOKUP_TABLE_PROGRAM_ID)
+        self.assertEqual(lookup["elf_bytes"], 170144)
+        self.assertEqual(lookup["sbpf_version"], 0)
+        self.assertFalse(lookup["loader_deploy_attempted"])
+        self.assertEqual(
+            lookup["readback"]["bytecode_sha256"],
+            test_validator.LOOKUP_TABLE_ELF_SHA256)
+        self.assertIsNone(
+            lookup["readback"]["upgrade_authority"])
+        self.assertEqual(len(lookup["cases"]), 27)
+        self.assertTrue(all(
+            c["agree"] and c["state_match"]
+            and c["lamports_match"] and c["owner_match"]
+            and c["cpi_match"]
+            and c["evidence"]["available"]
+            and c["evidence"]["compute_units"] > 0
+            for c in lookup["cases"]), lookup["cases"])
+        self.assertEqual(
+            [c["actual_ok"] for c in lookup["cases"]],
+            [c["expect_ok"] for c in lookup["cases"]])
+        self.assertEqual(
+            lookup["table_a"]["owner"],
+            test_validator.LOOKUP_TABLE_PROGRAM_ID)
+        self.assertEqual(
+            lookup["table_a"]["decoded"]["addresses"],
+            [lookup["addresses"][name]
+             for name in ("x", "y", "x")])
+        self.assertIsNone(
+            lookup["table_b"]["decoded"]["authority"])
+        self.assertEqual(
+            lookup["table_b"]["decoded"]["addresses"],
+            [lookup["addresses"][name]
+             for name in ("x", "y")])
 
 
 if __name__ == "__main__":

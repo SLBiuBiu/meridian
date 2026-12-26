@@ -23,6 +23,7 @@ on:
       - "proof/fixtures/spl-token.so"
       - "proof/fixtures/spl-token-2022.so"
       - "proof/fixtures/associated-token.so"
+      - "proof/fixtures/address-lookup-table.so"
       - ".github/workflows/validator.yml"
 
 jobs:
@@ -182,6 +183,30 @@ jobs:
           assert ata_2022["account_bytes_match"], ata_2022
           assert ata_2022["unchanged_after_refusal_and_idempotent"], ata_2022
           assert ata_2022["ata_address"] != ata["ata_address"], ata_2022
+          lookup = out["address_lookup_table"]
+          assert lookup["fixture_matches_pin"], lookup
+          assert lookup["elf_bytes"] == 170144, lookup
+          assert lookup["sbpf_version"] == 0, lookup
+          assert lookup["preload"] == "agave genesis --bpf-program", lookup
+          assert lookup["all_agree"] and len(lookup["cases"]) == 27, lookup
+          assert all(c["agree"] and c["state_match"] and c["lamports_match"] and c["owner_match"] and c["cpi_match"] for c in lookup["cases"]), lookup
+          assert [c["actual_ok"] for c in lookup["cases"]] == [False, True, True, False, False, False, True, True, False, False, False, True, False, False, False, False, False, True, False, True, False, False, True, False, False, False, False], lookup
+          assert lookup["tie_verdict"] == "match", lookup
+          assert lookup["receipt_verdict"] == "fresh", lookup
+          assert lookup["readback"]["bytecode_sha256"] == lookup["pin_sha256"], lookup
+          assert lookup["readback"]["upgrade_authority"] is None, lookup
+          table_a = lookup["table_a"]
+          assert table_a["owner"] == "AddressLookupTab1e1111111111111111111111111", table_a
+          assert table_a["decoded"]["addresses"] == [lookup["addresses"][n] for n in ("x", "y", "x")], table_a
+          assert table_a["decoded"]["last_extended_slot_start_index"] == 2, table_a
+          assert table_a["decoded"]["deactivation_slot"] != 18446744073709551615, table_a
+          table_b = lookup["table_b"]
+          assert table_b["owner"] == "AddressLookupTab1e1111111111111111111111111", table_b
+          assert table_b["decoded"]["authority"] is None, table_b
+          assert table_b["decoded"]["addresses"] == [lookup["addresses"][n] for n in ("x", "y")], table_b
+          for case in lookup["cases"]:
+              assert case["evidence"]["available"], case
+              assert case["evidence"]["compute_units"] > 0, case
           assert out["sbpf_version"] == 3, out
           print("agave leg ok, slot", out["slot"])
           PY

@@ -72,24 +72,43 @@ depths, inner instructions, and return-data lines are
 parsed from getTransaction as CPI evidence. A second plain
 Create is refused, CreateIdempotent succeeds as a no-op,
 and the ATA bytes are checked against the token account
-layout. Every preloaded program gets the RPC hash tie and
-a fresh local receipt, like Memo. Exact limits: all four
+layout. And the Address Lookup Table program
+(proof/fixtures/address-lookup-table.so, pin from
+proof/receipts/address-lookup-table-2026-12-26.json)
+driven through a 27-case model of its own: create at the
+canonical PDA (wrong-bump and future-slot creates refused,
+re-create a no-op, create authority need not sign),
+extend (wrong/unsigned authority, empty batch, and a
+missing payer account refused; a duplicate address is
+appended verbatim, not deduplicated), freeze (authority
+bytes zeroed; every later instruction refused Immutable),
+and deactivate (extend/freeze/re-deactivate and an
+immediate close refused). The exact table bytes, owner,
+and rent lamports are read back over RPC after every
+case; the slot-stamped fields (last-extended slot,
+deactivation slot) are modeled from the transaction's
+own slot in getTransaction, so the byte comparison stays
+exact. Every preloaded program gets the RPC hash tie and
+a fresh local receipt, like Memo. Exact limits: all five
 ELFs are sBPF v0 and enter by genesis preload, not loader
-deploy; on mainnet SPL Token sits under the upgradeable
-loader with no authority and Token-2022 under the
-upgradeable loader with a live authority, while the preload
-wraps both in the immutable loader (Surfpool) or a genesis
-upgradeable account whose authority is the system program
-(Agave) -- the bytes executed are the pinned bytes, the
-loader wrapping and the local authority read are not
-mainnet's, and nothing here says the mainnet authority
-cannot replace the Token-2022 bytes. The 25+7 cases are a
-fixed sample, not a proof over all inputs; Token-2022
-extensions other than MintCloseAuthority (and the
-ImmutableOwner entry the ATA program itself adds to a
-Token-2022 ATA, making it 170 bytes for an extension-free
-mint), ATAs for mints carrying extensions, and ATA
-RecoverNested are not exercised.
+deploy; on mainnet SPL Token and Address Lookup Table
+sit under the upgradeable loader with no authority and
+Token-2022 under the upgradeable loader with a live
+authority, while the preload wraps them in the immutable
+loader (Surfpool) or a genesis upgradeable account whose
+authority is the system program (Agave) -- the bytes
+executed are the pinned bytes, the loader wrapping and
+the local authority read are not mainnet's, and nothing
+here says the mainnet authority cannot replace the
+Token-2022 bytes. The sampled cases are a fixed sample,
+not a proof over all inputs; Token-2022 extensions other
+than MintCloseAuthority (and the ImmutableOwner entry
+the ATA program itself adds to a Token-2022 ATA, making
+it 170 bytes for an extension-free mint), ATAs for mints
+carrying extensions, ATA RecoverNested, a lookup-table
+close after the deactivation cooldown, the 256-address
+table cap, and v0 transactions resolving accounts
+through a table are not exercised.
 This is not an audit.
 
 Backends: Surfpool offline (default when present; LiteSVM-based
@@ -704,14 +723,15 @@ def _memo_leg(url, payer):
     }
 
 
-# --- pinned real token + Associated Token legs --------------------
+# --- pinned real token + Associated Token + lookup table legs ---
 # Same fixture rule as Memo: the deployed account bytes at the
 # canonical ids, checked in only because their sha256 equals
 # the pin in the checked-in receipt (spl-token-2026-12-23 /
 # spl-token-2022-2026-12-26-behavior /
-# associated-token-2026-12-24); run() re-asserts every pin
-# before preloading, so a swapped fixture fails instead of
-# executing. Anyone can re-fetch the accounts and compare.
+# associated-token-2026-12-24 /
+# address-lookup-table-2026-12-26); run() re-asserts every
+# pin before preloading, so a swapped fixture fails instead
+# of executing. Anyone can re-fetch the accounts and compare.
 
 TOKEN_FIXTURE = HERE / "fixtures" / "spl-token.so"
 TOKEN_ELF_SHA256 = ("8190d3f7ceb6cb7a7a8d8924bff89f9f611e15ce1"
@@ -723,6 +743,13 @@ ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
 ATA_FIXTURE = HERE / "fixtures" / "associated-token.so"
 ATA_ELF_SHA256 = ("6804554e69fd3a58caa191dc4a58f4c67223d30ca28"
                   "ab8987f39fc18d2f7374d")
+LOOKUP_TABLE_PROGRAM_ID = \
+    "AddressLookupTab1e1111111111111111111111111"
+LOOKUP_TABLE_FIXTURE = HERE / "fixtures" / \
+    "address-lookup-table.so"
+LOOKUP_TABLE_ELF_SHA256 = (
+    "e264e1537c5ee1252aae1fa476c25000b641357bc6af4efab65f"
+    "314160a99570")
 
 # Every pinned ELF preloaded at its canonical id, Memo first:
 # (label, program_id, fixture, pin_sha256).
@@ -735,6 +762,8 @@ PRELOADED_PROGRAMS = [
      TOKEN_2022_FIXTURE, TOKEN_2022_ELF_SHA256),
     ("associated-token", ATA_PROGRAM_ID, ATA_FIXTURE,
      ATA_ELF_SHA256),
+    ("address-lookup-table", LOOKUP_TABLE_PROGRAM_ID,
+     LOOKUP_TABLE_FIXTURE, LOOKUP_TABLE_ELF_SHA256),
 ]
 
 
@@ -1272,6 +1301,526 @@ def _ata_leg(url, payer, mint_pubkey,
     return leg
 
 
+# --- pinned real Address Lookup Table leg -------------------------
+# Model of the lookup-table program's sampled surface. Table
+# account layout, modeled byte for byte: a 56-byte meta
+# (u32 discriminant 1, u64 deactivation slot, u64
+# last-extended slot, u8 last-extended start index, u8
+# authority tag, 32 authority bytes -- zeroed when frozen --
+# and 2 padding bytes), then the addresses, 32 bytes each,
+# in append order. Duplicates are appended verbatim: the
+# program does not deduplicate, sampled below. The table
+# address is the PDA of [authority, recent_slot] under the
+# program. Slot-stamped fields take the executing
+# transaction's slot, which the leg reads from
+# getTransaction, so the model stays exact instead of
+# range-checking a clock read. Refusals leave the modeled
+# bytes untouched. Combined-invalid inputs (two faults at
+# once) are not sampled, so the check order inside
+# lookup_table_apply is only asserted one fault at a time.
+LOOKUP_TABLE_META_LEN = 56
+LOOKUP_TABLE_NEVER_DEACTIVATED = 2 ** 64 - 1
+# Close is modeled as refused inside this many slots after
+# deactivation. The leg samples only the immediate refusal;
+# a successful close after the cooldown, and the exact
+# boundary, are not exercised.
+LOOKUP_TABLE_CLOSE_COOLDOWN_SLOTS = 512
+
+
+def lookup_table_address(authority_pubkey, recent_slot):
+    """Canonical table address: PDA of [authority,
+    recent_slot as u64 LE] under the lookup-table program."""
+    return find_program_address(
+        [authority_pubkey, struct.pack("<Q", recent_slot)],
+        chain.b58decode(LOOKUP_TABLE_PROGRAM_ID))
+
+
+def lookup_table_absent_state():
+    return {"exists": False, "authority": None, "addresses": (),
+            "deactivation_slot": LOOKUP_TABLE_NEVER_DEACTIVATED,
+            "last_extended_slot": 0,
+            "last_extended_slot_start_index": 0}
+
+
+def lookup_table_bytes(state):
+    """Exact modeled table account bytes, or None when the
+    model says no account exists. Pure."""
+    if not state["exists"]:
+        return None
+    authority = state["authority"]
+    return (struct.pack(
+                "<IQQBB", 1, state["deactivation_slot"],
+                state["last_extended_slot"],
+                state["last_extended_slot_start_index"],
+                1 if authority is not None else 0)
+            + (authority if authority is not None else bytes(32))
+            + bytes(2)
+            + b"".join(state["addresses"]))
+
+
+def lookup_table_decode(data):
+    """Table account bytes -> fields. Pure; raises ValueError
+    on a shape the model cannot produce."""
+    if data is None or len(data) < LOOKUP_TABLE_META_LEN \
+            or (len(data) - LOOKUP_TABLE_META_LEN) % 32:
+        raise ValueError("not a lookup table account shape")
+    disc, deactivation, last_extended = struct.unpack_from(
+        "<IQQ", data, 0)
+    if disc != 1:
+        raise ValueError(f"lookup table discriminant {disc}")
+    authority = data[22:54] if data[21] else None
+    return {
+        "deactivation_slot": deactivation,
+        "last_extended_slot": last_extended,
+        "last_extended_slot_start_index": data[20],
+        "authority": chain.b58encode(authority)
+                     if authority is not None else None,
+        "addresses": [
+            chain.b58encode(data[56 + 32 * i:56 + 32 * (i + 1)])
+            for i in range((len(data) - 56) // 32)],
+        "data_len": len(data),
+    }
+
+
+def lookup_table_apply(state, op, claimed_authority,
+                       authority_is_signer, execution_slot,
+                       addresses=(), recent_slot=None, bump=None,
+                       table_address=None,
+                       has_payer_accounts=True):
+    """One modeled instruction against a table state. Pure.
+
+    Returns {ok, error_kind, state, cpi_depth,
+    inner_program_ids}: the state after the instruction
+    (unchanged on refusal), and the CPI shape the logs must
+    show -- a successful create/extend CPIs into the System
+    program at depth 2 (account creation / rent top-up),
+    everything else stays at depth 1. The create authority
+    need not sign (the payer does); every other instruction
+    requires the authority's signature. Error kinds are the
+    program's, compared exactly by the leg. A wrong-bump
+    create splits two ways, both modeled: if the seeds with
+    the supplied bump hash on-curve, derivation itself
+    fails with the program's custom error 1 (reported as
+    "Custom" by instruction_error_kind); if they hash
+    off-curve to some other address, the table-address
+    mismatch is InvalidArgument."""
+    def refused(kind):
+        return {"ok": False, "error_kind": kind, "state": state,
+                "cpi_depth": 1, "inner_program_ids": []}
+
+    def accepted(new_state, cpi_depth=1):
+        return {"ok": True, "error_kind": None,
+                "state": new_state, "cpi_depth": cpi_depth,
+                "inner_program_ids": [SYSTEM_PROGRAM]
+                if cpi_depth == 2 else []}
+
+    if op == "create":
+        candidate = hashlib.sha256(
+            claimed_authority
+            + struct.pack("<Q", recent_slot)
+            + bytes([bump])
+            + chain.b58decode(LOOKUP_TABLE_PROGRAM_ID)
+            + b"ProgramDerivedAddress").digest()
+        if _is_on_curve(candidate):
+            return refused("Custom")
+        if candidate != table_address:
+            return refused("InvalidArgument")
+        if recent_slot > execution_slot:
+            return refused("InvalidInstructionData")
+        if state["exists"]:
+            # Re-create of a live table is a no-op success,
+            # not a refusal and not a reset.
+            return accepted(state)
+        return accepted(
+            {"exists": True, "authority": claimed_authority,
+             "addresses": (),
+             "deactivation_slot":
+                 LOOKUP_TABLE_NEVER_DEACTIVATED,
+             "last_extended_slot": 0,
+             "last_extended_slot_start_index": 0},
+            cpi_depth=2)
+    if not authority_is_signer:
+        return refused("MissingRequiredSignature")
+    if state["authority"] is None:
+        # Frozen (or absent): immutable to every instruction.
+        return refused("Immutable")
+    if claimed_authority != state["authority"]:
+        return refused("IncorrectAuthority")
+    deactivated = state["deactivation_slot"] \
+        != LOOKUP_TABLE_NEVER_DEACTIVATED
+    if op == "extend":
+        if not addresses:
+            return refused("InvalidInstructionData")
+        if deactivated:
+            return refused("InvalidArgument")
+        if not has_payer_accounts:
+            # Sampled with the table at exact rent exemption,
+            # so the extend needs the payer/system accounts
+            # for the rent top-up. Omitting them with a
+            # lamport surplus already in the table is not
+            # sampled.
+            return refused("NotEnoughAccountKeys")
+        start = state["last_extended_slot_start_index"] \
+            if execution_slot == state["last_extended_slot"] \
+            else len(state["addresses"])
+        return accepted(
+            {**state,
+             "addresses": state["addresses"] + tuple(addresses),
+             "last_extended_slot": execution_slot,
+             "last_extended_slot_start_index": start},
+            cpi_depth=2)
+    if op == "freeze":
+        if deactivated:
+            return refused("InvalidArgument")
+        return accepted({**state, "authority": None})
+    if op == "deactivate":
+        if deactivated:
+            return refused("InvalidArgument")
+        return accepted({**state,
+                         "deactivation_slot": execution_slot})
+    if op == "close":
+        if not deactivated or execution_slot \
+                - state["deactivation_slot"] \
+                <= LOOKUP_TABLE_CLOSE_COOLDOWN_SLOTS:
+            return refused("InvalidArgument")
+        return accepted(lookup_table_absent_state())
+    raise ValueError(f"unknown lookup table op {op!r}")
+
+
+def lookup_table_cases(payer_pubkey, mallory_pubkey,
+                       recent_slot):
+    """The 27 sampled instructions. Pure.
+
+    Returns (rows, tables, addresses): tables maps a role to
+    (address, bump, recent_slot); addresses holds the three
+    deterministic throwaway addresses the extends append
+    (table entries need not be live accounts). Each row is
+    {name, instruction, table, data, accounts, signers,
+    model}: accounts are (role, signer, writable) over
+    payer/mallory/table roles/system, signers the roles that
+    sign besides the fee payer, and model the kwargs
+    lookup_table_apply is driven with at the executing
+    transaction's slot. Expected outcomes come from the
+    model, never hand-written per row. Table A is the
+    payer's and ends deactivated; table B is mallory's,
+    created without her signature, and ends frozen."""
+    future_slot = recent_slot + 100_000
+    tables = {}
+    for role, authority, slot in (
+            ("table_a", payer_pubkey, recent_slot),
+            ("table_b", mallory_pubkey, recent_slot),
+            ("table_future", payer_pubkey, future_slot)):
+        address, bump = lookup_table_address(authority, slot)
+        tables[role] = (address, bump, slot)
+    addresses = {
+        name: hashlib.sha256(
+            f"meridian lookup table address {name}"
+            .encode()).digest()
+        for name in ("x", "y", "z")}
+    x, y, z = (addresses[name] for name in ("x", "y", "z"))
+    pubkeys = {"payer": payer_pubkey, "mallory": mallory_pubkey}
+
+    def row(name, instruction, table, data, accounts, signers,
+            **model):
+        return {"name": name, "instruction": instruction,
+                "table": table, "data": data,
+                "accounts": accounts, "signers": signers,
+                "model": model}
+
+    def create_row(name, table, authority_role,
+                   authority_signer=True, bump_delta=0):
+        address, bump, slot = tables[table]
+        bump = (bump + bump_delta) % 256
+        return row(
+            name, "CreateLookupTable", table,
+            struct.pack("<IQB", 0, slot, bump),
+            [(table, False, True),
+             (authority_role, authority_signer, False),
+             ("payer", True, True), ("system", False, False)],
+            [authority_role] if authority_signer
+            and authority_role != "payer" else [],
+            op="create",
+            claimed_authority=pubkeys[authority_role],
+            authority_is_signer=authority_signer,
+            recent_slot=slot, bump=bump, table_address=address)
+
+    def extend_row(name, table, authority_role, new_addresses,
+                   authority_signer=True,
+                   has_payer_accounts=True):
+        accounts = [(table, False, True),
+                    (authority_role, authority_signer, False)]
+        if has_payer_accounts:
+            accounts += [("payer", True, True),
+                         ("system", False, False)]
+        return row(
+            name, "ExtendLookupTable", table,
+            struct.pack("<IQ", 2, len(new_addresses))
+            + b"".join(new_addresses),
+            accounts,
+            [authority_role] if authority_signer
+            and authority_role != "payer" else [],
+            op="extend",
+            claimed_authority=pubkeys[authority_role],
+            authority_is_signer=authority_signer,
+            addresses=tuple(new_addresses),
+            has_payer_accounts=has_payer_accounts)
+
+    def simple_row(name, instruction, variant, table,
+                   authority_role, authority_signer=True,
+                   recipient=False):
+        accounts = [(table, False, True),
+                    (authority_role, authority_signer, False)]
+        if recipient:
+            accounts.append(("payer", False, True))
+        return row(
+            name, instruction, table,
+            struct.pack("<I", variant), accounts,
+            [authority_role] if authority_signer
+            and authority_role != "payer" else [],
+            op=instruction.replace("LookupTable", "").lower(),
+            claimed_authority=pubkeys[authority_role],
+            authority_is_signer=authority_signer)
+
+    rows = [
+        create_row("create_wrong_bump", "table_a", "payer",
+                   bump_delta=1),
+        create_row("create", "table_a", "payer"),
+        create_row("create_again", "table_a", "payer"),
+        extend_row("extend_wrong_authority", "table_a",
+                   "mallory", [x]),
+        extend_row("extend_empty", "table_a", "payer", []),
+        extend_row("extend_without_payer_accounts", "table_a",
+                   "payer", [x], has_payer_accounts=False),
+        extend_row("extend_xy", "table_a", "payer", [x, y]),
+        extend_row("extend_duplicate_x", "table_a", "payer",
+                   [x]),
+        simple_row("close_before_deactivate",
+                   "CloseLookupTable", 4, "table_a", "payer",
+                   recipient=True),
+        simple_row("close_wrong_authority",
+                   "CloseLookupTable", 4, "table_a", "mallory",
+                   recipient=True),
+        simple_row("deactivate_wrong_authority",
+                   "DeactivateLookupTable", 3, "table_a",
+                   "mallory"),
+        simple_row("deactivate", "DeactivateLookupTable", 3,
+                   "table_a", "payer"),
+        simple_row("deactivate_again",
+                   "DeactivateLookupTable", 3, "table_a",
+                   "payer"),
+        extend_row("extend_after_deactivate", "table_a",
+                   "payer", [z]),
+        simple_row("freeze_after_deactivate",
+                   "FreezeLookupTable", 1, "table_a", "payer"),
+        simple_row("close_immediately_after_deactivate",
+                   "CloseLookupTable", 4, "table_a", "payer",
+                   recipient=True),
+        create_row("create_future_slot", "table_future",
+                   "payer"),
+        create_row("create_b_unsigned_authority", "table_b",
+                   "mallory", authority_signer=False),
+        extend_row("extend_b_unsigned_authority", "table_b",
+                   "mallory", [x], authority_signer=False),
+        extend_row("extend_b_xy", "table_b", "mallory",
+                   [x, y]),
+        simple_row("freeze_b_wrong_authority",
+                   "FreezeLookupTable", 1, "table_b", "payer"),
+        simple_row("freeze_b_unsigned_authority",
+                   "FreezeLookupTable", 1, "table_b", "mallory",
+                   authority_signer=False),
+        simple_row("freeze_b", "FreezeLookupTable", 1,
+                   "table_b", "mallory"),
+        simple_row("freeze_b_again", "FreezeLookupTable", 1,
+                   "table_b", "mallory"),
+        extend_row("extend_frozen_b", "table_b", "mallory",
+                   [z]),
+        simple_row("deactivate_frozen_b",
+                   "DeactivateLookupTable", 3, "table_b",
+                   "mallory"),
+        simple_row("close_frozen_b", "CloseLookupTable", 4,
+                   "table_b", "mallory", recipient=True),
+    ]
+    return rows, tables, addresses
+
+
+def _read_account_full(url, pubkey):
+    """(lamports, owner, data) at processed commitment, or
+    (0, None, None) when absent/closed."""
+    value = _rpc(url, "getAccountInfo", [
+        chain.b58encode(pubkey),
+        {"encoding": "base64", "commitment": "processed"}])["value"]
+    if value is None or value["lamports"] == 0:
+        return 0, None, None
+    return (value["lamports"], value["owner"],
+            base64.b64decode(value["data"][0]))
+
+
+def _lookup_table_leg(url, payer):
+    """Execute the preloaded pinned Address Lookup Table ELF
+    through the 27-case model, exact table bytes, owner, and
+    rent lamports read back after every case.
+
+    Preload happens at validator start (see run()); this leg
+    only sends transactions and reads state back. The payer
+    is table A's authority and pays every fee and rent;
+    mallory is table B's authority and the wrong-authority
+    signer. Slot-stamped model fields use each
+    transaction's slot from getTransaction."""
+    alt_key = chain.b58decode(LOOKUP_TABLE_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    mallory = Keypair()
+    sig, status = _send(url, payer, [payer], [(
+        system_key,
+        [(payer.pubkey, True, True),
+         (mallory.pubkey, False, True)],
+        struct.pack("<IQ", 2, 100_000_000))])
+    setup = [{"step": "fund-mallory", "sig": sig,
+              "err": status.get("err")}]
+    recent_slot = _rpc(url, "getSlot",
+                       [{"commitment": "processed"}])
+    rows, tables, addresses = lookup_table_cases(
+        payer.pubkey, mallory.pubkey, recent_slot)
+    roles = {"payer": payer.pubkey, "mallory": mallory.pubkey,
+             "system": system_key}
+    roles.update({role: address for role, (address, _b, _s)
+                  in tables.items()})
+    keypairs = {"payer": payer, "mallory": mallory}
+    states = {role: lookup_table_absent_state()
+              for role in tables}
+    rent_by_len = {}
+
+    def expected_lamports(model_bytes):
+        if model_bytes is None:
+            return 0
+        if len(model_bytes) not in rent_by_len:
+            rent_by_len[len(model_bytes)] = _rpc(
+                url, "getMinimumBalanceForRentExemption",
+                [len(model_bytes)])
+        return rent_by_len[len(model_bytes)]
+
+    case_rows = []
+    for case in rows:
+        resolved = [(roles[role], signer, writable)
+                    for role, signer, writable
+                    in case["accounts"]]
+        signers = [payer] + [keypairs[role]
+                             for role in case["signers"]]
+        slot_before = _rpc(url, "getSlot",
+                           [{"commitment": "processed"}])
+        sig, status = _send(url, payer, signers,
+                            [(alt_key, resolved,
+                              case["data"])])
+        err = status.get("err")
+        evidence = _tx_evidence(url, sig)
+        execution_slot = evidence["slot"] \
+            if evidence["available"] else slot_before
+        model = lookup_table_apply(
+            states[case["table"]],
+            execution_slot=execution_slot, **case["model"])
+        states[case["table"]] = model["state"]
+        model_bytes = lookup_table_bytes(model["state"])
+        lamports, owner, actual = _read_account_full(
+            url, roles[case["table"]])
+        state_match = actual == model_bytes
+        lamports_match = lamports \
+            == expected_lamports(model_bytes)
+        owner_match = owner == (
+            LOOKUP_TABLE_PROGRAM_ID
+            if model_bytes is not None else None)
+        cpi = evidence["cpi"]
+        cpi_match = cpi["max_depth"] == model["cpi_depth"] \
+            and cpi["inner_program_ids"] \
+            == model["inner_program_ids"]
+        case_rows.append({
+            "name": case["name"],
+            "instruction": case["instruction"],
+            "table": case["table"],
+            "expect_ok": model["ok"],
+            "expect_error_kind": model["error_kind"],
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "execution_slot": execution_slot,
+            "state_match": state_match,
+            "lamports_match": lamports_match,
+            "owner_match": owner_match,
+            "cpi_match": cpi_match,
+            "model_sha256": None if model_bytes is None
+                            else hashlib.sha256(
+                                model_bytes).hexdigest(),
+            "actual_sha256": None if actual is None
+                             else hashlib.sha256(
+                                 actual).hexdigest(),
+            "account_data_len": None if actual is None
+                                else len(actual),
+            "account_lamports": lamports,
+            "expected_lamports":
+                expected_lamports(model_bytes),
+            "agree": (err is None) == model["ok"]
+                     and instruction_error_kind(err)
+                     == model["error_kind"]
+                     and state_match and lamports_match
+                     and owner_match and cpi_match
+                     and evidence["available"]
+                     and (evidence["compute_units"] or 0) > 0,
+            "evidence": evidence,
+        })
+    finals = {}
+    for role in ("table_a", "table_b"):
+        lamports, owner, data = _read_account_full(
+            url, roles[role])
+        address, bump, slot = tables[role]
+        finals[role] = {
+            "address": chain.b58encode(address),
+            "bump": bump,
+            "recent_slot": slot,
+            "owner": owner,
+            "lamports": lamports,
+            "decoded": lookup_table_decode(data)
+                       if data is not None else None,
+        }
+    leg = _preloaded_readback(
+        url, LOOKUP_TABLE_PROGRAM_ID, LOOKUP_TABLE_FIXTURE,
+        LOOKUP_TABLE_ELF_SHA256,
+        "local validator pinned Address Lookup Table "
+        "(preload)")
+    leg.update({
+        "note": "preloaded into genesis state at the "
+                "canonical id, not deployed through the "
+                "upgradeable loader: the ELF is sBPF v0 and "
+                "the current upgradeable loader refuses "
+                "pre-v3 deploys. On mainnet the program "
+                "sits under the upgradeable loader with no "
+                "upgrade authority (receipt address-lookup-"
+                "table-2026-12-26), so the local authority "
+                "read agrees on none while the loader "
+                "wrapping is the preload's, not mainnet's. "
+                "Sampled: create/extend/freeze/deactivate "
+                "and the refusal shapes in the case list, "
+                "duplicate addresses appended verbatim, "
+                "re-create as a no-op, create without the "
+                "authority's signature. Not exercised: "
+                "close after the deactivation cooldown "
+                "(only the immediate refusal), the "
+                "256-address cap, extend without payer "
+                "accounts when the table already holds a "
+                "lamport surplus, combined-invalid inputs, "
+                "and v0 transactions resolving accounts "
+                "through a table; not an audit",
+        "recent_slot": recent_slot,
+        "setup": setup,
+        "addresses": {name: chain.b58encode(pubkey)
+                      for name, pubkey in addresses.items()},
+        "cases": case_rows,
+        "table_a": finals["table_a"],
+        "table_b": finals["table_b"],
+        "all_agree": all(s["err"] is None for s in setup)
+                     and all(r["agree"] for r in case_rows),
+    })
+    return leg
+
+
 def _tx_evidence(url, sig, tries=20):
     for _ in range(tries):
         try:
@@ -1508,8 +2057,9 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                    "--gossip-port", str(gossip_port),
                    "--account", payer.address,
                    str(tmp / "payer-account.json")]
-            # Genesis preload of the pinned Memo, token, and
-            # Associated Token bytes at their canonical ids,
+            # Genesis preload of the pinned Memo, token,
+            # Associated Token, and Address Lookup Table
+            # bytes at their canonical ids,
             # upgrades disabled; the upgradeable loader
             # refuses these v0 ELFs.
             for _label, program_id, fixture, _pin in \
@@ -1866,12 +2416,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                         "not a permanent interface promise",
             }
             # Pinned real Memo, SPL Token, SPL Token-2022,
-            # and Associated Token ELFs, preloaded at their
-            # canonical ids at validator start, executed and
-            # tied back. Each ATA leg creates the associated
-            # account for the mint its token leg initialized,
-            # so its CPI into that token program runs against
-            # live token state.
+            # Associated Token, and Address Lookup Table
+            # ELFs, preloaded at their canonical ids at
+            # validator start, executed and tied back. Each
+            # ATA leg creates the associated account for the
+            # mint its token leg initialized, so its CPI into
+            # that token program runs against live token
+            # state.
             preload = (
                 "surfpool surfnet_setAccount cheatcode"
                 if backend == "surfpool" else
@@ -1903,6 +2454,8 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 url, payer, mint_2022_pubkey,
                 behavior.TOKEN_2022_PROGRAM_ID)
             ata_2022["preload"] = preload
+            lookup_table = _lookup_table_leg(url, payer)
+            lookup_table["preload"] = preload
             # Per-transaction evidence where the backend
             # provides it: slot, fee, compute units, log tail
             # from getTransaction at confirmed commitment.
@@ -2015,6 +2568,7 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 "token_2022": token_2022,
                 "associated_token": associated_token,
                 "associated_token_2022": ata_2022,
+                "address_lookup_table": lookup_table,
             }
         finally:
             proc.terminate()
@@ -2087,6 +2641,39 @@ def _ata_leg_ok(leg, token_program_id):
         and leg.get("unchanged_after_refusal_and_idempotent"))
 
 
+def _lookup_table_leg_ok(leg):
+    """Main-gate shape for the Address Lookup Table leg.
+    Pure. All 27 cases agree with the model byte for byte,
+    table A ends deactivated holding the duplicate address,
+    and table B ends frozen with no authority."""
+    table_a = (leg.get("table_a") or {}).get("decoded") or {}
+    table_b = (leg.get("table_b") or {}).get("decoded") or {}
+    addresses_a = table_a.get("addresses") or []
+    return bool(
+        leg.get("fixture_matches_pin")
+        and leg.get("all_agree")
+        and len(leg.get("cases", [])) == 27
+        and all(c.get("state_match")
+                and c.get("lamports_match")
+                and c.get("owner_match")
+                and c.get("cpi_match")
+                for c in leg.get("cases", []))
+        and leg.get("tie_verdict") == "match"
+        and leg.get("receipt_verdict") == "fresh"
+        and (leg.get("readback") or {}).get(
+            "bytecode_sha256") == leg.get("pin_sha256")
+        and (leg.get("readback") or {}).get(
+            "upgrade_authority") is None
+        and table_a.get("deactivation_slot")
+            not in (None, LOOKUP_TABLE_NEVER_DEACTIVATED)
+        and len(addresses_a) == 3
+        and addresses_a[0] == addresses_a[2]
+        and table_a.get("last_extended_slot_start_index") == 2
+        and table_b.get("authority") is None
+        and table_b.get("deactivation_slot")
+            == LOOKUP_TABLE_NEVER_DEACTIVATED
+        and len(table_b.get("addresses") or []) == 2)
+
 def main():
     out = run()
     print(json.dumps(out, indent=2))
@@ -2096,6 +2683,7 @@ def main():
     ata = out.get("associated_token") or {}
     token_2022 = out.get("token_2022") or {}
     ata_2022 = out.get("associated_token_2022") or {}
+    lookup_table = out.get("address_lookup_table") or {}
     ok = out.get("level") == "test-validator" \
         and out["receipt"]["elf_hash_matches"] \
         and out["receipt"]["authority_is_deployer"] \
@@ -2141,6 +2729,7 @@ def main():
         and _ata_leg_ok(ata, behavior.TOKEN_PROGRAM_ID) \
         and _ata_leg_ok(ata_2022,
                         behavior.TOKEN_2022_PROGRAM_ID) \
+        and _lookup_table_leg_ok(lookup_table) \
         and (out.get("backend") != "agave"
              or ((life.get("tx_evidence") or {}).get(
                      "settle", {}).get("compute_units")
