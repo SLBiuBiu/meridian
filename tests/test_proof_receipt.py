@@ -541,6 +541,37 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_phoenix_v1_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "phoenix-v1-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY")
+        self.assertEqual(r["program"]["bytecode_len"], 5000000)
+        self.assertEqual(r["elf"]["text_len"], 1190216)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         231433470)
+        # Live off-curve PDA upgrade authority. No verified-
+        # build record under it; absence is pinned, so one
+        # appearing stales this receipt. No rebuild is run
+        # and source correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "8mv7G3fJq5a5ej7E14vgcSGeQKH79emjU9fVfuhyitEq")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()
