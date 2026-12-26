@@ -2231,10 +2231,13 @@ def fOverlayBounded (e : FWrites) : Bool :=
     history form and the next chunk starts from the
     compacted coalesced form, and until now that byte-map
     equality was checked in Python, not decided by the
-    kernel. Soundness is proved below; completeness is
-    not claimed (equal byte maps whose tries differ in
-    shape would be rejected, so a rejection alone is not
-    a proof the maps differ). -/
+    kernel. Soundness and completeness are both proved
+    below (fOverlayEqBool_sound /
+    fOverlayEqBool_complete / fOverlayEqBool_iff): for
+    bounded overlays the check decides byte-map
+    equality exactly, so a rejection is a proof the
+    maps differ somewhere
+    (fOverlayEqBool_false_exists). -/
 def fOverlayEqBool (e1 e2 : FWrites) : Bool :=
   fOverlayBounded e1 && fOverlayBounded e2
     && (fTrieOf e1 == fTrieOf e2)
@@ -2521,6 +2524,340 @@ theorem absState_overlay_congr {s1 s2 : FState}
     = ⟨fun i => s2.regs.getD i 0, s2.pc, s2.stack,
       fMem s2, s2.regions, s2.logs, s2.returnData⟩
   rw [hregs, hpc, hstack, hmem, hregions, hlogs, hret]
+
+/-- Reduced byte-map trie at a fixed depth: a leaf at
+    depth zero, an uncovered leaf, or a node whose
+    children are reduced and are not both uncovered
+    leaves. Tries built by insertion from the uncovered
+    leaf are reduced, and a reduced trie is determined
+    by its lookups -- the two facts completeness of the
+    overlay checker needs. Without reducedness a node
+    of two uncovered leaves and the uncovered leaf
+    itself have the same lookups but differ. -/
+inductive FTrieReduced : Nat → FTrie → Prop where
+  | leaf_zero (v : Option Nat) :
+      FTrieReduced 0 (.leaf v)
+  | leaf_none (d : Nat) :
+      FTrieReduced (d + 1) (.leaf none)
+  | node {d : Nat} {l r : FTrie}
+      (hl : FTrieReduced d l)
+      (hr : FTrieReduced d r)
+      (hne : ¬ (l = .leaf none ∧ r = .leaf none)) :
+      FTrieReduced (d + 1) (.node l r)
+
+theorem fTrieReduced_leaf_none (d : Nat) :
+    FTrieReduced d (.leaf none) := by
+  cases d with
+  | zero => exact .leaf_zero none
+  | succ d => exact .leaf_none d
+
+theorem fTrieInsert_ne_leaf_none :
+    ∀ (d addr v : Nat) (t : FTrie),
+      fTrieInsert d addr v t ≠ .leaf none := by
+  intro d
+  induction d with
+  | zero =>
+      intro addr v t
+      simp [fTrieInsert]
+  | succ d _ih =>
+      intro addr v t
+      cases t <;> by_cases hbit : addr % 2 = 0 <;>
+        simp [fTrieInsert, hbit]
+
+theorem fTrieInsert_reduced :
+    ∀ (d addr v : Nat) (t : FTrie),
+      FTrieReduced d t →
+      FTrieReduced d (fTrieInsert d addr v t) := by
+  intro d
+  induction d with
+  | zero =>
+      intro addr v t _
+      exact .leaf_zero _
+  | succ d ih =>
+      intro addr v t h
+      cases t with
+      | leaf w =>
+          cases w with
+          | none =>
+              by_cases hbit : addr % 2 = 0
+              · simp only [fTrieInsert, hbit, ite_true]
+                exact .node
+                  (ih _ _ _ (fTrieReduced_leaf_none d))
+                  (fTrieReduced_leaf_none d)
+                  (fun hpair =>
+                    fTrieInsert_ne_leaf_none d _ _ _
+                      hpair.1)
+              · simp only [fTrieInsert, hbit, ite_false]
+                exact .node
+                  (fTrieReduced_leaf_none d)
+                  (ih _ _ _ (fTrieReduced_leaf_none d))
+                  (fun hpair =>
+                    fTrieInsert_ne_leaf_none d _ _ _
+                      hpair.2)
+          | some w => cases h
+      | node l r =>
+          cases h with
+          | node hl hr _hne =>
+              by_cases hbit : addr % 2 = 0
+              · simp only [fTrieInsert, hbit, ite_true]
+                exact .node (ih _ _ _ hl) hr
+                  (fun hpair =>
+                    fTrieInsert_ne_leaf_none d _ _ _
+                      hpair.1)
+              · simp only [fTrieInsert, hbit, ite_false]
+                exact .node hl (ih _ _ _ hr)
+                  (fun hpair =>
+                    fTrieInsert_ne_leaf_none d _ _ _
+                      hpair.2)
+
+theorem fTrieInsertBytes_reduced :
+    ∀ (bs : List Nat) (a : Nat) (t : FTrie),
+      FTrieReduced 35 t →
+      FTrieReduced 35 (fTrieInsertBytes a bs t) := by
+  intro bs
+  induction bs with
+  | nil => intro a t h; exact h
+  | cons b bs ih =>
+      intro a t h
+      exact ih (a + 1) _
+        (fTrieInsert_reduced 35 a (b % 256) t h)
+
+theorem fTrieOf_reduced (e : FWrites) :
+    FTrieReduced 35 (fTrieOf e) := by
+  induction e with
+  | nil => exact fTrieReduced_leaf_none 35
+  | cons entry rest ih =>
+      obtain ⟨a, _sz, bs⟩ := entry
+      exact fTrieInsertBytes_reduced bs a _ ih
+
+/-- A reduced trie whose lookups are all uncovered is
+    the uncovered leaf: a reduced node always covers
+    some address below its depth bound. -/
+theorem fTrieReduced_eq_leaf_none_of_lookup_none :
+    ∀ (d : Nat) (t : FTrie), FTrieReduced d t →
+      (∀ a : Nat, a < 2 ^ d →
+        fTrieLookup d a t = none) →
+      t = .leaf none := by
+  intro d
+  induction d with
+  | zero =>
+      intro t h hlook
+      cases t with
+      | leaf w =>
+          have h0 := hlook 0 (by simp)
+          cases w with
+          | none => rfl
+          | some v => simp [fTrieLookup] at h0
+      | node l r => cases h
+  | succ d ih =>
+      intro t h hlook
+      have hpow : 2 ^ (d + 1) = 2 * 2 ^ d := by
+        rw [Nat.pow_succ]; omega
+      cases t with
+      | leaf w =>
+          cases w with
+          | none => rfl
+          | some v => cases h
+      | node l r =>
+          cases h with
+          | node hl hr hne =>
+              exfalso
+              apply hne
+              constructor
+              · apply ih l hl
+                intro a ha
+                have h2 := hlook (2 * a) (by omega)
+                have hmod : (2 * a) % 2 = 0 := by omega
+                have hdiv : (2 * a) / 2 = a := by omega
+                simpa [fTrieLookup, hmod, hdiv] using h2
+              · apply ih r hr
+                intro a ha
+                have h2 := hlook (2 * a + 1) (by omega)
+                have hmod : ¬ ((2 * a + 1) % 2 = 0) := by
+                  omega
+                have hdiv : (2 * a + 1) / 2 = a := by omega
+                simpa [fTrieLookup, hmod, hdiv] using h2
+
+/-- Reduced tries at the same depth with the same
+    lookups at every address below the depth bound are
+    equal. Even addresses read the left child at half
+    the address, odd addresses the right child, matching
+    the least-significant-bit-first keying. -/
+theorem fTrieReduced_ext :
+    ∀ (d : Nat) (t1 t2 : FTrie),
+      FTrieReduced d t1 → FTrieReduced d t2 →
+      (∀ a : Nat, a < 2 ^ d →
+        fTrieLookup d a t1 = fTrieLookup d a t2) →
+      t1 = t2 := by
+  intro d
+  induction d with
+  | zero =>
+      intro t1 t2 h1 h2 hlook
+      cases t1 with
+      | leaf w1 =>
+          cases t2 with
+          | leaf w2 =>
+              have h0 := hlook 0 (by simp)
+              simp only [fTrieLookup] at h0
+              rw [h0]
+          | node l r => cases h2
+      | node l r => cases h1
+  | succ d ih =>
+      intro t1 t2 h1 h2 hlook
+      have hpow : 2 ^ (d + 1) = 2 * 2 ^ d := by
+        rw [Nat.pow_succ]; omega
+      cases t1 with
+      | leaf w1 =>
+          cases w1 with
+          | some v => cases h1
+          | none =>
+              cases t2 with
+              | leaf w2 =>
+                  cases w2 with
+                  | none => rfl
+                  | some v => cases h2
+              | node l r =>
+                  have hnode :=
+                    fTrieReduced_eq_leaf_none_of_lookup_none
+                      (d + 1) (.node l r) h2 (fun a ha => by
+                        rw [← hlook a ha]
+                        exact fTrieLookup_leaf_none (d + 1) a)
+                  cases hnode
+      | node l1 r1 =>
+          cases t2 with
+          | leaf w2 =>
+              cases w2 with
+              | some v => cases h2
+              | none =>
+                  have hnode :=
+                    fTrieReduced_eq_leaf_none_of_lookup_none
+                      (d + 1) (.node l1 r1) h1 (fun a ha => by
+                        rw [hlook a ha]
+                        exact fTrieLookup_leaf_none (d + 1) a)
+                  cases hnode
+          | node l2 r2 =>
+              cases h1 with
+              | node hl1 hr1 _hne1 =>
+                  cases h2 with
+                  | node hl2 hr2 _hne2 =>
+                      have hl : l1 = l2 := by
+                        apply ih l1 l2 hl1 hl2
+                        intro a ha
+                        have h2 := hlook (2 * a) (by omega)
+                        have hmod : (2 * a) % 2 = 0 := by
+                          omega
+                        have hdiv : (2 * a) / 2 = a := by
+                          omega
+                        simpa [fTrieLookup, hmod, hdiv]
+                          using h2
+                      have hr : r1 = r2 := by
+                        apply ih r1 r2 hr1 hr2
+                        intro a ha
+                        have h2 :=
+                          hlook (2 * a + 1) (by omega)
+                        have hmod :
+                            ¬ ((2 * a + 1) % 2 = 0) := by
+                          omega
+                        have hdiv : (2 * a + 1) / 2 = a := by
+                          omega
+                        simpa [fTrieLookup, hmod, hdiv]
+                          using h2
+                      rw [hl, hr]
+
+theorem option_getD_ext {x y : Option Nat}
+    (h : ∀ fallback : Nat,
+      x.getD fallback = y.getD fallback) :
+    x = y := by
+  cases x with
+  | none =>
+      cases y with
+      | none => rfl
+      | some v =>
+          have hv := h (v + 1)
+          simp only [Option.getD_none, Option.getD_some]
+            at hv
+          omega
+  | some v =>
+      cases y with
+      | none =>
+          have hv := h (v + 1)
+          simp only [Option.getD_some, Option.getD_none]
+            at hv
+          omega
+      | some w =>
+          have hv := h 0
+          simp only [Option.getD_some] at hv
+          rw [hv]
+
+/-- Completeness of the overlay checker: bounded
+    overlays with the same byte map over every base
+    memory and every address pass the check. The
+    boundedness hypotheses cannot be dropped -- the
+    checker refuses a size/byte-length mismatch and an
+    out-of-depth range even when the byte maps agree,
+    as the synthetic mutants in the receipt decide. -/
+theorem fOverlayEqBool_complete {e1 e2 : FWrites}
+    (hb1 : fOverlayBounded e1 = true)
+    (hb2 : fOverlayBounded e2 = true)
+    (hmap : ∀ (base : Nat → Nat) (addr : Nat),
+      fMemByte e1 base addr = fMemByte e2 base addr) :
+    fOverlayEqBool e1 e2 = true := by
+  have htrie : fTrieOf e1 = fTrieOf e2 := by
+    apply fTrieReduced_ext 35 _ _
+      (fTrieOf_reduced e1) (fTrieOf_reduced e2)
+    intro addr haddr
+    apply option_getD_ext
+    intro fallback
+    rw [fTrieLookup_trieOf e1 addr fallback haddr hb1,
+      fTrieLookup_trieOf e2 addr fallback haddr hb2]
+    exact hmap (fun _ => fallback) addr
+  simp [fOverlayEqBool, hb1, hb2, htrie]
+
+/-- For bounded overlays the checker decides byte-map
+    equality exactly: acceptance is byte-map equality
+    over every base memory and address, and nothing
+    else is accepted. -/
+theorem fOverlayEqBool_iff {e1 e2 : FWrites}
+    (hb1 : fOverlayBounded e1 = true)
+    (hb2 : fOverlayBounded e2 = true) :
+    fOverlayEqBool e1 e2 = true ↔
+      ∀ (base : Nat → Nat) (addr : Nat),
+        fMemByte e1 base addr
+          = fMemByte e2 base addr :=
+  ⟨fun h => fOverlayEqBool_sound h,
+    fun h => fOverlayEqBool_complete hb1 hb2 h⟩
+
+/-- A rejected check on bounded overlays is a proof
+    the byte maps differ somewhere: some base memory
+    and address read different bytes. Before
+    completeness this did not follow; a rejection could
+    have been two equal maps whose tries differed in
+    shape. -/
+theorem fOverlayEqBool_false_exists {e1 e2 : FWrites}
+    (hb1 : fOverlayBounded e1 = true)
+    (hb2 : fOverlayBounded e2 = true)
+    (h : fOverlayEqBool e1 e2 = false) :
+    ∃ (base : Nat → Nat) (addr : Nat),
+      fMemByte e1 base addr ≠ fMemByte e2 base addr := by
+  cases Classical.em
+      (∃ (base : Nat → Nat) (addr : Nat),
+        fMemByte e1 base addr
+          ≠ fMemByte e2 base addr) with
+  | inl hex => exact hex
+  | inr hcon =>
+      exfalso
+      have hmap : ∀ (base : Nat → Nat) (addr : Nat),
+          fMemByte e1 base addr
+            = fMemByte e2 base addr := by
+        intro base addr
+        cases Classical.em
+            (fMemByte e1 base addr
+              = fMemByte e2 base addr) with
+        | inl heq => exact heq
+        | inr hne => exact absurd ⟨base, addr, hne⟩ hcon
+      have htrue := fOverlayEqBool_complete hb1 hb2 hmap
+      rw [h] at htrue
+      cases htrue
 
 theorem packTrace_append (base : Nat) :
     ∀ (l1 l2 : List Nat),

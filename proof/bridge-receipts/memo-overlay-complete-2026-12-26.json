@@ -1,0 +1,1133 @@
+{
+  "kind": "memo-overlay-complete",
+  "program_id": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+  "elf_sha256": "f520eaf096361abbb9639ea4dc3e5388a87b9330e121f476607b87c46ef67954",
+  "elf_len": 74800,
+  "elf_pin_matches": true,
+  "lean_files": [
+    "proof/Sbpf.lean"
+  ],
+  "seed": 20261226,
+  "curated_pairs": 14,
+  "generated_pairs": 96,
+  "pairs": [
+    {
+      "label": "split-run-reordered",
+      "left_entries": 1,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "shadowed-partial",
+      "left_entries": 2,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "covered-zero-split",
+      "left_entries": 1,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "covered-zero-vs-empty",
+      "left_entries": 1,
+      "right_entries": 0,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "byte-mod-256",
+      "left_entries": 1,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "empty-entry",
+      "left_entries": 2,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "empty-vs-empty",
+      "left_entries": 0,
+      "right_entries": 0,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "top-of-depth",
+      "left_entries": 1,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "last-byte-flip",
+      "left_entries": 1,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "extra-covered-far",
+      "left_entries": 1,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "newest-wins",
+      "left_entries": 2,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "order-matters",
+      "left_entries": 2,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "size-mismatch-equal-map",
+      "left_entries": 1,
+      "right_entries": 1,
+      "left_bounded": false,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": false
+    },
+    {
+      "label": "out-of-depth-equal-map",
+      "left_entries": 1,
+      "right_entries": 1,
+      "left_bounded": false,
+      "right_bounded": false,
+      "byte_maps_equal": true,
+      "expected_check": false
+    },
+    {
+      "label": "generated-0-history-vs-compact",
+      "left_entries": 2,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-1-two-chunkings",
+      "left_entries": 4,
+      "right_entries": 5,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-2-mutant-flipped-byte",
+      "left_entries": 3,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-3-history-vs-compact",
+      "left_entries": 6,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-4-two-chunkings",
+      "left_entries": 13,
+      "right_entries": 16,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-5-mutant-dropped-run",
+      "left_entries": 3,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-6-history-vs-compact",
+      "left_entries": 4,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-7-two-chunkings",
+      "left_entries": 13,
+      "right_entries": 11,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-8-mutant-added-covered-zero",
+      "left_entries": 2,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-9-history-vs-compact",
+      "left_entries": 8,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-10-two-chunkings",
+      "left_entries": 3,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-11-mutant-flipped-byte",
+      "left_entries": 3,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-12-history-vs-compact",
+      "left_entries": 1,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-13-two-chunkings",
+      "left_entries": 1,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-14-mutant-dropped-run",
+      "left_entries": 2,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-15-history-vs-compact",
+      "left_entries": 8,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-16-two-chunkings",
+      "left_entries": 1,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-17-mutant-added-covered-zero",
+      "left_entries": 3,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-18-history-vs-compact",
+      "left_entries": 6,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-19-two-chunkings",
+      "left_entries": 16,
+      "right_entries": 13,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-20-mutant-flipped-byte",
+      "left_entries": 3,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-21-history-vs-compact",
+      "left_entries": 5,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-22-two-chunkings",
+      "left_entries": 8,
+      "right_entries": 7,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-23-mutant-dropped-run",
+      "left_entries": 4,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-24-history-vs-compact",
+      "left_entries": 7,
+      "right_entries": 5,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-25-two-chunkings",
+      "left_entries": 15,
+      "right_entries": 16,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-26-mutant-added-covered-zero",
+      "left_entries": 6,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-27-history-vs-compact",
+      "left_entries": 4,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-28-two-chunkings",
+      "left_entries": 14,
+      "right_entries": 9,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-29-mutant-flipped-byte",
+      "left_entries": 3,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-30-history-vs-compact",
+      "left_entries": 8,
+      "right_entries": 7,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-31-two-chunkings",
+      "left_entries": 3,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-32-mutant-dropped-run",
+      "left_entries": 8,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-33-history-vs-compact",
+      "left_entries": 2,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-34-two-chunkings",
+      "left_entries": 10,
+      "right_entries": 16,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-35-mutant-added-covered-zero",
+      "left_entries": 8,
+      "right_entries": 5,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-36-history-vs-compact",
+      "left_entries": 7,
+      "right_entries": 7,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-37-two-chunkings",
+      "left_entries": 4,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-38-mutant-flipped-byte",
+      "left_entries": 6,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-39-history-vs-compact",
+      "left_entries": 4,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-40-two-chunkings",
+      "left_entries": 7,
+      "right_entries": 6,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-41-mutant-dropped-run",
+      "left_entries": 8,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-42-history-vs-compact",
+      "left_entries": 6,
+      "right_entries": 5,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-43-two-chunkings",
+      "left_entries": 7,
+      "right_entries": 6,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-44-mutant-added-covered-zero",
+      "left_entries": 3,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-45-history-vs-compact",
+      "left_entries": 3,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-46-two-chunkings",
+      "left_entries": 14,
+      "right_entries": 17,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-47-mutant-flipped-byte",
+      "left_entries": 5,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-48-history-vs-compact",
+      "left_entries": 6,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-49-two-chunkings",
+      "left_entries": 9,
+      "right_entries": 10,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-50-mutant-dropped-run",
+      "left_entries": 8,
+      "right_entries": 5,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-51-history-vs-compact",
+      "left_entries": 1,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-52-two-chunkings",
+      "left_entries": 7,
+      "right_entries": 11,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-53-mutant-added-covered-zero",
+      "left_entries": 5,
+      "right_entries": 5,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-54-history-vs-compact",
+      "left_entries": 8,
+      "right_entries": 5,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-55-two-chunkings",
+      "left_entries": 13,
+      "right_entries": 10,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-56-mutant-flipped-byte",
+      "left_entries": 5,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-57-history-vs-compact",
+      "left_entries": 1,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-58-two-chunkings",
+      "left_entries": 9,
+      "right_entries": 10,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-59-mutant-added-covered-zero",
+      "left_entries": 2,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-60-history-vs-compact",
+      "left_entries": 6,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-61-two-chunkings",
+      "left_entries": 2,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-62-mutant-added-covered-zero",
+      "left_entries": 4,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-63-history-vs-compact",
+      "left_entries": 1,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-64-two-chunkings",
+      "left_entries": 7,
+      "right_entries": 10,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-65-mutant-flipped-byte",
+      "left_entries": 2,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-66-history-vs-compact",
+      "left_entries": 3,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-67-two-chunkings",
+      "left_entries": 8,
+      "right_entries": 7,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-68-mutant-dropped-run",
+      "left_entries": 2,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-69-history-vs-compact",
+      "left_entries": 1,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-70-two-chunkings",
+      "left_entries": 5,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-71-mutant-added-covered-zero",
+      "left_entries": 1,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-72-history-vs-compact",
+      "left_entries": 3,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-73-two-chunkings",
+      "left_entries": 8,
+      "right_entries": 10,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-74-mutant-flipped-byte",
+      "left_entries": 1,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-75-history-vs-compact",
+      "left_entries": 1,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-76-two-chunkings",
+      "left_entries": 9,
+      "right_entries": 12,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-77-mutant-added-covered-zero",
+      "left_entries": 2,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-78-history-vs-compact",
+      "left_entries": 3,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-79-two-chunkings",
+      "left_entries": 10,
+      "right_entries": 11,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-80-mutant-added-covered-zero",
+      "left_entries": 6,
+      "right_entries": 6,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-81-history-vs-compact",
+      "left_entries": 2,
+      "right_entries": 1,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-82-two-chunkings",
+      "left_entries": 14,
+      "right_entries": 11,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-83-mutant-flipped-byte",
+      "left_entries": 4,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-84-history-vs-compact",
+      "left_entries": 7,
+      "right_entries": 5,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-85-two-chunkings",
+      "left_entries": 12,
+      "right_entries": 11,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-86-mutant-added-covered-zero",
+      "left_entries": 1,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-87-history-vs-compact",
+      "left_entries": 8,
+      "right_entries": 5,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-88-two-chunkings",
+      "left_entries": 8,
+      "right_entries": 8,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-89-mutant-added-covered-zero",
+      "left_entries": 2,
+      "right_entries": 3,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-90-history-vs-compact",
+      "left_entries": 5,
+      "right_entries": 4,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-91-two-chunkings",
+      "left_entries": 23,
+      "right_entries": 16,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-92-mutant-flipped-byte",
+      "left_entries": 8,
+      "right_entries": 7,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    },
+    {
+      "label": "generated-93-history-vs-compact",
+      "left_entries": 3,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-94-two-chunkings",
+      "left_entries": 15,
+      "right_entries": 18,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": true,
+      "expected_check": true
+    },
+    {
+      "label": "generated-95-mutant-added-covered-zero",
+      "left_entries": 1,
+      "right_entries": 2,
+      "left_bounded": true,
+      "right_bounded": true,
+      "byte_maps_equal": false,
+      "expected_check": false
+    }
+  ],
+  "kernel_check": {
+    "checked": true,
+    "ok": true,
+    "batches": [
+      {
+        "start": 0,
+        "pairs": 16,
+        "ok": true,
+        "output_tail": ""
+      },
+      {
+        "start": 16,
+        "pairs": 16,
+        "ok": true,
+        "output_tail": ""
+      },
+      {
+        "start": 32,
+        "pairs": 16,
+        "ok": true,
+        "output_tail": ""
+      },
+      {
+        "start": 48,
+        "pairs": 16,
+        "ok": true,
+        "output_tail": ""
+      },
+      {
+        "start": 64,
+        "pairs": 16,
+        "ok": true,
+        "output_tail": ""
+      },
+      {
+        "start": 80,
+        "pairs": 16,
+        "ok": true,
+        "output_tail": ""
+      },
+      {
+        "start": 96,
+        "pairs": 14,
+        "ok": true,
+        "output_tail": ""
+      }
+    ]
+  },
+  "axiom_audit": {
+    "checked": true,
+    "theorems": {
+      "fTrieInsert_ne_leaf_none": [
+        "propext"
+      ],
+      "fTrieInsert_reduced": [
+        "propext"
+      ],
+      "fTrieInsertBytes_reduced": [
+        "propext"
+      ],
+      "fTrieOf_reduced": [
+        "propext"
+      ],
+      "fTrieReduced_eq_leaf_none_of_lookup_none": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "fTrieReduced_ext": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "option_getD_ext": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "fOverlayEqBool_sound": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "fOverlayEqBool_complete": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "fOverlayEqBool_iff": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "fOverlayEqBool_false_exists": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ]
+    },
+    "axioms_seen": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "standard_only": true
+  },
+  "escape_audit": {
+    "escapes": []
+  },
+  "proved": [
+    "FTrieReduced / fTrieInsert_reduced / fTrieInsertBytes_reduced / fTrieOf_reduced: every overlay's byte-map trie is reduced (no node of two uncovered leaves, no covered leaf above depth zero), because insertion into a reduced trie stays reduced and never produces the uncovered leaf (semantics model)",
+    "fTrieReduced_ext / fTrieReduced_eq_leaf_none_of_lookup_none: reduced tries at the same depth with the same lookups at every address below the depth bound are equal, even addresses reading the left child and odd the right at half the address; a reduced trie with all lookups uncovered is the uncovered leaf (semantics model)",
+    "fOverlayEqBool_complete / fOverlayEqBool_iff: bounded overlays with the same byte map over every base memory and address pass the overlay check, so with iteration-10 soundness the check decides byte-map equality exactly for bounded overlays -- the completeness gap iteration 10 labelled is closed (semantics model)",
+    "fOverlayEqBool_false_exists: a rejected check on bounded overlays proves some base memory and address read different bytes, so the flipped-byte boundary mutant iteration 10 kernel-decided false (its history and compact overlays bounded, as the accepted boundary check and the unchanged sizes/addresses give) is a proof that byte map differs from the history overlay's (semantics model)",
+    "kernel decide over 110 overlay pairs (14 curated, 96 seeded generated; 72 expected true, 38 expected false): fOverlayEqBool of each pair equals the independent Python byte-map oracle's prediction (bounded both sides and byte maps equal), including equal-map pairs the checker refuses for a size/byte-length mismatch and an out-of-depth range (these pairs)"
+  ],
+  "proved_note": "proved is the Lean semantics model (overlay checker completeness) plus kernel-decided facts about these overlay pairs; no new execution is decided and equivalence for all inputs is not proved",
+  "exercised": [
+    "generated differential: 96 seeded pairs (history vs compaction, one byte map chunked two ways, flipped-byte / dropped-run / added-covered-zero mutants) and 14 curated pairs, expected checks from the Python byte-map oracle, kernel-decided in batches of 16; oracle and kernel agree on all 110 pairs (72 true, 38 false)"
+  ],
+  "unchecked": [
+    "proved is the Lean semantics model: for bounded overlays fOverlayEqBool decides byte-map equality exactly (fOverlayEqBool_iff), so a rejection on bounded overlays proves the maps differ somewhere (fOverlayEqBool_false_exists); whole-program model-to-ELF equivalence for the Memo acceptance rule is not proved, and no new execution is kernel-decided in this leg -- nine kernel-decided inputs across the bridge legs agreeing exactly does not prove it for any other input",
+    "completeness needs both boundedness hypotheses: the checker refuses a size/byte-length mismatch and an out-of-depth covered range even when the byte maps agree (both decided in the curated pairs), so for unbounded overlays a rejection proves nothing about the byte maps; no decided checkpoint overlay is unbounded, since an accepted check includes boundedness",
+    "the generated differential is synthetic small overlays (seeded, at most a handful of entries over a 64-address window at region bases), kernel-decided against an independent Python byte-map oracle; it is a sanity check on the checker and the oracle, not the proof -- the theorem covers every bounded overlay, including checkpoint-size ones, and the iteration-10 boundary decides are unchanged",
+    "byte-map equality here is over every base memory and address in the semantics model, with bytes reduced mod 256 as the scan and the trie both read them; it says nothing about whether the overlay itself is the right record of a real execution, which is what the chunk decides and the interpreter differential pin",
+    "agreement with Agave is not claimed; compute-unit and heap limits, CPI and every input not run are unchecked"
+  ],
+  "not_an_audit": true
+}
