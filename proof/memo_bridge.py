@@ -19,9 +19,13 @@ Honest labels, stated on the receipt:
              LiteSVM) comparing ok and error kind, with real
              interpreter instruction/branch coverage and
              entrypoint-mutant sensitivity.
-  unchecked  equivalence of the ELF to the model (no formal sBPF
-             semantics in this repo; the interpreter is Python,
-             differentially pinned, not proved), validator
+  unchecked  equivalence of the ELF to the model (a formal sBPF
+             v0 core semantics for the executed subset now
+             exists in proof/Sbpf.lean, kernel-checked with
+             trace-replay soundness, but the refinement proof
+             over the ELF slice is not done and semantics
+             agreement with Agave is exercised, not proved),
+             validator
              execution, CU/heap resource limits, and every
              input not run.
 
@@ -75,15 +79,26 @@ LEAN_THEOREMS = [
     "f0_second_byte_rejected / f4_second_byte_rejected: the "
     "restricted second-byte ranges reject as general rules, "
     "not only as witnesses (model)",
+    "Sbpf.lean step_deterministic / runFuel_append / "
+    "replayTrace_sound / storeStep_isolation / "
+    "exit_restores_frame: sBPF v0 core semantics for the "
+    "executed subset, deterministic step, fuel composition, "
+    "pc-trace replay soundness, store isolation, frame "
+    "restore (semantics model; receipt "
+    "proof/bridge-receipts/sbpf-semantics-2026-12-26.json)",
 ]
 
 REMAINING_OBLIGATIONS = [
-    "formal sBPF semantics: the local interpreter "
-    "(proof/sbpf.py run_program) executes the pinned ELF with "
-    "v0 relocations, region memory and internal calls, and is "
-    "differentially pinned to LiteSVM on the three-way inputs, "
-    "but it is Python, not a proved semantics; model-to-ELF "
-    "equivalence for all inputs is not proved",
+    "formal sBPF semantics refinement: proof/Sbpf.lean now "
+    "defines the v0 core semantics for the executed subset "
+    "with deterministic step and pc-trace replay soundness "
+    "proved about the model, and every executed opcode on the "
+    "curated path decodes inside the subset; what remains is "
+    "the refinement proof that ELF execution under that "
+    "semantics matches the acceptance model, plus semantics "
+    "agreement with Agave (exercised via interpreter/LiteSVM, "
+    "not proved); model-to-ELF equivalence for all inputs is "
+    "not proved",
     "the deployed program's UTF-8 check is assumed to be the "
     "strict table in Memo.lean; agreement is exercised on "
     "generated/curated inputs and against Python's decoder, "
@@ -691,7 +706,8 @@ def memo_bridge_receipt(elf, info=None, rounds=256, seed=20261224,
     matrix_agree = sum(1 for r in signer_matrix["rows"]
                        if r["agree"])
     audit = lean_audit if lean_audit is not None else \
-        proofseat.audit_lean([HERE / "Memo.lean"])
+        proofseat.audit_lean([HERE / "Memo.lean",
+                              HERE / "Sbpf.lean"])
     kernel = audit["kernel"]
     proved = list(LEAN_THEOREMS) if (
         kernel.get("checked") and kernel.get("ok")

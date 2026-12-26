@@ -1,0 +1,381 @@
+{
+  "kind": "sbpf-semantics",
+  "program_id": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+  "elf_sha256": "f520eaf096361abbb9639ea4dc3e5388a87b9330e121f476607b87c46ef67954",
+  "elf_pin_matches": true,
+  "lean_file": "proof/Sbpf.lean",
+  "lean_audit": {
+    "escapes": [],
+    "kernel": {
+      "toolchain": "/home/hatch/.elan/bin/lean",
+      "checked": true,
+      "ok": true
+    }
+  },
+  "axiom_audit": {
+    "checked": true,
+    "theorems": {
+      "step_deterministic": [
+        "propext",
+        "Classical.choice"
+      ],
+      "runFuel_append": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "replayTrace_sound": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "storeStep_isolation": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "exit_restores_frame": [
+        "propext",
+        "Classical.choice"
+      ]
+    },
+    "axioms_seen": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "standard_only": true
+  },
+  "executed_census": {
+    "inputs": 23,
+    "steps_total": 570612,
+    "instructions_visited": 2861,
+    "instructions_counted": 7024,
+    "executed_opcodes": {
+      "0x05": 23488,
+      "0x07": 44592,
+      "0x0f": 27694,
+      "0x15": 9839,
+      "0x18": 4039,
+      "0x1d": 25416,
+      "0x1f": 20342,
+      "0x25": 1098,
+      "0x27": 16055,
+      "0x2d": 8649,
+      "0x2f": 512,
+      "0x37": 15963,
+      "0x3d": 1180,
+      "0x47": 22,
+      "0x4f": 321,
+      "0x55": 7841,
+      "0x57": 12611,
+      "0x5d": 1617,
+      "0x5f": 1738,
+      "0x61": 981,
+      "0x63": 1987,
+      "0x65": 1214,
+      "0x67": 23996,
+      "0x69": 557,
+      "0x6b": 1103,
+      "0x6d": 5773,
+      "0x6f": 538,
+      "0x71": 37690,
+      "0x73": 32704,
+      "0x77": 3586,
+      "0x79": 36774,
+      "0x7b": 31761,
+      "0x7d": 171,
+      "0x7f": 17,
+      "0x85": 17241,
+      "0x87": 215,
+      "0x8d": 286,
+      "0x95": 17504,
+      "0xa7": 2128,
+      "0xb7": 29271,
+      "0xbf": 95702,
+      "0xc7": 6396
+    },
+    "lean_decode_kinds": {
+      "0x05": "jump",
+      "0x07": "alu",
+      "0x0f": "alu",
+      "0x15": "jump",
+      "0x18": "lddw",
+      "0x1d": "jump",
+      "0x1f": "alu",
+      "0x25": "jump",
+      "0x27": "alu",
+      "0x2d": "jump",
+      "0x2f": "alu",
+      "0x37": "alu",
+      "0x3d": "jump",
+      "0x47": "alu",
+      "0x4f": "alu",
+      "0x55": "jump",
+      "0x57": "alu",
+      "0x5d": "jump",
+      "0x5f": "alu",
+      "0x61": "load",
+      "0x63": "storeReg",
+      "0x65": "jump",
+      "0x67": "alu",
+      "0x69": "load",
+      "0x6b": "storeReg",
+      "0x6d": "jump",
+      "0x6f": "alu",
+      "0x71": "load",
+      "0x73": "storeReg",
+      "0x77": "alu",
+      "0x79": "load",
+      "0x7b": "storeReg",
+      "0x7d": "jump",
+      "0x7f": "alu",
+      "0x85": "callImm",
+      "0x87": "alu",
+      "0x8d": "callx",
+      "0x95": "exit",
+      "0xa7": "alu",
+      "0xb7": "alu",
+      "0xbf": "alu",
+      "0xc7": "alu"
+    },
+    "unsupported_executed": [],
+    "syscalls_hit": {
+      "sol_log_": 46
+    },
+    "traces": [
+      {
+        "label": "empty",
+        "steps": 14202,
+        "halt": "exit",
+        "r0": 0,
+        "trace_sha256": "071ac80f2ebaf1cdaef9c892217f6d37bc795c74793e789e0abdc2bbd54d0f0a",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "ascii",
+        "steps": 19481,
+        "halt": "exit",
+        "r0": 0,
+        "trace_sha256": "f27159aeffc3cd0aca236d942b7779bae4fb260de994021e5447de84d3c72465",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "two-byte",
+        "steps": 16234,
+        "halt": "exit",
+        "r0": 0,
+        "trace_sha256": "c5437d2891fcfc1c50cd3fc6829702f610194c9b0598829e56227f6e01de5ef0",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "three-byte",
+        "steps": 24406,
+        "halt": "exit",
+        "r0": 0,
+        "trace_sha256": "1537de29b0a393d709b3bfbb8b32ced1b476b348b34540bbf37adddde6c9226c",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "four-byte",
+        "steps": 35090,
+        "halt": "exit",
+        "r0": 0,
+        "trace_sha256": "b50d43055071be260a38e15c08816589c1fcfb68fe7e4e77e097816335cd7044",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "min-two-byte",
+        "steps": 15198,
+        "halt": "exit",
+        "r0": 0,
+        "trace_sha256": "6c373b637e551263c34ee2d81a1678bc24658f01dfb047a91c800392bb4935d4",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "min-three-byte",
+        "steps": 15463,
+        "halt": "exit",
+        "r0": 0,
+        "trace_sha256": "0bbfce48be64de5ec882f40a6f110aa8789b4003d6ea513328d03f91ce7b1705",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "max-before-surrogates",
+        "steps": 28390,
+        "halt": "exit",
+        "r0": 0,
+        "trace_sha256": "0df8f8f2de0ae6dc4bc317f6242fb1144468a99e61680165854ec7ca535c2e22",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "min-after-surrogates",
+        "steps": 28391,
+        "halt": "exit",
+        "r0": 0,
+        "trace_sha256": "d3bc65f23efa10d8db9a0c0f9ead807b19827a1171d366f5940afa6b8637a3aa",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "max-codepoint",
+        "steps": 15301,
+        "halt": "exit",
+        "r0": 0,
+        "trace_sha256": "2a701b739bc85dd837aaf5ba3e76038501e4990dcd83091de310d514ce65569d",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "overlong-nul",
+        "steps": 13921,
+        "halt": "exit",
+        "r0": 12884901888,
+        "trace_sha256": "51b0026aac36f4adfc05437b5f711bf358796dfb8830960a1000e8a218b6d595",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "overlong-two-byte",
+        "steps": 13921,
+        "halt": "exit",
+        "r0": 12884901888,
+        "trace_sha256": "51b0026aac36f4adfc05437b5f711bf358796dfb8830960a1000e8a218b6d595",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "overlong-three-byte",
+        "steps": 13932,
+        "halt": "exit",
+        "r0": 12884901888,
+        "trace_sha256": "61941ac6a7ba4b22e6f93b37d7b0b50cd1556480dfe2eb613a3912eaac616093",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "surrogate",
+        "steps": 13937,
+        "halt": "exit",
+        "r0": 12884901888,
+        "trace_sha256": "7f18d6ac7120ff72a5ffa648c3619bf05f39e3548fd361649735e7579c265d11",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "above-max",
+        "steps": 13937,
+        "halt": "exit",
+        "r0": 12884901888,
+        "trace_sha256": "e5fdfdc1f38a0497eff6f0b614867b3936ceea9f8af8f0e9701ece82e8c52be4",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "lead-f5",
+        "steps": 13921,
+        "halt": "exit",
+        "r0": 12884901888,
+        "trace_sha256": "51b0026aac36f4adfc05437b5f711bf358796dfb8830960a1000e8a218b6d595",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "continuation-lead",
+        "steps": 13921,
+        "halt": "exit",
+        "r0": 12884901888,
+        "trace_sha256": "51b0026aac36f4adfc05437b5f711bf358796dfb8830960a1000e8a218b6d595",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "truncated-two",
+        "steps": 13922,
+        "halt": "exit",
+        "r0": 12884901888,
+        "trace_sha256": "9de9f09a88457998a8de8a571db41d62e737805749a4b602b16d29e6378935f3",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "truncated-three",
+        "steps": 13945,
+        "halt": "exit",
+        "r0": 12884901888,
+        "trace_sha256": "fcfb84be51079ee6ad72e6d9f9f26fbade290b0290fda595792ce6fe5a55779c",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "truncated-four",
+        "steps": 13945,
+        "halt": "exit",
+        "r0": 12884901888,
+        "trace_sha256": "421f5b7cc4af55be1242a735c8ecfb543583ae551c86ab186c7f44ddf0424a94",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "valid-then-invalid",
+        "steps": 13969,
+        "halt": "exit",
+        "r0": 12884901888,
+        "trace_sha256": "27ce45d0186aebfcf6e5d95b62a9842baa3ba0d826c06702efc58cf1de7a7fce",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "nul-bytes",
+        "steps": 15768,
+        "halt": "exit",
+        "r0": 0,
+        "trace_sha256": "f315905f329b5795aa9410d869503831f25451aa22736f8e8cbd34cad21510cc",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      },
+      {
+        "label": "long-ascii",
+        "steps": 189417,
+        "halt": "exit",
+        "r0": 0,
+        "trace_sha256": "e6ad7a134f7afbe9273d5fa93f07ab87f5103628f4a4df5c149282377516df36",
+        "replay_identical": true,
+        "tampered_trace_rejected": true
+      }
+    ],
+    "all_traces_replay_identical": true,
+    "all_tampered_rejected": true
+  },
+  "proved": [
+    "step_deterministic: the sBPF v0 subset step function is deterministic (semantics model)",
+    "runFuel_deterministic / runFuel_append: fuel-bounded execution is deterministic and composes over fuel splits, halt/fault inside the first segment is final (semantics model)",
+    "replayTrace_sound: a pc trace accepted by the Lean replay checker is a real execution prefix of exactly its length under the semantics, ending in the reported outcome (semantics model)",
+    "replayTrace_head: an accepted non-empty trace starts at the state's pc (semantics model)",
+    "writeBytes_other / storeStep_isolation: a store changes no byte outside the stored range; stack/heap/input stores leave bytecode/rodata bytes unchanged (semantics model)",
+    "exit_restores_frame: exit with a call frame restores the return pc, r6-r9 and r10 (semantics model)",
+    "aluOp_add_wrap / aluOp_div_zero / aluOp_mod_zero / aluOp_shift_masked / aluOp_mov: ALU edge semantics as stated (semantics model)",
+    "kernel decide step examples: mov/add/exit, taken jump, lddw pc advance, stack store/load round-trip, internal call/exit frame restore, and decode pins for the executed opcode shapes (semantics model)"
+  ],
+  "proved_note": "proved is the Lean semantics model only; equivalence to the deployed ELF is not proved",
+  "exercised": [
+    "pinned Memo ELF in the local interpreter over 23 curated inputs: 570612 steps, 42 distinct executed opcodes, all decoding inside the Lean subset, syscalls hit {'sol_log_': 46}",
+    "every interpreter pc trace replayed by re-execution with identical pc sequence and outcome; tampered traces rejected"
+  ],
+  "unchecked": [
+    "theorems are about the Lean semantics model; agreement with the Python interpreter is exercised on the curated inputs, agreement with LiteSVM is the bridge receipt's three-way leg, agreement with Agave is not claimed",
+    "model-to-ELF equivalence for the Memo acceptance rule is not proved; the refinement proof over the reachable slice under this semantics is the remaining obligation",
+    "the Lean replay checker is not run over a full Memo trace in this leg; trace replay here re-executes the Python interpreter and compares pc sequences",
+    "subset is the executed Memo path plus the interpreter's log/memory/return-data syscalls; CPI, CU metering, stack-gap faults and endian conversion are outside it (endian decodes to unsupported and faults by name)",
+    "syscall log bytes are modelled as byte lists; UTF-8 rendering of logs is not part of the semantics"
+  ],
+  "not_an_audit": true
+}
