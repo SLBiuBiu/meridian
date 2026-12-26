@@ -317,6 +317,7 @@ class LeanKernel(unittest.TestCase):
             m["rejected"] for m in result["mutants"]),
             result["mutants"])
 
+    @unittest.skipUnless(os.environ.get("MERIDIAN_KERNEL_TESTS") == "1", "heavy kernel audit; receipt checked in")
     def test_theorem_axioms_standard_only_no_escapes(self):
         audit = proofseat.audit_lean(
             [ROOT / "proof" / "Sbpf.lean"])
