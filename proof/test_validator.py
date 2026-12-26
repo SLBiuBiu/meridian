@@ -9,9 +9,17 @@ hash and upgrade authority to the checked-in ELF and the
 throwaway deployer key. Then the lifecycle leg upgrades the
 program to a same-length variant ELF (one log-string byte,
 standing in for a new build), executes the upgraded bytes,
-rotates the upgrade authority, and sets it to none; the first
-receipt's ELF and authority pins must read stale after the
-upgrade and the rotation, and the program ends immutable.
+rotates the upgrade authority (SetAuthorityChecked), and sets
+it to none; the first receipt's ELF and authority pins must
+read stale after the upgrade and the rotation, and the program
+ends immutable. Before the upgrade, wrong-authority upgrade /
+set-authority, an unsigned checked rotation, and a buffer
+written under another authority are all refused with bytes,
+authority, and the first receipt unchanged. ExtendProgram and
+Close (ProgramData and buffer, plus a wrong-authority close
+refusal) run on a throwaway program. Per-transaction slot,
+fee, compute units, and log tail are captured from
+getTransaction where the backend provides them.
 
 Backends: Surfpool offline (default when present; LiteSVM-based
 local validator replacement, RPC transactions processed
@@ -236,9 +244,13 @@ def find_program_address(seeds, program_id):
     raise RuntimeError("no PDA bump found")
 
 
-def write_buffer(url, payer, elf):
-    """Create + initialize + fill a loader buffer. Returns
-    (buffer_kp, steps); a failed write is the last step."""
+def write_buffer(url, payer, elf, authority=None):
+    """Create + initialize + fill a loader buffer. The buffer
+    authority defaults to the payer; a different authority is
+    how the buffer-authority-mismatch refusal is produced.
+    Returns (buffer_kp, steps); a failed write is the last
+    step."""
+    authority = authority or payer
     loader = chain.b58decode(LOADER)
     buffer_kp = Keypair()
     space = BUFFER_METADATA_LEN + len(elf)
@@ -251,20 +263,20 @@ def write_buffer(url, payer, elf):
         struct.pack("<IQQ", 0, rent, space) + loader)])
     steps.append({"step": "createBuffer", "sig": sig,
                   "err": status.get("err")})
-    sig, status = _send(url, payer, [payer], [(
+    sig, status = _send(url, payer, [payer, authority], [(
         loader,
         [(buffer_kp.pubkey, False, True),
-         (payer.pubkey, True, False)],
+         (authority.pubkey, True, False)],
         struct.pack("<I", 0))])  # InitializeBuffer
     steps.append({"step": "initializeBuffer", "sig": sig,
                   "err": status.get("err")})
     chunk = 900
     for offset in range(0, len(elf), chunk):
         part = elf[offset:offset + chunk]
-        sig, status = _send(url, payer, [payer], [(
+        sig, status = _send(url, payer, [payer, authority], [(
             loader,
             [(buffer_kp.pubkey, False, True),
-             (payer.pubkey, True, False)],
+             (authority.pubkey, True, False)],
             struct.pack("<IIQ", 1, offset, len(part)) + part)])
         if status.get("err") is not None:
             steps.append({"step": f"write@{offset}", "sig": sig,
@@ -356,6 +368,102 @@ def set_authority_instruction(program_kp, authority_pubkey,
     if new_authority_pubkey is not None:
         accounts.append((new_authority_pubkey, False, False))
     return (loader, accounts, struct.pack("<I", 4))
+
+
+def set_authority_checked_instruction(program_kp,
+                                      current_pubkey,
+                                      new_pubkey,
+                                      new_signer=True):
+    """Loader SetAuthorityChecked (variant 7): like
+    SetAuthority, but the new authority must also sign.
+    new_signer=False produces the missing-signature refusal."""
+    loader = chain.b58decode(LOADER)
+    programdata, _bump = find_program_address(
+        [program_kp.pubkey], loader)
+    return (loader,
+            [(programdata, False, True),
+             (current_pubkey, True, False),
+             (new_pubkey, new_signer, False)],
+            struct.pack("<I", 7))
+
+
+def extend_program_instruction(program_kp, payer_pubkey,
+                               additional_bytes):
+    """Loader ExtendProgram (variant 6): grow ProgramData by
+    additional_bytes (minimum 10240 under current rules),
+    payer funds the rent difference. Note: a future feature
+    gate removes this variant and Upgrade auto-resizes; the
+    leg records observed behavior rather than assuming."""
+    loader = chain.b58decode(LOADER)
+    programdata, _bump = find_program_address(
+        [program_kp.pubkey], loader)
+    return (loader,
+            [(programdata, False, True),
+             (program_kp.pubkey, False, True),
+             (chain.b58decode(SYSTEM_PROGRAM), False, False),
+             (payer_pubkey, True, True)],
+            struct.pack("<II", 6, additional_bytes))
+
+
+def close_instruction(account_pubkey, recipient_pubkey,
+                      authority_pubkey, program_kp=None):
+    """Loader Close (variant 5): close a buffer, or a
+    ProgramData account (program account reference required),
+    returning lamports to the recipient. Authority must sign."""
+    loader = chain.b58decode(LOADER)
+    accounts = [(account_pubkey, False, True),
+                (recipient_pubkey, False, True),
+                (authority_pubkey, True, False)]
+    if program_kp is not None:
+        accounts.append((program_kp.pubkey, False, True))
+    return (loader, accounts, struct.pack("<I", 5))
+
+
+def parse_tx_evidence(result):
+    """getTransaction result -> slot/fee/CU/log tail. Pure, so
+    the shape is unit-tested without a validator. Missing
+    meta fields stay None: evidence is recorded where the
+    backend provides it, never invented."""
+    if not result:
+        return {"available": False, "slot": None, "fee": None,
+                "compute_units": None, "err": None,
+                "log_tail": []}
+    meta = result.get("meta") or {}
+    logs = meta.get("logMessages") or []
+    return {"available": True,
+            "slot": result.get("slot"),
+            "fee": meta.get("fee"),
+            "compute_units": meta.get("computeUnitsConsumed"),
+            "err": meta.get("err"),
+            "log_tail": logs[-3:]}
+
+
+def _tx_evidence(url, sig, tries=20):
+    for _ in range(tries):
+        try:
+            result = _rpc(url, "getTransaction", [sig, {
+                "encoding": "json", "commitment": "confirmed",
+                "maxSupportedTransactionVersion": 0}])
+        except (OSError, RuntimeError, ValueError):
+            result = None
+        if result:
+            return parse_tx_evidence(result)
+        time.sleep(0.5)
+    return parse_tx_evidence(None)
+
+
+def _account_state(url, address):
+    """(lamports, data_len) at processed commitment (the
+    transactions above are already confirmed processed;
+    confirmed reads lag a fresh validator and would report
+    pre-extend / pre-close state), or (0, 0) when the
+    account is absent/closed."""
+    value = _rpc(url, "getAccountInfo", [address, {
+        "encoding": "base64", "commitment": "processed"}])["value"]
+    if value is None:
+        return 0, 0
+    return value["lamports"], len(base64.b64decode(
+        value["data"][0]))
 
 
 def _read_program(url, program_id, predicate, tries=60):
@@ -672,6 +780,59 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                            "err": next(
                                (s["err"] for s in buffer_steps
                                 if s["err"] is not None), None)}]
+            # Refusals before the happy path: wrong authority
+            # cannot upgrade or rotate, a checked rotation
+            # without the new authority signing fails, and a
+            # buffer written under another authority cannot be
+            # upgraded from even by the real authority. After
+            # all four, deployed bytes and authority must be
+            # unchanged and the first receipt still fresh:
+            # "only the authority can upgrade" shown, not
+            # assumed.
+            mallory = Keypair()
+            new_authority = Keypair()
+            refusal_steps = []
+            sig, status = _send(url, payer, [payer, mallory], [
+                upgrade_instruction(program_kp, buffer_kp,
+                                    payer.pubkey, mallory.pubkey)])
+            refusal_steps.append({
+                "step": "upgradeWrongAuthority", "sig": sig,
+                "err": status.get("err")})
+            sig, status = _send(url, payer, [payer, mallory], [
+                set_authority_instruction(
+                    program_kp, mallory.pubkey,
+                    new_authority.pubkey)])
+            refusal_steps.append({
+                "step": "setAuthorityWrongAuthority", "sig": sig,
+                "err": status.get("err")})
+            sig, status = _send(url, payer, [payer], [
+                set_authority_checked_instruction(
+                    program_kp, payer.pubkey,
+                    new_authority.pubkey, new_signer=False)])
+            refusal_steps.append({
+                "step": "setAuthorityCheckedUnsignedNew",
+                "sig": sig, "err": status.get("err")})
+            mallory_buffer_kp, mallory_buffer_steps = \
+                write_buffer(url, payer, variant,
+                             authority=mallory)
+            refusal_steps.append({
+                "step": "malloryBuffer",
+                "err": next(
+                    (s["err"] for s in mallory_buffer_steps
+                     if s["err"] is not None), None)})
+            sig, status = _send(url, payer, [payer], [
+                upgrade_instruction(program_kp,
+                                    mallory_buffer_kp,
+                                    payer.pubkey, payer.pubkey)])
+            refusal_steps.append({
+                "step": "upgradeBufferAuthorityMismatch",
+                "sig": sig, "err": status.get("err")})
+            unchanged = _read_program(
+                url, program_id,
+                lambda i: i.get("bytecode_sha256") == elf_sha
+                and i.get("upgrade_authority") == payer.address)
+            refusal_receipt = _receipt_verdict(
+                url, receipt1, "fresh")
             sig, status = _send(url, payer, [payer], [
                 upgrade_instruction(program_kp, buffer_kp,
                                     payer.pubkey, payer.pubkey)])
@@ -705,12 +866,12 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
             life_steps.append({"step": "openAfterUpgrade",
                                "sig": sig,
                                "err": status.get("err")})
-            new_authority = Keypair()
-            sig, status = _send(url, payer, [payer], [
-                set_authority_instruction(
-                    program_kp, payer.pubkey,
-                    new_authority.pubkey)])
-            life_steps.append({"step": "rotateAuthority",
+            sig, status = _send(
+                url, payer, [payer, new_authority], [
+                    set_authority_checked_instruction(
+                        program_kp, payer.pubkey,
+                        new_authority.pubkey)])
+            life_steps.append({"step": "rotateAuthorityChecked",
                                "sig": sig,
                                "err": status.get("err")})
             rotated = _read_program(
@@ -756,6 +917,103 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 url, program_id,
                 lambda i: i.get("upgrade_authority") is None
                 and i.get("bytecode_sha256") == variant_sha)
+            # Loader completion on a throwaway program: the
+            # main program ends immutable and has no authority
+            # left to sign a close, so ExtendProgram and Close
+            # run here. Extend grows ProgramData space; close
+            # returns its lamports and removes the account; a
+            # buffer closes the same way, after a wrong-
+            # authority close refusal.
+            throwaway_kp = Keypair()
+            throwaway_steps = deploy_program(
+                url, payer, throwaway_kp, elf)
+            loader = chain.b58decode(LOADER)
+            throwaway_pd, _bump = find_program_address(
+                [throwaway_kp.pubkey], loader)
+            throwaway_pd_addr = chain.b58encode(throwaway_pd)
+            _lamports, space_before = _account_state(
+                url, throwaway_pd_addr)
+            sig, status = _send(url, payer, [payer], [
+                extend_program_instruction(
+                    throwaway_kp, payer.pubkey, 10240)])
+            extend_step = {"step": "extendProgram", "sig": sig,
+                           "err": status.get("err")}
+            _lamports, space_after = _account_state(
+                url, throwaway_pd_addr)
+            payer_before, _space = _account_state(
+                url, payer.address)
+            sig, status = _send(url, payer, [payer], [
+                close_instruction(throwaway_pd, payer.pubkey,
+                                  payer.pubkey,
+                                  program_kp=throwaway_kp)])
+            close_step = {"step": "closeProgramData",
+                          "sig": sig, "err": status.get("err")}
+            pd_lamports_after, pd_space_after = _account_state(
+                url, throwaway_pd_addr)
+            payer_after, _space = _account_state(
+                url, payer.address)
+            close_buffer_kp, _close_buffer_steps = write_buffer(
+                url, payer, b"\x7fELF")
+            sig, status = _send(url, payer, [payer, mallory], [
+                close_instruction(close_buffer_kp.pubkey,
+                                  payer.pubkey, mallory.pubkey)])
+            close_refusal_step = {
+                "step": "closeBufferWrongAuthority", "sig": sig,
+                "err": status.get("err")}
+            sig, status = _send(url, payer, [payer], [
+                close_instruction(close_buffer_kp.pubkey,
+                                  payer.pubkey, payer.pubkey)])
+            close_buffer_step = {"step": "closeBuffer",
+                                 "sig": sig,
+                                 "err": status.get("err")}
+            buffer_lamports_after, _space = _account_state(
+                url, close_buffer_kp.address)
+            loader_completion = {
+                "throwaway_program_id": throwaway_kp.address,
+                "deploy_err": next(
+                    (s["err"] for s in throwaway_steps
+                     if s["err"] is not None), None),
+                "extend": extend_step,
+                "programdata_space_before": space_before,
+                "programdata_space_after_extend": space_after,
+                "extend_grew_space": space_after
+                    == space_before + 10240,
+                "close_programdata": close_step,
+                "programdata_lamports_after_close":
+                    pd_lamports_after,
+                "programdata_space_after_close": pd_space_after,
+                "recipient_lamports_delta":
+                    payer_after - payer_before,
+                "close_buffer_wrong_authority":
+                    close_refusal_step,
+                "close_buffer": close_buffer_step,
+                "buffer_lamports_after_close":
+                    buffer_lamports_after,
+                "note": "extend and close exercised on a "
+                        "throwaway program; the main lifecycle "
+                        "program ends immutable. ExtendProgram "
+                        "is current loader behavior; a future "
+                        "gate removes it and Upgrade "
+                        "auto-resizes, so the claim is "
+                        "observed behavior on this backend, "
+                        "not a permanent interface promise",
+            }
+            # Per-transaction evidence where the backend
+            # provides it: slot, fee, compute units, log tail
+            # from getTransaction at confirmed commitment.
+            evidence_sigs = {}
+            for step_list in (steps, life_steps, refusal_steps,
+                              enforcement_steps):
+                for entry in step_list:
+                    if entry.get("sig"):
+                        evidence_sigs[entry["step"]] = \
+                            entry["sig"]
+            evidence_sigs["extendProgram"] = extend_step["sig"]
+            evidence_sigs["closeProgramData"] = \
+                close_step["sig"]
+            tx_evidence = {
+                name: _tx_evidence(url, sig)
+                for name, sig in evidence_sigs.items()}
             lifecycle = {
                 "variant_note": "same-length variant ELF, one "
                                 "log-string byte changed; stands "
@@ -793,6 +1051,20 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     is None
                     and after_rejected.get("bytecode_sha256")
                     == variant_sha,
+                "refusal_steps": refusal_steps,
+                "refusals_all_rejected": all(
+                    s["err"] is not None
+                    for s in refusal_steps
+                    if s["step"] != "malloryBuffer")
+                    and refusal_steps[3]["err"] is None,
+                "unchanged_after_refusals":
+                    unchanged.get("bytecode_sha256") == elf_sha
+                    and unchanged.get("upgrade_authority")
+                    == payer.address,
+                "receipt_fresh_after_refusals":
+                    refusal_receipt["verdict"] == "fresh",
+                "loader_completion": loader_completion,
+                "tx_evidence": tx_evidence,
             }
             return {
                 "level": "test-validator",
@@ -860,7 +1132,27 @@ def main():
         and life.get("elf_unchanged_after_rejected_upgrade") \
         and life.get("receipt_verdict_sequence") == [
             "fresh", "stale", "fresh", "stale", "fresh"] \
-        and life.get("final_receipt_authority") is None
+        and life.get("final_receipt_authority") is None \
+        and life.get("refusals_all_rejected") \
+        and life.get("unchanged_after_refusals") \
+        and life.get("receipt_fresh_after_refusals") \
+        and (life.get("loader_completion") or {}).get(
+            "extend_grew_space") \
+        and (life.get("loader_completion") or {}).get(
+            "close_programdata", {}).get("err") is None \
+        and (life.get("loader_completion") or {}).get(
+            "programdata_lamports_after_close") == 0 \
+        and (life.get("loader_completion") or {}).get(
+            "close_buffer", {}).get("err") is None \
+        and (life.get("loader_completion") or {}).get(
+            "buffer_lamports_after_close") == 0 \
+        and (life.get("loader_completion") or {}).get(
+            "close_buffer_wrong_authority", {}).get(
+                "err") is not None \
+        and (out.get("backend") != "agave"
+             or ((life.get("tx_evidence") or {}).get(
+                     "settle", {}).get("compute_units")
+                 or 0) > 0)
     return 0 if ok else 1
 
 

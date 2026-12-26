@@ -70,6 +70,58 @@ class TransactionShapeTest(unittest.TestCase):
                 program, current.pubkey, None)
         self.assertEqual(len(accounts), 2)
 
+    def test_loader_completion_shapes(self):
+        program = test_validator.Keypair(bytes([3]) * 32)
+        current = test_validator.Keypair(bytes([4]) * 32)
+        new = test_validator.Keypair(bytes([5]) * 32)
+        _pid, accounts, data = \
+            test_validator.set_authority_checked_instruction(
+                program, current.pubkey, new.pubkey)
+        self.assertEqual(data, struct.pack("<I", 7))
+        self.assertEqual(accounts[1], (current.pubkey, True,
+                                       False))
+        self.assertEqual(accounts[2], (new.pubkey, True, False))
+        _pid, accounts, _data = \
+            test_validator.set_authority_checked_instruction(
+                program, current.pubkey, new.pubkey,
+                new_signer=False)
+        self.assertEqual(accounts[2], (new.pubkey, False,
+                                       False))
+        _pid, accounts, data = \
+            test_validator.extend_program_instruction(
+                program, current.pubkey, 10240)
+        self.assertEqual(data, struct.pack("<II", 6, 10240))
+        self.assertEqual(len(accounts), 4)
+        self.assertEqual(accounts[3], (current.pubkey, True,
+                                       True))
+        buffer_acct = bytes([9]) * 32
+        _pid, accounts, data = \
+            test_validator.close_instruction(
+                buffer_acct, current.pubkey, new.pubkey)
+        self.assertEqual(data, struct.pack("<I", 5))
+        self.assertEqual(len(accounts), 3)
+        _pid, accounts, _data = \
+            test_validator.close_instruction(
+                buffer_acct, current.pubkey, new.pubkey,
+                program_kp=program)
+        self.assertEqual(len(accounts), 4)
+        self.assertEqual(accounts[3][0], program.pubkey)
+
+    def test_parse_tx_evidence(self):
+        ev = test_validator.parse_tx_evidence({
+            "slot": 123,
+            "meta": {"fee": 5000, "computeUnitsConsumed": 1346,
+                     "err": None,
+                     "logMessages": ["a", "b", "c", "d"]}})
+        self.assertTrue(ev["available"])
+        self.assertEqual(ev["slot"], 123)
+        self.assertEqual(ev["fee"], 5000)
+        self.assertEqual(ev["compute_units"], 1346)
+        self.assertEqual(ev["log_tail"], ["b", "c", "d"])
+        missing = test_validator.parse_tx_evidence(None)
+        self.assertFalse(missing["available"])
+        self.assertIsNone(missing["compute_units"])
+
     def test_find_bin_or_none(self):
         found = test_validator.find_solana_bin()
         self.assertTrue(found is None or
@@ -104,6 +156,20 @@ class TestValidatorIntegrationTest(unittest.TestCase):
             life["receipt_verdict_sequence"],
             ["fresh", "stale", "fresh", "stale", "fresh"])
         self.assertIsNone(life["final_receipt_authority"])
+        self.assertTrue(life["refusals_all_rejected"])
+        self.assertTrue(life["unchanged_after_refusals"])
+        self.assertTrue(life["receipt_fresh_after_refusals"])
+        loader = life["loader_completion"]
+        self.assertTrue(loader["extend_grew_space"])
+        self.assertEqual(
+            loader["programdata_lamports_after_close"], 0)
+        self.assertEqual(loader["buffer_lamports_after_close"], 0)
+        self.assertIsNotNone(
+            loader["close_buffer_wrong_authority"]["err"])
+        settle = life["tx_evidence"]["settle"]
+        self.assertTrue(settle["available"])
+        self.assertGreater(settle["compute_units"], 0)
+        self.assertGreater(settle["fee"], 0)
 
 
 if __name__ == "__main__":
