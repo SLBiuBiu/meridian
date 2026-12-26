@@ -3,6 +3,28 @@
 Meridian is built every day now, in public. Newest first. Each entry is one
 shipped, verified change — no roadmaps, no promises.
 
+## 2026-12-26 — Iteration 8: v0 lookup execution, trace mutants, twelfth receipt
+- Validator/BPF: a real lookup table is created, extended to
+  three addresses, and frozen on the local validator, then one
+  versioned (v0) transaction runs pinned SPL Token
+  TransferChecked and Memo with source/destination resolved as
+  writable lookup entries and the mint readonly; loaded
+  addresses and exact token bytes read back. Wrong-authority
+  extend, extend after freeze, and lookup index 9 of 3 are
+  refused with state unchanged. Surfpool locally green
+  (LiteSVM-based, not Agave consensus); Agave CI asserts the
+  leg. Deactivation/close cooldown not exercised.
+- Bridge: signed valid/invalid Memo trace mutants are now in
+  the signed-trace receipt, 4/4 rejected, and a mutant only
+  counts when the kernel prints the rejection, so a silent
+  OOM kill cannot pass as a rejection. Whole-program
+  equivalence still not proved.
+- Receipt: Raydium AMM v4 twelfth receipt, 1,406,384-byte
+  ELF, live off-curve PDA authority, no verified build
+  record, canonical metadata absences pinned, behavior
+  unchecked, verified fresh, badge fresh. Not an audit.
+- 446 tests. Site and README main points updated.
+
 ## 2026-12-26 — Iteration 7: lookup table validator, input classes, eleventh receipt
 - Validator/BPF: pinned Address Lookup Table ELF preloaded at
   canonical ID, 27-case signed model (create/extend/freeze/
