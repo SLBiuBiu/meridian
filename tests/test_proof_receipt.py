@@ -351,6 +351,32 @@ class CheckedInReceipt(unittest.TestCase):
             [False, False])
         self.assertIsNone(r.get("behavior"))
 
+    def test_metaplex_token_metadata_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "metaplex-token-metadata-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s")
+        self.assertEqual(r["program"]["bytecode_len"], 793991)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         380725176)
+        # Upgradeable loader, authority set to none: the loader
+        # cannot replace these bytes, and with no authority the
+        # verified-build record address is not derivable, so
+        # absence is not claimed and no rebuild is run.
+        self.assertIsNone(r["program"]["upgrade_authority"])
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "none")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "not-derivable")
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+
 
 if __name__ == "__main__":
     unittest.main()

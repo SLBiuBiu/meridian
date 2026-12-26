@@ -125,3 +125,13 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   reissued with 16/16 LiteSVM behavior leg and pinned SPL
   Token CPI dependency; RecoverNested and Token-2022 path
   unchecked.
+- `metaplex-token-metadata-2026-12-26.json` / `.md` — Metaplex
+  Token Metadata, `metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s`,
+  upgradeable loader with no upgrade authority (deployed slot
+  380725176), 793,991-byte ELF sha256
+  `31f0a627dba051a938de650464e55cc5397a4be0fd496929c1f9cf02fe5e9011`
+  at issue. Tenth program receipted. Verified-build leg
+  not-derivable (no authority to derive a record address from;
+  absence not claimed, no rebuild run). Canonical metadata
+  absences pinned. Behavior unchecked. Verified fresh live
+  after issue.
