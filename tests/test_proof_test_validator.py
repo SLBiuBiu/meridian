@@ -1,3 +1,4 @@
+import hashlib
 import os
 import struct
 import sys
@@ -6,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "proof"))
 import chain
+import memo_bridge
 import test_validator
 
 
@@ -122,6 +124,51 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertFalse(missing["available"])
         self.assertIsNone(missing["compute_units"])
 
+    def test_memo_fixture_is_pinned_deployed_bytes(self):
+        elf = test_validator.MEMO_FIXTURE.read_bytes()
+        self.assertEqual(len(elf), 74800)
+        self.assertEqual(hashlib.sha256(elf).hexdigest(),
+                         memo_bridge.MEMO_ELF_SHA256)
+        # sBPF v0: why the leg preloads instead of deploying
+        # through the upgradeable loader.
+        self.assertEqual(elf[0x30], 0)
+
+    def test_memo_cases_match_model_expectations(self):
+        payer = test_validator.Keypair(bytes([6]) * 32)
+        cases = test_validator.memo_cases(
+            payer.pubkey, bytes([9]) * 32)
+        self.assertEqual(
+            [c[0] for c in cases],
+            ["valid-signer", "valid-multibyte-signer",
+             "invalid-overlong-signer",
+             "invalid-surrogate-signer", "unsigned-account",
+             "unsigned-second", "zero-accounts-valid",
+             "zero-accounts-invalid"])
+        for _label, signers, accounts, data in cases:
+            # The model's signer view must be the account list
+            # actually sent, or the comparison is meaningless.
+            self.assertEqual(
+                [a[1] for a in accounts], list(signers))
+            model = memo_bridge.memo_model_full(signers, data)
+            self.assertEqual(
+                model["ok"],
+                all(signers)
+                and memo_bridge.valid_utf8(data))
+
+    def test_instruction_error_kind(self):
+        self.assertIsNone(
+            test_validator.instruction_error_kind(None))
+        self.assertEqual(
+            test_validator.instruction_error_kind(
+                {"InstructionError":
+                 [0, "MissingRequiredSignature"]}),
+            "MissingRequiredSignature")
+        self.assertEqual(
+            test_validator.instruction_error_kind(
+                {"InstructionError":
+                 [1, {"Custom": 42}]}),
+            "Custom")
+
     def test_find_bin_or_none(self):
         found = test_validator.find_solana_bin()
         self.assertTrue(found is None or
@@ -170,6 +217,19 @@ class TestValidatorIntegrationTest(unittest.TestCase):
         self.assertTrue(settle["available"])
         self.assertGreater(settle["compute_units"], 0)
         self.assertGreater(settle["fee"], 0)
+        memo = out["memo"]
+        self.assertTrue(memo["fixture_matches_pin"], memo)
+        self.assertEqual(memo["sbpf_version"], 0)
+        self.assertFalse(memo["loader_deploy_attempted"])
+        self.assertTrue(memo["all_agree"], memo["cases"])
+        self.assertEqual(len(memo["cases"]), 8)
+        self.assertEqual(memo["tie_verdict"], "match")
+        self.assertEqual(memo["receipt_verdict"], "fresh")
+        self.assertEqual(
+            memo["readback"]["bytecode_sha256"],
+            memo_bridge.MEMO_ELF_SHA256)
+        self.assertIsNone(
+            memo["readback"]["upgrade_authority"])
 
 
 if __name__ == "__main__":

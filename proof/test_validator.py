@@ -21,6 +21,28 @@ refusal) run on a throwaway program. Per-transaction slot,
 fee, compute units, and log tail are captured from
 getTransaction where the backend provides them.
 
+Then the pinned real Memo ELF leg: the exact deployed bytes
+pinned by proof/receipts/memo-v2-2026-12-23.json (checked in
+as proof/fixtures/memo-v2.so, sha256 asserted against
+memo_bridge.MEMO_ELF_SHA256 before use) are preloaded at the
+canonical Memo program id and executed as signed transactions
+-- valid signer, multibyte UTF-8, overlong and surrogate
+rejections, unsigned account, unsigned second account, and
+zero accounts valid/invalid -- with each outcome and error
+kind compared against the Lean model's Python mirror
+(memo_bridge.memo_model_full). The program account is read
+back over RPC, tied to the pin, and a receipt issued against
+the local validator for the canonical id must verify fresh.
+Preload, not loader deploy, stated plainly: the Memo ELF is
+sBPF v0 under the immutable loader, and the current
+upgradeable loader refuses pre-v3 deploys, so the bytes enter
+genesis state directly (Agave --bpf-program; Surfpool
+surfnet_setAccount cheatcode, owner BPFLoader2, executable).
+That exercises validator execution of the real bytes and the
+receipt read path at the canonical id; it does not exercise
+deploying them, and says nothing about mainnet beyond the
+hash pin the fixture is checked against.
+
 Backends: Surfpool offline (default when present; LiteSVM-based
 local validator replacement, RPC transactions processed
 in-process, not Agave consensus) or Agave solana-test-validator.
@@ -61,6 +83,7 @@ from pathlib import Path
 
 import chain
 import compiled_program
+import memo_bridge
 import receipt as receipt_mod
 
 HERE = Path(__file__).resolve().parent
@@ -438,6 +461,136 @@ def parse_tx_evidence(result):
             "log_tail": logs[-3:]}
 
 
+# --- pinned real Memo ELF leg --------------------------------------
+# Fixture provenance: the deployed account bytes at the canonical
+# Memo id, fetched read-only and checked in only because their
+# sha256 equals the pin in proof/receipts/memo-v2-2026-12-23.json
+# (memo_bridge.MEMO_ELF_SHA256); the leg re-asserts that hash
+# before preloading, so a swapped fixture fails instead of
+# executing. Anyone can re-fetch the account and compare hashes.
+
+MEMO_FIXTURE = HERE / "fixtures" / "memo-v2.so"
+MEMO_LOADER = "BPFLoader2111111111111111111111111111111111"
+
+
+def memo_cases(payer_pubkey, other_pubkey):
+    """(label, signers, accounts, data) rows for the Memo leg.
+    signers is the model's view of the account list; expected
+    outcome/error kind come from memo_bridge.memo_model_full,
+    never hand-written here. other_pubkey never signs."""
+    return [
+        ("valid-signer", (True,),
+         [(payer_pubkey, True, False)], b"hi meridian"),
+        ("valid-multibyte-signer", (True,),
+         [(payer_pubkey, True, False)],
+         "caf\u00e9 \u2014 ok".encode()),
+        ("invalid-overlong-signer", (True,),
+         [(payer_pubkey, True, False)], b"\xc0\x80"),
+        ("invalid-surrogate-signer", (True,),
+         [(payer_pubkey, True, False)], b"\xed\xa0\x80"),
+        ("unsigned-account", (False,),
+         [(other_pubkey, False, False)], b"hi"),
+        ("unsigned-second", (True, False),
+         [(payer_pubkey, True, False),
+          (other_pubkey, False, False)], b"hi"),
+        ("zero-accounts-valid", (), [], b"hi"),
+        ("zero-accounts-invalid", (), [], b"\xff"),
+    ]
+
+
+def instruction_error_kind(err):
+    """getSignatureStatuses err -> error kind string or None.
+    Pure, so the shape is unit-tested without a validator."""
+    if not err:
+        return None
+    detail = err.get("InstructionError") \
+        if isinstance(err, dict) else None
+    if isinstance(detail, list) and len(detail) == 2:
+        kind = detail[1]
+        if isinstance(kind, str):
+            return kind
+        if isinstance(kind, dict) and kind:
+            return next(iter(kind))
+    return str(err)
+
+
+def _memo_leg(url, payer):
+    """Execute the preloaded pinned Memo ELF and tie it back.
+
+    Preload happens at validator start (see run()); this leg
+    only sends transactions and reads state back."""
+    elf = MEMO_FIXTURE.read_bytes()
+    elf_sha = hashlib.sha256(elf).hexdigest()
+    memo_key = chain.b58decode(memo_bridge.MEMO_PROGRAM_ID)
+    other = Keypair().pubkey
+    rows = []
+    for label, signers, accounts, data in memo_cases(
+            payer.pubkey, other):
+        model = memo_bridge.memo_model_full(signers, data)
+        sig, status = _send(url, payer, [payer],
+                            [(memo_key, accounts, data)])
+        err = status.get("err")
+        actual_kind = instruction_error_kind(err)
+        rows.append({
+            "label": label,
+            "signers": list(signers),
+            "data_hex": data.hex(),
+            "sig": sig,
+            "err": err,
+            "model_ok": model["ok"],
+            "actual_ok": err is None,
+            "model_error_kind": model["error_kind"],
+            "actual_error_kind": actual_kind,
+            "agree": model["ok"] == (err is None)
+                     and model["error_kind"] == actual_kind,
+            "evidence": _tx_evidence(url, sig),
+        })
+    info = _read_program(
+        url, memo_bridge.MEMO_PROGRAM_ID,
+        lambda i: i.get("bytecode_sha256")
+        == memo_bridge.MEMO_ELF_SHA256)
+    tie = chain.tie(memo_bridge.MEMO_PROGRAM_ID,
+                    memo_bridge.MEMO_ELF_SHA256, url, fetched=info)
+    receipt = receipt_mod.build_receipt(
+        memo_bridge.MEMO_PROGRAM_ID, url,
+        label="local validator pinned Memo (preload)",
+        commitment="confirmed")
+    verdict = _receipt_verdict(url, receipt, "fresh")
+    return {
+        "program_id": memo_bridge.MEMO_PROGRAM_ID,
+        "fixture": "proof/fixtures/memo-v2.so",
+        "elf_bytes": len(elf),
+        "elf_sha256": elf_sha,
+        "pin_sha256": memo_bridge.MEMO_ELF_SHA256,
+        "fixture_matches_pin":
+            elf_sha == memo_bridge.MEMO_ELF_SHA256,
+        "sbpf_version": elf[0x30] if len(elf) > 0x30 else None,
+        "loader_deploy_attempted": False,
+        "note": "preloaded into genesis state at the canonical "
+                "id, not deployed through the upgradeable "
+                "loader: the ELF is sBPF v0 under the immutable "
+                "loader and the current upgradeable loader "
+                "refuses pre-v3 deploys. Execution and the "
+                "receipt read path are exercised on the real "
+                "pinned bytes; deploying them is not",
+        "readback": {
+            "found": info.get("found"),
+            "owner": info.get("owner"),
+            "loader": info.get("loader"),
+            "executable": info.get("executable"),
+            "bytecode_len": info.get("bytecode_len"),
+            "bytecode_sha256": info.get("bytecode_sha256"),
+            "upgrade_authority": info.get("upgrade_authority"),
+        },
+        "tie_verdict": tie["verdict"],
+        "receipt_verdict": verdict["verdict"],
+        "receipt_elf_sha256":
+            receipt["program"]["bytecode_sha256"],
+        "cases": rows,
+        "all_agree": all(r["agree"] for r in rows),
+    }
+
+
 def _tx_evidence(url, sig, tries=20):
     for _ in range(tries):
         try:
@@ -627,6 +780,16 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 "reason": f"settlement ELF is sBPF v"
                           f"{sbpf_version}, not v3; current "
                           "clusters reject pre-v3 deploys"}
+    # The Memo fixture must be the pinned deployed bytes before
+    # anything preloads it; a mismatch is a hard stop, not a
+    # leg that quietly executes other bytes.
+    memo_elf = MEMO_FIXTURE.read_bytes()
+    if hashlib.sha256(memo_elf).hexdigest() \
+            != memo_bridge.MEMO_ELF_SHA256:
+        return {"level": "memo-fixture-pin-mismatch",
+                "reason": "proof/fixtures/memo-v2.so sha256 "
+                          "does not match the pinned Memo ELF "
+                          "hash; refusing to preload it"}
 
     rpc_port, faucet_port, gossip_port = (_free_port() for _ in range(3))
     url = f"http://127.0.0.1:{rpc_port}"
@@ -663,13 +826,31 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                    "--faucet-port", str(faucet_port),
                    "--gossip-port", str(gossip_port),
                    "--account", payer.address,
-                   str(tmp / "payer-account.json"), "--quiet"]
+                   str(tmp / "payer-account.json"),
+                   # Genesis preload of the pinned Memo bytes at
+                   # the canonical id, upgrades disabled; the
+                   # upgradeable loader refuses this v0 ELF.
+                   "--bpf-program", memo_bridge.MEMO_PROGRAM_ID,
+                   str(MEMO_FIXTURE), "--quiet"]
             env = None
         proc = subprocess.Popen(cmd, stdout=log,
                                 stderr=subprocess.STDOUT, env=env,
                                 cwd=tmp)
         try:
             _wait_health(url, proc)
+            if backend == "surfpool":
+                # Same genesis-state preload as Agave's
+                # --bpf-program, via Surfpool's cheatcode:
+                # canonical id, immutable-loader owner,
+                # executable, exact pinned bytes. Labelled a
+                # cheatcode wherever the result is reported.
+                _rpc(url, "surfnet_setAccount", [
+                    memo_bridge.MEMO_PROGRAM_ID, {
+                        "lamports": 1_000_000_000,
+                        "data": memo_elf.hex(),
+                        "executable": True,
+                        "owner": MEMO_LOADER,
+                        "rentEpoch": 0}])
             # Confirmed commitment lags processed by ~30 slots on
             # a fresh test validator; a confirmed blockhash is not
             # in the queue yet and txs die BlockhashNotFound.
@@ -998,6 +1179,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                         "observed behavior on this backend, "
                         "not a permanent interface promise",
             }
+            # Pinned real Memo ELF, preloaded at the canonical
+            # id at validator start, executed and tied back.
+            memo = _memo_leg(url, payer)
+            memo["preload"] = (
+                "surfpool surfnet_setAccount cheatcode"
+                if backend == "surfpool" else
+                "agave genesis --bpf-program")
             # Per-transaction evidence where the backend
             # provides it: slot, fee, compute units, log tail
             # from getTransaction at confirmed commitment.
@@ -1105,6 +1293,7 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     "elf_hash_matches": tie["verdict"] == "match",
                 },
                 "lifecycle": lifecycle,
+                "memo": memo,
             }
         finally:
             proc.terminate()
@@ -1119,6 +1308,7 @@ def main():
     out = run()
     print(json.dumps(out, indent=2))
     life = out.get("lifecycle") or {}
+    memo = out.get("memo") or {}
     ok = out.get("level") == "test-validator" \
         and out["receipt"]["elf_hash_matches"] \
         and out["receipt"]["authority_is_deployer"] \
@@ -1149,6 +1339,15 @@ def main():
         and (life.get("loader_completion") or {}).get(
             "close_buffer_wrong_authority", {}).get(
                 "err") is not None \
+        and memo.get("fixture_matches_pin") \
+        and memo.get("all_agree") \
+        and len(memo.get("cases", [])) == 8 \
+        and memo.get("tie_verdict") == "match" \
+        and memo.get("receipt_verdict") == "fresh" \
+        and (memo.get("readback") or {}).get(
+            "bytecode_sha256") == memo.get("pin_sha256") \
+        and (memo.get("readback") or {}).get(
+            "upgrade_authority") is None \
         and (out.get("backend") != "agave"
              or ((life.get("tx_evidence") or {}).get(
                      "settle", {}).get("compute_units")

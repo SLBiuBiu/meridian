@@ -17,6 +17,8 @@ on:
       - "proof/metadata.py"
       - "proof/authority.py"
       - "proof/attestation.py"
+      - "proof/memo_bridge.py"
+      - "proof/fixtures/memo-v2.so"
       - ".github/workflows/validator.yml"
 
 jobs:
@@ -76,6 +78,18 @@ jobs:
               assert ev["compute_units"] > 0, (name, ev)
               assert ev["slot"] > 0 and ev["log_tail"], (name, ev)
           assert evidence["settle-over-cap"]["err"] is not None, evidence
+          memo = out["memo"]
+          assert memo["fixture_matches_pin"], memo
+          assert memo["sbpf_version"] == 0, memo
+          assert memo["preload"] == "agave genesis --bpf-program", memo
+          assert memo["all_agree"] and len(memo["cases"]) == 8, memo
+          assert memo["tie_verdict"] == "match", memo
+          assert memo["receipt_verdict"] == "fresh", memo
+          assert memo["readback"]["bytecode_sha256"] == memo["pin_sha256"], memo
+          assert memo["readback"]["upgrade_authority"] is None, memo
+          for case in memo["cases"]:
+              assert case["evidence"]["available"], case
+              assert case["evidence"]["compute_units"] > 0, case
           assert out["sbpf_version"] == 3, out
           print("agave leg ok, slot", out["slot"])
           PY
