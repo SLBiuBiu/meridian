@@ -50,6 +50,8 @@ RECEIPTS = {
     "metaplex-token-metadata":
         "proof/receipts/"
         "metaplex-token-metadata-2026-12-26.json",
+    "orca-whirlpool":
+        "proof/receipts/orca-whirlpool-2026-12-26.json",
 }
 
 COLORS = {

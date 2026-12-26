@@ -377,6 +377,43 @@ class CheckedInReceipt(unittest.TestCase):
             [False, False])
         self.assertIsNone(r.get("behavior"))
 
+    def test_orca_whirlpool_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "orca-whirlpool-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc")
+        # bytecode_len is the whole programdata tail the
+        # pipeline hashes: 45-byte header + 10485715 bytes is
+        # a 10 MiB account, while .text is 1391544 bytes.
+        self.assertEqual(r["program"]["bytecode_len"], 10485715)
+        self.assertEqual(r["elf"]["text_len"], 1391544)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         457152296)
+        # Live off-curve PDA upgrade authority. A verified-
+        # build record exists under it, but its recorded
+        # deploy slot predates the current deployment, so it
+        # does not cover these bytes; no rebuild is run.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "GwH3Hiv5mACLX3ufTw1pFsrhSPon5tdw252DBs4Rx4PV")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "present")
+        self.assertEqual(
+            r["authority"]["verified_build"]
+            ["deploy_slot_relation"],
+            "recorded-before-deployment")
+        # Canonical IDL metadata present, security absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [True, False])
+        self.assertIsNone(r.get("behavior"))
+
 
 if __name__ == "__main__":
     unittest.main()
