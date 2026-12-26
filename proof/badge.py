@@ -34,7 +34,8 @@ RECEIPTS = {
     "memo": "proof/receipts/memo-v2-2026-12-23.json",
     "spl-token": "proof/receipts/spl-token-2026-12-23.json",
     "associated-token":
-        "proof/receipts/associated-token-2026-12-24.json",
+        "proof/receipts/"
+        "associated-token-2026-12-26-behavior.json",
     "program-metadata":
         "proof/receipts/program-metadata-2026-12-26.json",
     "spl-token-2022":
@@ -44,6 +45,8 @@ RECEIPTS = {
         "proof/receipts/address-lookup-table-2026-12-26.json",
     "spl-governance":
         "proof/receipts/spl-governance-2026-12-26.json",
+    "jupiter-v6":
+        "proof/receipts/jupiter-v6-2026-12-26.json",
 }
 
 COLORS = {

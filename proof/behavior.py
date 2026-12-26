@@ -38,6 +38,16 @@ import validator
 TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 TOKEN_2022_PROGRAM_ID = \
     "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+# The ATA leg CPIs into SPL Token, so its result is a claim
+# about two programs' bytes, not one. The dependency ELF must
+# hash to the pin in the checked-in SPL Token receipt
+# (proof/receipts/spl-token-2026-12-23.json); any other bytes
+# and the leg refuses to run instead of quietly checking a
+# different token program. A test ties this constant to that
+# receipt file.
+TOKEN_ELF_SHA256 = \
+    "8190d3f7ceb6cb7a7a8d8924bff89f9f611e15ce1f806f2b6237f3311a98f697"
 MINT_LEN = 82
 ACCOUNT_LEN = 165
 DECIMALS = 6
@@ -585,13 +595,472 @@ def run_token_behavior(elf, program_id=TOKEN_PROGRAM_ID):
     }
 
 
-def run_behavior(program_id, elf):
-    """Behavior leg for a program, or None if none is modeled."""
+# --- Associated Token Account behavior --------------------------------
+# The ATA program's whole job is derivation plus two CPIs
+# (System createAccount, Token initializeAccount3), so the
+# model is: the address must be the PDA of seeds
+# [wallet, token program, mint] under the ATA program, a
+# created account is exactly the token-account bytes for that
+# wallet/mint at amount zero, Create refuses an existing
+# account where CreateIdempotent accepts it unchanged, and
+# every refusal leaves all modeled accounts untouched. The
+# wallet never signs; only the payer does. Lamport amounts
+# are LiteSVM's rent parameters, not mainnet's, so the model
+# predicts equality across created accounts and no movement
+# on idempotent/refused steps, never an absolute rent figure.
+
+ATA_ROLES = ("ata", "ata_mallory", "ata_mint2", "ata_offcurve",
+             "ata_uninit", "ata_prefunded", "ata_squat",
+             "ata_unsigned")
+ATA_SEED_LAMPORTS = {"ata_prefunded": 1_000,
+                     "ata_squat": 1_000_000}
+
+
+def _ata_address(wallet, mint):
+    address, bump = chain.find_program_address(
+        [wallet, chain.b58decode(TOKEN_PROGRAM_ID), mint],
+        ATA_PROGRAM_ID)
+    return chain.b58decode(address), bump
+
+
+def _ata_account_bytes(wallet, mint):
+    acct = _blank_account()
+    acct.update(initialized=True, mint=mint, owner=wallet,
+                state=1)
+    return encode_account(acct)
+
+
+def ata_cases():
+    """Fixed ATA instruction sequence plus model predictions.
+
+    Returns (keys, cases, derivations). keys maps role to
+    32-byte pubkeys (signers, mints, ATA addresses);
+    derivations maps each ATA role to its wallet/mint/bump.
+    Each case models every ATA role's bytes (None = absent)
+    and owner after the step.
+    """
+    keys = {role: ed25519_pubkey(_seed(role, ATA_PROGRAM_ID))
+            for role in ("payer", "mallory")}
+    for role in ("mint", "mint2", "mint3", "mint_uninit"):
+        keys[role] = ed25519_pubkey(
+            _seed(f"ata-{role}", ATA_PROGRAM_ID))
+    payer, mallory = keys["payer"], keys["mallory"]
+    # (ata role, wallet, mint) for every modeled ATA. The
+    # off-curve wallet is mallory's own ATA address, a PDA
+    # nobody can sign for; the squat wallet is payer's ATA.
+    combos = {}
+    derivations = {}
+
+    def combo(role, wallet, wallet_role, mint_role):
+        address, bump = _ata_address(wallet, keys[mint_role])
+        keys[role] = address
+        combos[role] = (wallet, keys[mint_role])
+        derivations[role] = {
+            "address": chain.b58encode(address), "bump": bump,
+            "wallet": chain.b58encode(wallet),
+            "wallet_role": wallet_role, "mint": mint_role,
+            "mint_address": chain.b58encode(keys[mint_role]),
+            "token_program": TOKEN_PROGRAM_ID}
+
+    combo("ata", payer, "payer", "mint")
+    combo("ata_mallory", mallory, "mallory", "mint")
+    combo("ata_mint2", payer, "payer", "mint2")
+    combo("ata_offcurve", keys["ata_mallory"], "ata_mallory",
+          "mint2")
+    combo("ata_uninit", payer, "payer", "mint_uninit")
+    combo("ata_prefunded", mallory, "mallory", "mint2")
+    combo("ata_squat", keys["ata"], "ata", "mint")
+    combo("ata_unsigned", mallory, "mallory", "mint3")
+
+    # Seeded state: a pre-funded empty account at its ATA
+    # address, and a squatted token account at its ATA
+    # address whose mint binding is wrong (mint2, not mint).
+    model = {role: None for role in ATA_ROLES}
+    owners = {role: None for role in ATA_ROLES}
+    model["ata_prefunded"] = b""
+    owners["ata_prefunded"] = validator.SYSTEM_PROGRAM
+    model["ata_squat"] = _ata_account_bytes(keys["ata"],
+                                            keys["mint2"])
+    owners["ata_squat"] = TOKEN_PROGRAM_ID
+    created = set()
+    cases = []
+
+    def meta(role, signer=False, writable=False):
+        return {"role": role, "signer": signer,
+                "writable": writable}
+
+    def case(name, instruction, data, accounts, ok,
+             reason=None):
+        bindings = {role: derivations[role]
+                    for role in sorted(created)}
+        invariants = {
+            # Every account the program created is bound to
+            # exactly the wallet/mint its address derives
+            # from, at amount zero, initialized. The squat
+            # account is excluded: the program did not create
+            # it and its binding is wrong on purpose.
+            "created_bindings_match_derivation": all(
+                decode_account(model[r])["mint"]
+                == derivations[r]["mint_address"]
+                and decode_account(model[r])["owner"]
+                == derivations[r]["wallet"]
+                and decode_account(model[r])["amount"] == 0
+                and decode_account(model[r])["state"] == 1
+                for r in created),
+            "created_addresses_distinct": len(
+                {derivations[r]["address"]
+                 for r in created}) == len(created),
+            "created_count": len(created),
+        }
+        cases.append({
+            "name": name, "instruction": instruction,
+            "data": data, "accounts": accounts,
+            "expect_ok": ok, "expect_reason": reason,
+            "invariants": invariants, "bindings": bindings,
+            "model": dict(model), "model_owner": dict(owners)})
+
+    def ix(ata_role="ata", wallet="payer", mint="mint",
+           token="token", payer_role="payer",
+           payer_signer=True):
+        return [meta(payer_role, signer=payer_signer,
+                     writable=True),
+                meta(ata_role, writable=True), meta(wallet),
+                meta(mint), meta("system"), meta(token)]
+
+    def created_now(role):
+        wallet, mint = combos[role]
+        model[role] = _ata_account_bytes(wallet, mint)
+        owners[role] = TOKEN_PROGRAM_ID
+        created.add(role)
+
+    created_now("ata")
+    case("create_idempotent_absent", "CreateIdempotent",
+         bytes([1]), ix(), True)
+    case("create_existing_refused", "Create", bytes([0]),
+         ix(), False, "account already exists")
+    case("create_idempotent_existing_unchanged",
+         "CreateIdempotent", bytes([1]), ix(), True)
+    case("create_legacy_empty_existing_refused", "Create",
+         b"", ix(), False,
+         "empty instruction data is Create, not idempotent")
+    created_now("ata_mallory")
+    case("create_other_wallet", "CreateIdempotent", bytes([1]),
+         ix("ata_mallory", wallet="mallory"), True)
+    case("wrong_wallet_for_ata_refused", "CreateIdempotent",
+         bytes([1]), ix(wallet="mallory"), False,
+         "address does not derive from this wallet")
+    case("wrong_mint_for_ata_refused", "CreateIdempotent",
+         bytes([1]), ix(mint="mint2"), False,
+         "address does not derive from this mint")
+    created_now("ata_mint2")
+    case("create_second_mint", "CreateIdempotent", bytes([1]),
+         ix("ata_mint2", mint="mint2"), True)
+    case("wrong_token_program_refused", "CreateIdempotent",
+         bytes([1]), ix(token="ata_program"), False,
+         "token program account is not the token program "
+         "the address derives from")
+    case("bad_discriminator_refused", "CreateIdempotent",
+         bytes([7]), ix(), False, "unknown discriminator")
+    case("trailing_data_refused", "CreateIdempotent",
+         bytes([1, 0]), ix(), False,
+         "instruction data longer than one byte")
+    created_now("ata_offcurve")
+    case("create_offcurve_wallet", "CreateIdempotent",
+         bytes([1]),
+         ix("ata_offcurve", wallet="ata_mallory",
+            mint="mint2"), True)
+    case("create_uninitialized_mint_refused",
+         "CreateIdempotent", bytes([1]),
+         ix("ata_uninit", mint="mint_uninit"), False,
+         "mint account is not initialized")
+    created_now("ata_prefunded")
+    case("create_idempotent_prefunded", "CreateIdempotent",
+         bytes([1]),
+         ix("ata_prefunded", wallet="mallory", mint="mint2"),
+         True)
+    case("create_idempotent_squatted_wrong_mint_refused",
+         "CreateIdempotent", bytes([1]),
+         ix("ata_squat", wallet="ata"), False,
+         "existing account is bound to a different mint")
+    case("unsigned_payer_refused", "CreateIdempotent",
+         bytes([1]),
+         ix("ata_unsigned", wallet="mallory", mint="mint3",
+            payer_role="mallory", payer_signer=False), False,
+         "payer did not sign")
+    return keys, cases, derivations
+
+
+def _ata_initial_model():
+    model = {role: None for role in ATA_ROLES}
+    owners = {role: None for role in ATA_ROLES}
+    model["ata_prefunded"] = b""
+    owners["ata_prefunded"] = validator.SYSTEM_PROGRAM
+    owners["ata_squat"] = TOKEN_PROGRAM_ID
+    return model, owners
+
+
+def compare_ata_cases(cases, results):
+    """Model vs runtime for the ATA sequence. A case matches
+    when the outcome agrees, every modeled account's raw
+    bytes and owner equal the model, accounts whose model
+    state did not move kept their lamports, and every
+    program-created ATA holds the same lamports as the
+    others (LiteSVM rent, not a mainnet figure)."""
+    compared = []
+    prev_model, prev_owners = _ata_initial_model()
+    # The squat bytes are known only from the first case's
+    # model (they never change); seed the previous state
+    # from it so the unchanged check covers it from case 1.
+    if cases:
+        prev_model["ata_squat"] = cases[0]["model"]["ata_squat"]
+    prev_lamports = dict(ATA_SEED_LAMPORTS)
+    for case, result in zip(cases, results, strict=True):
+        observed, fields = {}, {}
+        match = result["ok"] == case["expect_ok"]
+        created_lamports = []
+        for role in ATA_ROLES:
+            acct = result["accounts_after"].get(role)
+            expected = case["model"][role]
+            if expected is None:
+                absent = acct is None or acct["lamports"] == 0
+                observed[role] = "absent" if absent else "open"
+                match = match and absent
+                continue
+            raw = base64.b64decode(acct["data_b64"]) \
+                if acct else b""
+            observed[role] = hashlib.sha256(raw).hexdigest()
+            if len(raw) == ACCOUNT_LEN:
+                fields[role] = decode_account(raw)
+            match = match and raw == expected
+            match = match and acct is not None and \
+                acct["owner"] == case["model_owner"][role]
+            if prev_model[role] == expected and \
+                    prev_owners[role] == \
+                    case["model_owner"][role] and \
+                    role in prev_lamports:
+                match = match and acct is not None and \
+                    acct["lamports"] == prev_lamports[role]
+            if role in case["bindings"]:
+                created_lamports.append(
+                    acct["lamports"] if acct else None)
+        lamports_equal = len(set(created_lamports)) <= 1
+        bindings_hold = all(
+            fields.get(role, {}).get("mint")
+            == binding["mint_address"]
+            and fields.get(role, {}).get("owner")
+            == binding["wallet"]
+            and fields.get(role, {}).get("amount") == 0
+            and fields.get(role, {}).get("state") == 1
+            for role, binding in case["bindings"].items())
+        invariants_hold = bool(
+            all(v for k, v in case["invariants"].items()
+                if isinstance(v, bool))
+            and bindings_hold and lamports_equal)
+        match = match and invariants_hold
+        compared.append({
+            "name": case["name"],
+            "instruction": case["instruction"],
+            "instruction_data_hex": case["data"].hex(),
+            "accounts": [a["role"] + ("(signer)" if a["signer"]
+                                      else "")
+                         + ("(writable)" if a["writable"]
+                            else "")
+                         for a in case["accounts"]],
+            "expect_ok": case["expect_ok"],
+            "expect_reason": case["expect_reason"],
+            "observed_ok": result["ok"],
+            "observed_err": result["err"],
+            "compute_units": result["compute_units"],
+            "logs": result["logs"],
+            "model_sha256": {
+                role: ("absent" if case["model"][role] is None
+                       else hashlib.sha256(
+                           case["model"][role]).hexdigest())
+                for role in ATA_ROLES},
+            "observed_sha256": observed,
+            "observed_fields": fields,
+            "invariants": case["invariants"],
+            "invariants_hold": invariants_hold,
+            "match": bool(match),
+        })
+        prev_model = case["model"]
+        prev_owners = case["model_owner"]
+        for role in ATA_ROLES:
+            acct = result["accounts_after"].get(role)
+            if acct:
+                prev_lamports[role] = acct["lamports"]
+    return compared
+
+
+def run_ata_behavior(elf, token_elf=None):
+    """Execute the pinned ATA ELF in LiteSVM against the
+    model, CPIing into the pinned SPL Token ELF. Refuses
+    (not-run) when the dependency bytes are missing or do
+    not hash to the checked-in SPL Token receipt pin."""
+    if token_elf is None:
+        return {"level": "not-run",
+                "reason": "ATA leg needs the SPL Token ELF "
+                          "it CPIs into; none was supplied"}
+    token_sha = hashlib.sha256(token_elf).hexdigest()
+    if token_sha != TOKEN_ELF_SHA256:
+        return {"level": "not-run",
+                "reason": "SPL Token dependency ELF sha256 "
+                          f"{token_sha} does not match the "
+                          "checked-in SPL Token receipt pin "
+                          f"{TOKEN_ELF_SHA256}; refusing to "
+                          "check against other bytes"}
+    keys, cases, derivations = ata_cases()
+    b64 = lambda raw: base64.b64encode(raw).decode()  # noqa: E731
+    mint_data = encode_mint({
+        "initialized": True, "decimals": DECIMALS, "supply": 0,
+        "mint_authority": keys["payer"],
+        "freeze_authority": None})
+    accounts = {}
+    for role in ("mint", "mint2", "mint3"):
+        accounts[role] = {
+            "address": chain.b58encode(keys[role]),
+            "owner": TOKEN_PROGRAM_ID, "lamports": 10_000_000,
+            "data_b64": b64(mint_data)}
+    accounts["mint_uninit"] = {
+        "address": chain.b58encode(keys["mint_uninit"]),
+        "owner": TOKEN_PROGRAM_ID, "lamports": 10_000_000,
+        "data_b64": b64(bytes(MINT_LEN))}
+    accounts["ata_prefunded"] = {
+        "address": derivations["ata_prefunded"]["address"],
+        "owner": validator.SYSTEM_PROGRAM,
+        "lamports": ATA_SEED_LAMPORTS["ata_prefunded"],
+        "data_b64": ""}
+    accounts["ata_squat"] = {
+        "address": derivations["ata_squat"]["address"],
+        "owner": TOKEN_PROGRAM_ID,
+        "lamports": ATA_SEED_LAMPORTS["ata_squat"],
+        "data_b64": b64(cases[0]["model"]["ata_squat"])}
+    addresses = {role: derivations[role]["address"]
+                 for role in ATA_ROLES}
+    addresses.update({
+        role: chain.b58encode(keys[role])
+        for role in ("mint", "mint2", "mint3", "mint_uninit")})
+    addresses["system"] = validator.SYSTEM_PROGRAM
+    scenario = {
+        "payer_lamports": 2_000_000_000,
+        "signer_seeds": {
+            role: b64(_seed(role, ATA_PROGRAM_ID))
+            for role in ("payer", "mallory")},
+        "programs": {
+            "ata_program": {"address": ATA_PROGRAM_ID,
+                            "elf_b64": b64(elf)},
+            "token": {"address": TOKEN_PROGRAM_ID,
+                      "elf_b64": b64(token_elf)}},
+        "addresses": addresses,
+        "accounts": accounts,
+        "instructions": [{
+            "program_role": "ata_program",
+            "accounts": c["accounts"],
+            "data_b64": b64(c["data"]),
+        } for c in cases],
+    }
+    out = validator.run_scenario(scenario)
+    if out["level"] != "litesvm":
+        return {"level": "not-run", "reason": out.get("reason"),
+                "stderr": out.get("stderr")}
+    for role in ("payer", "mallory"):
+        if out["addresses"].get(role) != \
+                chain.b58encode(keys[role]):
+            return {"level": "not-run",
+                    "reason": f"driver address for {role} does "
+                              "not match the model key"}
+    compared = compare_ata_cases(cases, out["results"])
+    return {
+        "level": "litesvm",
+        "method": "deployed ATA ELF loaded into LiteSVM "
+                  "(Solana runtime in-process, no consensus "
+                  "or mainnet state), CPIing into the pinned "
+                  "SPL Token ELF; fixed instruction sequence "
+                  "checked step by step against an independent "
+                  "model predicting exact account bytes, "
+                  "owners and success/failure",
+        "program_id": ATA_PROGRAM_ID,
+        "elf_sha256": hashlib.sha256(elf).hexdigest(),
+        "dependencies": [{
+            "role": "CPI target (token account "
+                    "initialization)",
+            "program_id": TOKEN_PROGRAM_ID,
+            "elf_sha256": token_sha,
+            "pin_source": "proof/receipts/"
+                          "spl-token-2026-12-23.json "
+                          "program.bytecode_sha256; the leg "
+                          "refuses dependency bytes that do "
+                          "not hash to this pin",
+        }],
+        "keys": {role: chain.b58encode(keys[role])
+                 for role in ("payer", "mallory", "mint",
+                              "mint2", "mint3", "mint_uninit")},
+        "key_note": "deterministic throwaway keys, funded only "
+                    "inside the local LiteSVM instance; never "
+                    "fund them on a real cluster",
+        "derivations": derivations,
+        "cases": compared,
+        "cases_matched": sum(c["match"] for c in compared),
+        "cases_total": len(compared),
+        "all_match": all(c["match"] for c in compared),
+        "invariants": [
+            "every program-created ATA is bound to exactly "
+            "the wallet and mint its address derives from "
+            "(seeds [wallet, token program, mint] under the "
+            "ATA program), amount zero, initialized, after "
+            "every case (exercised on these cases, not "
+            "proved)",
+            "CreateIdempotent on an existing correct account "
+            "changes no modeled bytes or lamports; Create "
+            "(including legacy empty data) refuses it",
+            "every refusal leaves all modeled accounts "
+            "byte-identical with lamports unmoved",
+            "created ATAs all hold equal lamports (LiteSVM "
+            "rent parameters; no mainnet rent figure is "
+            "claimed)",
+        ],
+        "notes": [
+            "empty instruction data is Create, not "
+            "CreateIdempotent, on the pinned bytes",
+            "the wallet never signs in these cases, "
+            "including an off-curve PDA wallet; only the "
+            "payer signs",
+        ],
+        "unchecked": [
+            "RecoverNested and nested-ATA recovery",
+            "the Token-2022 ATA path (extension-sized "
+            "accounts, transfer-hook mints); this leg CPIs "
+            "into SPL Token only",
+            "wallets, mints and account shapes outside the "
+            "fixed case sequence; agreement is per case, "
+            "not over all inputs",
+            "behavior under a validator (consensus, block "
+            "production, mainnet state) and mainnet rent "
+            "amounts",
+            "whether the deployed bytes correspond to any "
+            "source; the model is written from the "
+            "instruction formats and layouts, not from the "
+            "program's source",
+        ],
+        "not": ["validator consensus", "block production",
+                "mainnet state", "a proof over all inputs",
+                "source correspondence", "an audit"],
+    }
+
+
+def run_behavior(program_id, elf, dependency_elf=None):
+    """Behavior leg for a program, or None if none is modeled.
+
+    dependency_elf carries the pinned CPI-target ELF for
+    legs that need one (ATA -> SPL Token)."""
     if program_id in (TOKEN_PROGRAM_ID,
                       TOKEN_2022_PROGRAM_ID):
         return run_token_behavior(elf, program_id)
+    if program_id == ATA_PROGRAM_ID:
+        return run_ata_behavior(elf, dependency_elf)
     return None
 
 
 def modeled_programs():
-    return [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]
+    return [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID,
+            ATA_PROGRAM_ID]

@@ -450,7 +450,16 @@ def build_receipt(program_id, url=chain.RPC_DEFAULT, label=None,
     behavior = None
     if with_behavior:
         import behavior as behavior_mod
-        behavior = behavior_mod.run_behavior(program_id, elf)
+        dependency_elf = None
+        if program_id == behavior_mod.ATA_PROGRAM_ID:
+            # The ATA leg CPIs into SPL Token; fetch those
+            # bytes read-only too. The leg itself refuses
+            # dependency bytes that do not hash to the
+            # checked-in SPL Token receipt pin.
+            dependency_elf = fetch_elf(
+                behavior_mod.TOKEN_PROGRAM_ID, url, commitment)
+        behavior = behavior_mod.run_behavior(
+            program_id, elf, dependency_elf=dependency_elf)
         if behavior is None:
             raise ValueError(
                 f"no behavior model for {program_id}; modeled: "
@@ -564,6 +573,26 @@ def audit_receipt(receipt):
                   behavior.get("cases_matched") ==
                   sum(1 for c in cases if c.get("match")),
                   "does not equal matched cases in the file")
+            if "all_match" in behavior:
+                check("behavior.all_match",
+                      behavior.get("all_match") ==
+                      all(c.get("match") for c in cases),
+                      "disagrees with the cases in the file")
+        # A behavior leg that CPIs into another program is a
+        # claim about that program's bytes too; its pin must
+        # be present, well-formed, and not this program.
+        for dep in behavior.get("dependencies") or []:
+            digest = dep.get("elf_sha256") or ""
+            check("behavior.dependencies.elf_sha256",
+                  len(digest) == 64 and all(
+                      c in "0123456789abcdef" for c in digest),
+                  "not a sha256 hex digest")
+            check("behavior.dependencies.program_id",
+                  bool(dep.get("program_id"))
+                  and dep.get("program_id") != pid,
+                  "missing or names this program")
+            check("behavior.dependencies.role",
+                  bool(dep.get("role")), "missing")
     metadata = receipt.get("metadata")
     if metadata:
         check("metadata.program_id",
@@ -955,14 +984,22 @@ def _behavior_lines(behavior):
         f"Method: {behavior['method']}. ELF sha256 "
         f"`{behavior['elf_sha256']}` — the pinned bytes. "
         f"{behavior['cases_matched']}/{behavior['cases_total']} "
-        "cases matched the model (outcome plus exact mint/src/dst "
-        "account bytes after each step; a closed account is "
-        "checked absent-or-zero-lamports). Keys are deterministic "
+        "cases matched the model (outcome plus exact modeled "
+        "account bytes after each step; a closed or absent "
+        "account is checked absent-or-zero-lamports). Keys are "
+        "deterministic "
         "throwaways funded only inside LiteSVM. `--verify` "
         "re-checks bytes and authority only; reproduce behavior "
         "by re-issuing with `--behavior`.",
         "",
     ]
+    for dep in behavior.get("dependencies") or []:
+        lines.append(
+            f"Dependency: {dep['role']} — program "
+            f"`{dep['program_id']}`, ELF sha256 "
+            f"`{dep['elf_sha256']}` ({dep.get('pin_source')}).")
+    if behavior.get("dependencies"):
+        lines.append("")
     for case in behavior["cases"]:
         verdict = "match" if case["match"] else "MISMATCH"
         outcome = "ok" if case["observed_ok"] else "failed"
