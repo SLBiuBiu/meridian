@@ -580,7 +580,15 @@ def _memo_leg(url, payer):
             "executable": info.get("executable"),
             "bytecode_len": info.get("bytecode_len"),
             "bytecode_sha256": info.get("bytecode_sha256"),
-            "upgrade_authority": info.get("upgrade_authority"),
+            # Agave genesis preload wraps the ELF in the
+            # upgradeable loader with the system program as
+            # authority, which cannot sign an upgrade; report
+            # that as no usable authority and keep the raw value.
+            "upgrade_authority": None if info.get(
+                "upgrade_authority") in (
+                    None, "11111111111111111111111111111111")
+                else info.get("upgrade_authority"),
+            "upgrade_authority_raw": info.get("upgrade_authority"),
         },
         "tie_verdict": tie["verdict"],
         "receipt_verdict": verdict["verdict"],
