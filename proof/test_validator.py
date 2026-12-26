@@ -43,6 +43,36 @@ receipt read path at the canonical id; it does not exercise
 deploying them, and says nothing about mainnet beyond the
 hash pin the fixture is checked against.
 
+Then two more pinned real ELFs, preloaded the same way at
+their canonical ids: SPL Token (proof/fixtures/spl-token.so,
+pin from proof/receipts/spl-token-2026-12-23.json) driven
+through the 25-case behavior model (proof/behavior.py:
+initialize mint/accounts, mint, transfer, delegate, burn,
+freeze/thaw, authority rotation, close, plus the refusal
+cases), with the exact mint/src/dst account bytes read back
+over RPC after every case and compared to the model -- the
+behavior leg previously ran only in LiteSVM, this runs it
+on the validator -- and the Associated Token Account
+program (proof/fixtures/associated-token.so, pin from
+proof/receipts/associated-token-2026-12-24.json) creating
+the canonical ATA for that mint, which CPIs into SPL Token
+(including its return-data account-size answer) and the
+System program; the invoke depths, inner instructions, and
+return-data lines are parsed from getTransaction as CPI
+evidence. A second plain Create is refused, CreateIdempotent
+succeeds as a no-op, and the ATA bytes are checked against
+the token account layout. Both programs get the RPC hash
+tie and a fresh local receipt, like Memo. Exact limits:
+all three ELFs are sBPF v0 and enter by genesis preload,
+not loader deploy; on mainnet SPL Token sits under the
+upgradeable loader with no authority while the preload
+wraps it in the immutable loader (Surfpool) or a genesis
+upgradeable account whose authority is the system program
+(Agave) -- the bytes executed are the pinned bytes, the
+loader wrapping is not mainnet's. The 25 cases are a fixed
+sample, not a proof over all inputs; ATA RecoverNested and
+Token-2022 mints are not exercised. This is not an audit.
+
 Backends: Surfpool offline (default when present; LiteSVM-based
 local validator replacement, RPC transactions processed
 in-process, not Agave consensus) or Agave solana-test-validator.
@@ -71,6 +101,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -81,6 +112,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import behavior
 import chain
 import compiled_program
 import memo_bridge
@@ -442,6 +474,51 @@ def close_instruction(account_pubkey, recipient_pubkey,
     return (loader, accounts, struct.pack("<I", 5))
 
 
+_INVOKE_RE = re.compile(
+    r"^Program (\S+) invoke \[(\d+)\]$")
+_RETURN_RE = re.compile(
+    r"^Program return: (\S+) (\S+)$")
+
+
+def cpi_log_evidence(logs):
+    """Program log lines -> CPI shape. Pure.
+
+    Invoke lines carry the call depth (1 is the top-level
+    instruction, 2+ is a CPI); return lines carry the
+    base64 return data a callee set with sol_set_return_data.
+    This records what the runtime logged, nothing inferred:
+    a program that CPIs without the runtime logging it would
+    not appear, and no claim is made beyond the log."""
+    invokes = []
+    return_data = []
+    for line in logs or []:
+        match = _INVOKE_RE.match(line)
+        if match:
+            invokes.append({"program_id": match.group(1),
+                            "depth": int(match.group(2))})
+            continue
+        match = _RETURN_RE.match(line)
+        if match:
+            try:
+                size = len(base64.b64decode(match.group(2)))
+            except ValueError:
+                size = None
+            return_data.append({
+                "program_id": match.group(1),
+                "data_base64": match.group(2),
+                "data_len": size})
+    inner = []
+    for invoke in invokes:
+        if invoke["depth"] > 1 \
+                and invoke["program_id"] not in inner:
+            inner.append(invoke["program_id"])
+    return {"invokes": invokes,
+            "max_depth": max((i["depth"] for i in invokes),
+                             default=0),
+            "inner_program_ids": inner,
+            "return_data": return_data}
+
+
 def parse_tx_evidence(result):
     """getTransaction result -> slot/fee/CU/log tail. Pure, so
     the shape is unit-tested without a validator. Missing
@@ -450,15 +527,24 @@ def parse_tx_evidence(result):
     if not result:
         return {"available": False, "slot": None, "fee": None,
                 "compute_units": None, "err": None,
-                "log_tail": []}
+                "log_tail": [], "cpi": cpi_log_evidence([]),
+                "inner_instruction_count": None,
+                "inner_max_stack_height": None}
     meta = result.get("meta") or {}
     logs = meta.get("logMessages") or []
+    inner = [ix for group in meta.get("innerInstructions") or []
+             for ix in group.get("instructions") or []]
     return {"available": True,
             "slot": result.get("slot"),
             "fee": meta.get("fee"),
             "compute_units": meta.get("computeUnitsConsumed"),
             "err": meta.get("err"),
-            "log_tail": logs[-3:]}
+            "log_tail": logs[-3:],
+            "cpi": cpi_log_evidence(logs),
+            "inner_instruction_count": len(inner),
+            "inner_max_stack_height": max(
+                (ix.get("stackHeight") or 0 for ix in inner),
+                default=0)}
 
 
 # --- pinned real Memo ELF leg --------------------------------------
@@ -597,6 +683,326 @@ def _memo_leg(url, payer):
         "cases": rows,
         "all_agree": all(r["agree"] for r in rows),
     }
+
+
+# --- pinned real SPL Token + Associated Token legs -----------------
+# Same fixture rule as Memo: the deployed account bytes at the
+# canonical ids, checked in only because their sha256 equals
+# the pin in the checked-in receipt (spl-token-2026-12-23 /
+# associated-token-2026-12-24); run() re-asserts every pin
+# before preloading, so a swapped fixture fails instead of
+# executing. Anyone can re-fetch the accounts and compare.
+
+TOKEN_FIXTURE = HERE / "fixtures" / "spl-token.so"
+TOKEN_ELF_SHA256 = ("8190d3f7ceb6cb7a7a8d8924bff89f9f611e15ce1"
+                    "f806f2b6237f3311a98f697")
+ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+ATA_FIXTURE = HERE / "fixtures" / "associated-token.so"
+ATA_ELF_SHA256 = ("6804554e69fd3a58caa191dc4a58f4c67223d30ca28"
+                  "ab8987f39fc18d2f7374d")
+
+# Every pinned ELF preloaded at its canonical id, Memo first:
+# (label, program_id, fixture, pin_sha256).
+PRELOADED_PROGRAMS = [
+    ("memo", memo_bridge.MEMO_PROGRAM_ID, MEMO_FIXTURE,
+     memo_bridge.MEMO_ELF_SHA256),
+    ("spl-token", behavior.TOKEN_PROGRAM_ID, TOKEN_FIXTURE,
+     TOKEN_ELF_SHA256),
+    ("associated-token", ATA_PROGRAM_ID, ATA_FIXTURE,
+     ATA_ELF_SHA256),
+]
+
+
+def fixture_pin_mismatches():
+    """Preloaded fixtures whose bytes are not the pinned
+    deployed bytes. Empty list means every fixture may be
+    preloaded; run() refuses to boot otherwise."""
+    mismatches = []
+    for label, _pid, fixture, pin in PRELOADED_PROGRAMS:
+        elf = fixture.read_bytes()
+        sha = hashlib.sha256(elf).hexdigest()
+        if sha != pin:
+            mismatches.append({"label": label,
+                               "fixture": str(fixture),
+                               "sha256": sha, "pin_sha256": pin})
+    return mismatches
+
+
+def ata_address(owner_pubkey, mint_pubkey):
+    """Canonical associated token address: PDA of
+    [owner, token program, mint] under the ATA program."""
+    return find_program_address(
+        [owner_pubkey, chain.b58decode(behavior.TOKEN_PROGRAM_ID),
+         mint_pubkey],
+        chain.b58decode(ATA_PROGRAM_ID))
+
+
+def token_state_matches(model, actual):
+    """Model account bytes vs validator readback. Pure.
+
+    model maps role -> expected bytes, or "closed" for the
+    account the model says CloseAccount removed; actual maps
+    role -> bytes read over RPC, or None when the account is
+    absent or holds zero lamports (the runtime purges it, so
+    absence is the only readable form of closed)."""
+    for role, expected in model.items():
+        if expected == "closed":
+            if actual.get(role) is not None:
+                return False
+        elif actual.get(role) != expected:
+            return False
+    return True
+
+
+def _read_account(url, pubkey):
+    """(lamports, data or None) at processed commitment: the
+    transactions are already confirmed processed, and
+    confirmed reads lag a fresh validator. Zero lamports
+    reads as closed (None data), matching the model."""
+    value = _rpc(url, "getAccountInfo", [
+        chain.b58encode(pubkey),
+        {"encoding": "base64", "commitment": "processed"}])["value"]
+    if value is None or value["lamports"] == 0:
+        return 0, None
+    return value["lamports"], base64.b64decode(value["data"][0])
+
+
+def _preloaded_readback(url, program_id, fixture, pin, label):
+    """RPC hash tie + fresh local receipt for a preloaded
+    pinned program, authority normalized like the Memo leg:
+    an Agave genesis preload wraps the ELF in the upgradeable
+    loader with the system program as authority, which cannot
+    sign an upgrade, so that reads as no usable authority
+    with the raw value kept beside it."""
+    elf = fixture.read_bytes()
+    info = _read_program(
+        url, program_id,
+        lambda i: i.get("bytecode_sha256") == pin)
+    tie = chain.tie(program_id, pin, url, fetched=info)
+    receipt = receipt_mod.build_receipt(
+        program_id, url, label=label, commitment="confirmed")
+    verdict = _receipt_verdict(url, receipt, "fresh")
+    return {
+        "program_id": program_id,
+        "fixture": f"proof/fixtures/{fixture.name}",
+        "elf_bytes": len(elf),
+        "elf_sha256": hashlib.sha256(elf).hexdigest(),
+        "pin_sha256": pin,
+        "fixture_matches_pin":
+            hashlib.sha256(elf).hexdigest() == pin,
+        "sbpf_version": elf[0x30] if len(elf) > 0x30 else None,
+        "loader_deploy_attempted": False,
+        "readback": {
+            "found": info.get("found"),
+            "owner": info.get("owner"),
+            "loader": info.get("loader"),
+            "executable": info.get("executable"),
+            "bytecode_len": info.get("bytecode_len"),
+            "bytecode_sha256": info.get("bytecode_sha256"),
+            "upgrade_authority": None if info.get(
+                "upgrade_authority") in (None, SYSTEM_PROGRAM)
+                else info.get("upgrade_authority"),
+            "upgrade_authority_raw": info.get("upgrade_authority"),
+        },
+        "tie_verdict": tie["verdict"],
+        "receipt_verdict": verdict["verdict"],
+        "receipt_elf_sha256":
+            receipt["program"]["bytecode_sha256"],
+    }
+
+
+def _token_leg(url, payer):
+    """Execute the pinned SPL Token ELF through the behavior
+    model on the validator.
+
+    The model (behavior.token_cases) is the same fixed
+    25-case sequence the LiteSVM behavior leg runs; here
+    each case is a signed validator transaction and the
+    mint/src/dst bytes are read back over RPC after every
+    case, refusals included, and compared byte for byte.
+    Returns (leg_dict, mint_pubkey) for the ATA leg."""
+    keys, cases = behavior.token_cases()
+    keypairs = {role: Keypair(behavior.token_role_seed(role))
+                for role in keys}
+    token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    setup = []
+    # Fund the two signer roles so CloseAccount has a live
+    # destination and mallory can sign; the validator payer
+    # pays every fee. Throwaway deterministic keys, local
+    # validator only, never fund them on a real cluster.
+    for role in ("payer", "mallory"):
+        sig, status = _send(url, payer, [payer], [(
+            system_key,
+            [(payer.pubkey, True, True), (keys[role], False, True)],
+            struct.pack("<IQ", 2, 2_000_000))])  # Transfer
+        setup.append({"step": f"fund-{role}", "sig": sig,
+                      "err": status.get("err")})
+    for role, space in (("mint", behavior.MINT_LEN),
+                        ("src", behavior.ACCOUNT_LEN),
+                        ("dst", behavior.ACCOUNT_LEN)):
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [space])
+        sig, status = _send(url, payer, [payer, keypairs[role]], [(
+            system_key,
+            [(payer.pubkey, True, True), (keys[role], True, True)],
+            struct.pack("<IQQ", 0, rent, space) + token_key)])
+        setup.append({"step": f"create-{role}", "sig": sig,
+                      "err": status.get("err")})
+    rows = []
+    for case in cases:
+        accounts = [(keys[a["role"]], a["signer"], a["writable"])
+                    for a in case["accounts"]]
+        signers, seen = [payer], {payer.pubkey}
+        for a in case["accounts"]:
+            if a["signer"] and keys[a["role"]] not in seen:
+                seen.add(keys[a["role"]])
+                signers.append(keypairs[a["role"]])
+        sig, status = _send(url, payer, signers,
+                            [(token_key, accounts, case["data"])])
+        err = status.get("err")
+        actual = {role: _read_account(url, keys[role])[1]
+                  for role in ("mint", "src", "dst")}
+        state_match = token_state_matches(case["model"], actual)
+        rows.append({
+            "name": case["name"],
+            "instruction": case["instruction"],
+            "expect_ok": case["expect_ok"],
+            "expect_reason": case["expect_reason"],
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "state_match": state_match,
+            "invariants": case["invariants"],
+            "agree": (err is None) == case["expect_ok"]
+                     and state_match,
+            "evidence": _tx_evidence(url, sig),
+        })
+    _lamports, mint_data = _read_account(url, keys["mint"])
+    _lamports, src_data = _read_account(url, keys["src"])
+    dst_lamports, dst_data = _read_account(url, keys["dst"])
+    leg = _preloaded_readback(
+        url, behavior.TOKEN_PROGRAM_ID, TOKEN_FIXTURE,
+        TOKEN_ELF_SHA256,
+        "local validator pinned SPL Token (preload)")
+    leg.update({
+        "note": "preloaded into genesis state at the canonical "
+                "id, not deployed through the upgradeable "
+                "loader: the ELF is sBPF v0 and the current "
+                "upgradeable loader refuses pre-v3 deploys. On "
+                "mainnet the program sits under the upgradeable "
+                "loader with no upgrade authority (receipt "
+                "spl-token-2026-12-23); the preload wrapping "
+                "differs, the executed bytes are the pinned "
+                "bytes. The 25 cases are the fixed behavior-"
+                "model sample, compared byte for byte after "
+                "every case; not a proof over all inputs and "
+                "not an audit",
+        "setup": setup,
+        "cases": rows,
+        "all_agree": all(s["err"] is None for s in setup)
+                     and all(r["agree"] for r in rows),
+        "final_mint": behavior.decode_mint(mint_data)
+                      if mint_data else None,
+        "final_src": behavior.decode_account(src_data)
+                     if src_data else None,
+        "dst_closed": dst_data is None and dst_lamports == 0,
+        "mint_address": chain.b58encode(keys["mint"]),
+    })
+    return leg, keys["mint"]
+
+
+def _ata_leg(url, payer, mint_pubkey):
+    """Create the canonical ATA for the token leg's mint.
+
+    The ATA program CPIs into SPL Token (account-size query
+    answered through return data, then initialize) and the
+    System program (createAccount); the invoke depths,
+    inner instructions, and return-data line in
+    getTransaction are the CPI evidence. A second plain
+    Create must be refused and CreateIdempotent must succeed
+    without changing the account."""
+    ata_key = chain.b58decode(ATA_PROGRAM_ID)
+    token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+    address, bump = ata_address(payer.pubkey, mint_pubkey)
+    accounts = [(payer.pubkey, True, True),
+                (address, False, True),
+                (payer.pubkey, False, False),
+                (mint_pubkey, False, False),
+                (chain.b58decode(SYSTEM_PROGRAM), False, False),
+                (token_key, False, False)]
+    rows = []
+    snapshots = []
+    for label, data, expect_ok in (
+            ("create", b"\x00", True),
+            ("create-again", b"\x00", False),
+            ("create-idempotent", b"\x01", True)):
+        sig, status = _send(url, payer, [payer],
+                            [(ata_key, accounts, data)])
+        err = status.get("err")
+        lamports, account_data = _read_account(url, address)
+        snapshots.append((lamports, account_data))
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "evidence": _tx_evidence(url, sig),
+        })
+    lamports, account_data = snapshots[-1]
+    decoded = behavior.decode_account(account_data) \
+        if account_data else None
+    value = _rpc(url, "getAccountInfo", [
+        chain.b58encode(address),
+        {"encoding": "base64", "commitment": "processed"}])["value"]
+    create_cpi = rows[0]["evidence"]["cpi"]
+    leg = _preloaded_readback(
+        url, ATA_PROGRAM_ID, ATA_FIXTURE, ATA_ELF_SHA256,
+        "local validator pinned Associated Token (preload)")
+    leg.update({
+        "note": "preloaded into genesis state at the canonical "
+                "id, not deployed through the upgradeable "
+                "loader: the ELF is sBPF v0 under the immutable "
+                "loader on mainnet (receipt associated-token-"
+                "2026-12-24) and the current upgradeable loader "
+                "refuses pre-v3 deploys. Create CPIs into SPL "
+                "Token and the System program at depth 2; the "
+                "token account-size answer arrives as return "
+                "data in the log. RecoverNested and Token-2022 "
+                "mints are not exercised; not an audit",
+        "ata_address": chain.b58encode(address),
+        "ata_bump": bump,
+        "owner": payer.address,
+        "mint": chain.b58encode(mint_pubkey),
+        "cases": rows,
+        "account_owner": value["owner"] if value else None,
+        "account_lamports": lamports,
+        "account_data_len": len(account_data)
+                            if account_data else 0,
+        "decoded": decoded,
+        "unchanged_after_refusal_and_idempotent":
+            snapshots[0] == snapshots[1] == snapshots[2]
+            and snapshots[0][1] is not None,
+        "cpi_max_depth": create_cpi["max_depth"],
+        "cpi_inner_program_ids": create_cpi["inner_program_ids"],
+        "return_data": create_cpi["return_data"],
+        "all_agree": all(r["actual_ok"] == r["expect_ok"]
+                         for r in rows)
+                     and decoded is not None
+                     and decoded["mint"]
+                         == chain.b58encode(mint_pubkey)
+                     and decoded["owner"] == payer.address
+                     and decoded["amount"] == 0
+                     and decoded["state"] == 1
+                     and (value or {}).get("owner")
+                         == behavior.TOKEN_PROGRAM_ID
+                     and snapshots[0] == snapshots[1]
+                         == snapshots[2],
+    })
+    return leg
 
 
 def _tx_evidence(url, sig, tries=20):
@@ -788,16 +1194,16 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 "reason": f"settlement ELF is sBPF v"
                           f"{sbpf_version}, not v3; current "
                           "clusters reject pre-v3 deploys"}
-    # The Memo fixture must be the pinned deployed bytes before
-    # anything preloads it; a mismatch is a hard stop, not a
-    # leg that quietly executes other bytes.
-    memo_elf = MEMO_FIXTURE.read_bytes()
-    if hashlib.sha256(memo_elf).hexdigest() \
-            != memo_bridge.MEMO_ELF_SHA256:
-        return {"level": "memo-fixture-pin-mismatch",
-                "reason": "proof/fixtures/memo-v2.so sha256 "
-                          "does not match the pinned Memo ELF "
-                          "hash; refusing to preload it"}
+    # Every preloaded fixture must be the pinned deployed
+    # bytes before anything preloads it; a mismatch is a hard
+    # stop, not a leg that quietly executes other bytes.
+    mismatches = fixture_pin_mismatches()
+    if mismatches:
+        return {"level": "fixture-pin-mismatch",
+                "mismatches": mismatches,
+                "reason": "a preloaded fixture sha256 does not "
+                          "match its pinned deployed ELF hash; "
+                          "refusing to preload it"}
 
     rpc_port, faucet_port, gossip_port = (_free_port() for _ in range(3))
     url = f"http://127.0.0.1:{rpc_port}"
@@ -834,12 +1240,15 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                    "--faucet-port", str(faucet_port),
                    "--gossip-port", str(gossip_port),
                    "--account", payer.address,
-                   str(tmp / "payer-account.json"),
-                   # Genesis preload of the pinned Memo bytes at
-                   # the canonical id, upgrades disabled; the
-                   # upgradeable loader refuses this v0 ELF.
-                   "--bpf-program", memo_bridge.MEMO_PROGRAM_ID,
-                   str(MEMO_FIXTURE), "--quiet"]
+                   str(tmp / "payer-account.json")]
+            # Genesis preload of the pinned Memo, SPL Token,
+            # and Associated Token bytes at their canonical
+            # ids, upgrades disabled; the upgradeable loader
+            # refuses these v0 ELFs.
+            for _label, program_id, fixture, _pin in \
+                    PRELOADED_PROGRAMS:
+                cmd += ["--bpf-program", program_id, str(fixture)]
+            cmd.append("--quiet")
             env = None
         proc = subprocess.Popen(cmd, stdout=log,
                                 stderr=subprocess.STDOUT, env=env,
@@ -849,16 +1258,18 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
             if backend == "surfpool":
                 # Same genesis-state preload as Agave's
                 # --bpf-program, via Surfpool's cheatcode:
-                # canonical id, immutable-loader owner,
+                # canonical ids, immutable-loader owner,
                 # executable, exact pinned bytes. Labelled a
                 # cheatcode wherever the result is reported.
-                _rpc(url, "surfnet_setAccount", [
-                    memo_bridge.MEMO_PROGRAM_ID, {
-                        "lamports": 1_000_000_000,
-                        "data": memo_elf.hex(),
-                        "executable": True,
-                        "owner": MEMO_LOADER,
-                        "rentEpoch": 0}])
+                for _label, program_id, fixture, _pin in \
+                        PRELOADED_PROGRAMS:
+                    _rpc(url, "surfnet_setAccount", [
+                        program_id, {
+                            "lamports": 1_000_000_000,
+                            "data": fixture.read_bytes().hex(),
+                            "executable": True,
+                            "owner": MEMO_LOADER,
+                            "rentEpoch": 0}])
             # Confirmed commitment lags processed by ~30 slots on
             # a fresh test validator; a confirmed blockhash is not
             # in the queue yet and txs die BlockhashNotFound.
@@ -1187,13 +1598,22 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                         "observed behavior on this backend, "
                         "not a permanent interface promise",
             }
-            # Pinned real Memo ELF, preloaded at the canonical
-            # id at validator start, executed and tied back.
-            memo = _memo_leg(url, payer)
-            memo["preload"] = (
+            # Pinned real Memo, SPL Token, and Associated
+            # Token ELFs, preloaded at their canonical ids at
+            # validator start, executed and tied back. The ATA
+            # leg creates the associated account for the mint
+            # the token leg initialized, so its CPI into SPL
+            # Token runs against live token state.
+            preload = (
                 "surfpool surfnet_setAccount cheatcode"
                 if backend == "surfpool" else
                 "agave genesis --bpf-program")
+            memo = _memo_leg(url, payer)
+            memo["preload"] = preload
+            token, mint_pubkey = _token_leg(url, payer)
+            token["preload"] = preload
+            associated_token = _ata_leg(url, payer, mint_pubkey)
+            associated_token["preload"] = preload
             # Per-transaction evidence where the backend
             # provides it: slot, fee, compute units, log tail
             # from getTransaction at confirmed commitment.
@@ -1302,6 +1722,8 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 },
                 "lifecycle": lifecycle,
                 "memo": memo,
+                "token": token,
+                "associated_token": associated_token,
             }
         finally:
             proc.terminate()
@@ -1317,6 +1739,8 @@ def main():
     print(json.dumps(out, indent=2))
     life = out.get("lifecycle") or {}
     memo = out.get("memo") or {}
+    token = out.get("token") or {}
+    ata = out.get("associated_token") or {}
     ok = out.get("level") == "test-validator" \
         and out["receipt"]["elf_hash_matches"] \
         and out["receipt"]["authority_is_deployer"] \
@@ -1356,6 +1780,33 @@ def main():
             "bytecode_sha256") == memo.get("pin_sha256") \
         and (memo.get("readback") or {}).get(
             "upgrade_authority") is None \
+        and token.get("fixture_matches_pin") \
+        and token.get("all_agree") \
+        and len(token.get("cases", [])) == 25 \
+        and all(c.get("state_match")
+                for c in token.get("cases", [])) \
+        and token.get("tie_verdict") == "match" \
+        and token.get("receipt_verdict") == "fresh" \
+        and (token.get("readback") or {}).get(
+            "bytecode_sha256") == token.get("pin_sha256") \
+        and (token.get("readback") or {}).get(
+            "upgrade_authority") is None \
+        and token.get("dst_closed") \
+        and ata.get("fixture_matches_pin") \
+        and ata.get("all_agree") \
+        and len(ata.get("cases", [])) == 3 \
+        and ata.get("tie_verdict") == "match" \
+        and ata.get("receipt_verdict") == "fresh" \
+        and (ata.get("readback") or {}).get(
+            "bytecode_sha256") == ata.get("pin_sha256") \
+        and (ata.get("readback") or {}).get(
+            "upgrade_authority") is None \
+        and ata.get("cpi_max_depth") == 2 \
+        and set(ata.get("cpi_inner_program_ids") or []) == {
+            "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+            SYSTEM_PROGRAM} \
+        and len(ata.get("return_data") or []) == 1 \
+        and ata.get("unchanged_after_refusal_and_idempotent") \
         and (out.get("backend") != "agave"
              or ((life.get("tx_evidence") or {}).get(
                      "settle", {}).get("compute_units")

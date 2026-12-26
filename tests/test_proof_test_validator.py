@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "proof"))
+import behavior
 import chain
 import memo_bridge
 import test_validator
@@ -169,6 +170,122 @@ class TransactionShapeTest(unittest.TestCase):
                  [1, {"Custom": 42}]}),
             "Custom")
 
+    def test_token_and_ata_fixtures_are_pinned_deployed_bytes(self):
+        # Pins are the hashes in the checked-in receipts
+        # (spl-token-2026-12-23, associated-token-2026-12-24);
+        # both ELFs are sBPF v0, which is why the legs preload
+        # instead of deploying through the upgradeable loader.
+        for fixture, pin, size in (
+                (test_validator.TOKEN_FIXTURE,
+                 test_validator.TOKEN_ELF_SHA256, 108600),
+                (test_validator.ATA_FIXTURE,
+                 test_validator.ATA_ELF_SHA256, 105032)):
+            elf = fixture.read_bytes()
+            self.assertEqual(len(elf), size)
+            self.assertEqual(hashlib.sha256(elf).hexdigest(), pin)
+            self.assertEqual(elf[0x30], 0)
+        self.assertEqual(
+            [p[0] for p in test_validator.PRELOADED_PROGRAMS],
+            ["memo", "spl-token", "associated-token"])
+        self.assertEqual(test_validator.fixture_pin_mismatches(),
+                         [])
+
+    def test_token_role_seeds_derive_model_keys(self):
+        # The validator leg signs for the behavior model's
+        # roles itself; the seeds must derive exactly the
+        # pubkeys token_cases names, or the instruction data
+        # (mint authority, account owner) points elsewhere.
+        keys, cases = behavior.token_cases()
+        self.assertEqual(len(cases), 25)
+        for role, pubkey in keys.items():
+            derived = test_validator.Keypair(
+                behavior.token_role_seed(role))
+            self.assertEqual(derived.pubkey, pubkey, role)
+
+    def test_token_state_matches(self):
+        model = {"mint": b"m" * 82, "src": b"s" * 165,
+                 "dst": "closed"}
+        self.assertTrue(test_validator.token_state_matches(
+            model, {"mint": b"m" * 82, "src": b"s" * 165,
+                    "dst": None}))
+        # A closed account that still reads back bytes, and a
+        # live account whose bytes drifted, both fail.
+        self.assertFalse(test_validator.token_state_matches(
+            model, {"mint": b"m" * 82, "src": b"s" * 165,
+                    "dst": b"d" * 165}))
+        self.assertFalse(test_validator.token_state_matches(
+            model, {"mint": b"m" * 82, "src": b"x" * 165,
+                    "dst": None}))
+
+    def test_ata_address_matches_chain_derivation(self):
+        owner = test_validator.Keypair(bytes([8]) * 32).pubkey
+        mint = test_validator.Keypair(bytes([9]) * 32).pubkey
+        address, bump = test_validator.ata_address(owner, mint)
+        # chain.find_program_address is the independent
+        # derivation the receipt metadata leg uses.
+        expected, expected_bump = chain.find_program_address(
+            [owner, chain.b58decode(behavior.TOKEN_PROGRAM_ID),
+             mint],
+            test_validator.ATA_PROGRAM_ID)
+        self.assertEqual(chain.b58encode(address), expected)
+        self.assertEqual(bump, expected_bump)
+        self.assertFalse(chain.is_on_curve(address))
+
+    def test_cpi_log_evidence(self):
+        logs = [
+            "Program ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+            " invoke [1]",
+            "Program log: Create",
+            "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+            " invoke [2]",
+            "Program return: "
+            "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+            " pQAAAAAAAAA=",
+            "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+            " success",
+            "Program 11111111111111111111111111111111 invoke [2]",
+            "Program 11111111111111111111111111111111 success",
+            "Program ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+            " success",
+        ]
+        cpi = test_validator.cpi_log_evidence(logs)
+        self.assertEqual(cpi["max_depth"], 2)
+        self.assertEqual(
+            cpi["inner_program_ids"],
+            [behavior.TOKEN_PROGRAM_ID,
+             test_validator.SYSTEM_PROGRAM])
+        self.assertEqual(len(cpi["invokes"]), 3)
+        self.assertEqual(len(cpi["return_data"]), 1)
+        self.assertEqual(cpi["return_data"][0]["program_id"],
+                         behavior.TOKEN_PROGRAM_ID)
+        # The account-size answer is a u64: 165, the token
+        # account length, little-endian.
+        self.assertEqual(cpi["return_data"][0]["data_len"], 8)
+        empty = test_validator.cpi_log_evidence([])
+        self.assertEqual(empty["max_depth"], 0)
+        self.assertEqual(empty["inner_program_ids"], [])
+        self.assertEqual(empty["return_data"], [])
+
+    def test_parse_tx_evidence_inner_instructions(self):
+        ev = test_validator.parse_tx_evidence({
+            "slot": 7,
+            "meta": {"fee": 5000, "computeUnitsConsumed": 13409,
+                     "err": None,
+                     "logMessages": [
+                         "Program X invoke [1]",
+                         "Program Y invoke [2]"],
+                     "innerInstructions": [{
+                         "index": 0,
+                         "instructions": [
+                             {"stackHeight": 2},
+                             {"stackHeight": 2}]}]}})
+        self.assertEqual(ev["inner_instruction_count"], 2)
+        self.assertEqual(ev["inner_max_stack_height"], 2)
+        self.assertEqual(ev["cpi"]["max_depth"], 2)
+        missing = test_validator.parse_tx_evidence(None)
+        self.assertIsNone(missing["inner_instruction_count"])
+        self.assertEqual(missing["cpi"]["max_depth"], 0)
+
     def test_find_bin_or_none(self):
         found = test_validator.find_solana_bin()
         self.assertTrue(found is None or
@@ -230,6 +347,52 @@ class TestValidatorIntegrationTest(unittest.TestCase):
             memo_bridge.MEMO_ELF_SHA256)
         self.assertIsNone(
             memo["readback"]["upgrade_authority"])
+        token = out["token"]
+        self.assertTrue(token["fixture_matches_pin"], token)
+        self.assertEqual(token["sbpf_version"], 0)
+        self.assertFalse(token["loader_deploy_attempted"])
+        self.assertTrue(token["all_agree"], token["cases"])
+        self.assertEqual(len(token["cases"]), 25)
+        self.assertTrue(all(c["state_match"]
+                            for c in token["cases"]))
+        self.assertEqual(token["tie_verdict"], "match")
+        self.assertEqual(token["receipt_verdict"], "fresh")
+        self.assertEqual(token["readback"]["bytecode_sha256"],
+                         test_validator.TOKEN_ELF_SHA256)
+        self.assertIsNone(token["readback"]["upgrade_authority"])
+        self.assertTrue(token["dst_closed"])
+        self.assertEqual(token["final_mint"]["supply"], 1_000_000)
+        self.assertEqual(token["final_src"]["amount"], 1_000_000)
+        ata = out["associated_token"]
+        self.assertTrue(ata["fixture_matches_pin"], ata)
+        self.assertEqual(ata["sbpf_version"], 0)
+        self.assertFalse(ata["loader_deploy_attempted"])
+        self.assertTrue(ata["all_agree"], ata["cases"])
+        self.assertEqual(
+            [c["label"] for c in ata["cases"]],
+            ["create", "create-again", "create-idempotent"])
+        self.assertIsNotNone(ata["cases"][1]["err"])
+        self.assertEqual(ata["tie_verdict"], "match")
+        self.assertEqual(ata["receipt_verdict"], "fresh")
+        self.assertEqual(ata["readback"]["bytecode_sha256"],
+                         test_validator.ATA_ELF_SHA256)
+        self.assertIsNone(ata["readback"]["upgrade_authority"])
+        self.assertEqual(ata["cpi_max_depth"], 2)
+        self.assertEqual(
+            set(ata["cpi_inner_program_ids"]),
+            {behavior.TOKEN_PROGRAM_ID,
+             test_validator.SYSTEM_PROGRAM})
+        self.assertEqual(len(ata["return_data"]), 1)
+        self.assertEqual(ata["return_data"][0]["program_id"],
+                         behavior.TOKEN_PROGRAM_ID)
+        self.assertEqual(ata["account_owner"],
+                         behavior.TOKEN_PROGRAM_ID)
+        self.assertEqual(ata["account_data_len"],
+                         behavior.ACCOUNT_LEN)
+        self.assertEqual(ata["decoded"]["amount"], 0)
+        self.assertEqual(ata["decoded"]["state"], 1)
+        self.assertTrue(
+            ata["unchanged_after_refusal_and_idempotent"])
 
 
 if __name__ == "__main__":

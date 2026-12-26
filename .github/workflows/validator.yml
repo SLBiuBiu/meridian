@@ -18,7 +18,10 @@ on:
       - "proof/authority.py"
       - "proof/attestation.py"
       - "proof/memo_bridge.py"
+      - "proof/behavior.py"
       - "proof/fixtures/memo-v2.so"
+      - "proof/fixtures/spl-token.so"
+      - "proof/fixtures/associated-token.so"
       - ".github/workflows/validator.yml"
 
 jobs:
@@ -90,6 +93,48 @@ jobs:
           for case in memo["cases"]:
               assert case["evidence"]["available"], case
               assert case["evidence"]["compute_units"] > 0, case
+          token = out["token"]
+          assert token["fixture_matches_pin"], token
+          assert token["sbpf_version"] == 0, token
+          assert token["preload"] == "agave genesis --bpf-program", token
+          assert token["all_agree"] and len(token["cases"]) == 25, token
+          assert all(c["state_match"] for c in token["cases"]), token
+          assert token["tie_verdict"] == "match", token
+          assert token["receipt_verdict"] == "fresh", token
+          assert token["readback"]["bytecode_sha256"] == token["pin_sha256"], token
+          assert token["readback"]["upgrade_authority"] is None, token
+          assert token["dst_closed"], token
+          assert token["final_mint"]["supply"] == 1000000, token
+          for case in token["cases"]:
+              assert case["evidence"]["available"], case
+              assert case["evidence"]["compute_units"] > 0, case
+          ata = out["associated_token"]
+          assert ata["fixture_matches_pin"], ata
+          assert ata["sbpf_version"] == 0, ata
+          assert ata["preload"] == "agave genesis --bpf-program", ata
+          assert ata["all_agree"] and len(ata["cases"]) == 3, ata
+          assert ata["cases"][1]["err"] is not None, ata
+          assert ata["tie_verdict"] == "match", ata
+          assert ata["receipt_verdict"] == "fresh", ata
+          assert ata["readback"]["bytecode_sha256"] == ata["pin_sha256"], ata
+          assert ata["readback"]["upgrade_authority"] is None, ata
+          assert ata["cpi_max_depth"] == 2, ata
+          assert set(ata["cpi_inner_program_ids"]) == {
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              "11111111111111111111111111111111"}, ata
+          assert len(ata["return_data"]) == 1, ata
+          assert ata["return_data"][0]["program_id"] == \
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", ata
+          assert ata["account_owner"] == \
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", ata
+          assert ata["account_data_len"] == 165, ata
+          assert ata["decoded"]["amount"] == 0, ata
+          assert ata["decoded"]["state"] == 1, ata
+          assert ata["unchanged_after_refusal_and_idempotent"], ata
+          create_ev = ata["cases"][0]["evidence"]
+          assert create_ev["available"], create_ev
+          assert create_ev["compute_units"] > 0, create_ev
+          assert create_ev["inner_max_stack_height"] == 2, create_ev
           assert out["sbpf_version"] == 3, out
           print("agave leg ok, slot", out["slot"])
           PY

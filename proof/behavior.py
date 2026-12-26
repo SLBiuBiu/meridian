@@ -53,6 +53,15 @@ def _seed(label, program_id=TOKEN_PROGRAM_ID):
         .encode()).digest()
 
 
+def token_role_seed(role, program_id=TOKEN_PROGRAM_ID):
+    """Throwaway seed for a token_cases role (payer, mallory,
+    mint, src, dst), so a driver that signs for itself -- the
+    local validator leg -- derives the same keys the model
+    names. Deterministic and public: never fund these keys on
+    a real cluster."""
+    return _seed(role, program_id)
+
+
 # --- ed25519 public key from a 32-byte seed (RFC 8032 math) -----------
 # Only key derivation, no signing: the JS driver signs. Python
 # needs the pubkeys up front because instruction data names the
