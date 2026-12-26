@@ -2859,6 +2859,55 @@ theorem fOverlayEqBool_false_exists {e1 e2 : FWrites}
       rw [h] at htrue
       cases htrue
 
+/-- An accepted check carries boundedness of both
+    sides, so symmetry and transitivity below need no
+    separate boundedness hypotheses. -/
+theorem fOverlayEqBool_bounded {e1 e2 : FWrites}
+    (h : fOverlayEqBool e1 e2 = true) :
+    fOverlayBounded e1 = true
+      ∧ fOverlayBounded e2 = true := by
+  simp only [fOverlayEqBool, Bool.and_eq_true] at h
+  exact h.1
+
+/-- The overlay check is reflexive on bounded
+    overlays: a bounded overlay passes against itself.
+    An unbounded overlay is refused even against
+    itself, which is why the hypothesis is needed. -/
+theorem fOverlayEqBool_refl {e : FWrites}
+    (hb : fOverlayBounded e = true) :
+    fOverlayEqBool e e = true :=
+  fOverlayEqBool_complete hb hb (fun _ _ => rfl)
+
+/-- The overlay check is symmetric: acceptance in one
+    direction is acceptance in the other, because both
+    are byte-map equality over every base memory and
+    address. -/
+theorem fOverlayEqBool_symm {e1 e2 : FWrites}
+    (h : fOverlayEqBool e1 e2 = true) :
+    fOverlayEqBool e2 e1 = true := by
+  obtain ⟨hb1, hb2⟩ := fOverlayEqBool_bounded h
+  exact fOverlayEqBool_complete hb2 hb1
+    (fun base addr =>
+      (fOverlayEqBool_sound h base addr).symm)
+
+/-- The overlay check is transitive: accepted checks
+    chain, so a history overlay, its compaction and a
+    re-chunking of that compaction all pass against
+    each other, not only against their neighbour. With
+    reflexivity on bounded overlays and symmetry, the
+    accepted check is an equivalence relation on
+    bounded overlays. -/
+theorem fOverlayEqBool_trans {e1 e2 e3 : FWrites}
+    (h12 : fOverlayEqBool e1 e2 = true)
+    (h23 : fOverlayEqBool e2 e3 = true) :
+    fOverlayEqBool e1 e3 = true := by
+  obtain ⟨hb1, -⟩ := fOverlayEqBool_bounded h12
+  obtain ⟨-, hb3⟩ := fOverlayEqBool_bounded h23
+  exact fOverlayEqBool_complete hb1 hb3
+    (fun base addr =>
+      (fOverlayEqBool_sound h12 base addr).trans
+        (fOverlayEqBool_sound h23 base addr))
+
 theorem packTrace_append (base : Nat) :
     ∀ (l1 l2 : List Nat),
       packTrace base (l1 ++ l2)
