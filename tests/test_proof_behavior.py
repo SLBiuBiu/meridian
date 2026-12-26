@@ -10,6 +10,7 @@ with whatever the program does.
 import base64
 import hashlib
 import itertools
+import json
 import struct
 import sys
 import unittest
@@ -142,6 +143,124 @@ class ModelSequence(unittest.TestCase):
                          chain.b58encode(keys["mallory"]))
         self.assertEqual(src["amount"], 1_000_000)
         self.assertEqual(final["dst"], "closed")
+
+
+class AtaModel(unittest.TestCase):
+    def test_case_shape_and_refusals(self):
+        _keys, cases, derivations = behavior.ata_cases()
+        self.assertEqual(len(cases), 16)
+        refused = [c for c in cases if not c["expect_ok"]]
+        self.assertEqual(len(refused), 10)
+        # Every refusal, and the idempotent re-create, leaves
+        # the modeled state exactly as the previous case left
+        # it: that is the claim the live run is checked on.
+        prev = None
+        for case in cases:
+            if prev is not None and (
+                    not case["expect_ok"]
+                    or case["name"].endswith("_unchanged")):
+                self.assertEqual(case["model"], prev["model"],
+                                 case["name"])
+                self.assertEqual(case["model_owner"],
+                                 prev["model_owner"],
+                                 case["name"])
+            prev = case
+        self.assertEqual(
+            len({d["address"] for d in derivations.values()}),
+            len(derivations))
+
+    def test_derivations_bind_wallet_and_mint(self):
+        keys, cases, derivations = behavior.ata_cases()
+        for role, d in derivations.items():
+            address, bump = chain.find_program_address(
+                [chain.b58decode(d["wallet"]),
+                 chain.b58decode(behavior.TOKEN_PROGRAM_ID),
+                 chain.b58decode(d["mint_address"])],
+                behavior.ATA_PROGRAM_ID)
+            self.assertEqual(address, d["address"], role)
+            self.assertEqual(bump, d["bump"], role)
+            self.assertEqual(chain.b58encode(keys[role]),
+                             d["address"], role)
+        # The off-curve wallet really is off-curve, and the
+        # final model binds every created ATA to its seeds.
+        self.assertFalse(chain.is_on_curve(
+            chain.b58decode(derivations["ata_offcurve"]
+                            ["wallet"])))
+        final = cases[-1]
+        self.assertEqual(final["invariants"]["created_count"], 5)
+        for role, binding in final["bindings"].items():
+            fields = behavior.decode_account(
+                final["model"][role])
+            self.assertEqual(fields["mint"],
+                             binding["mint_address"], role)
+            self.assertEqual(fields["owner"],
+                             binding["wallet"], role)
+            self.assertEqual(fields["amount"], 0, role)
+        # The squat account stays wrongly bound on purpose.
+        squat = behavior.decode_account(
+            final["model"]["ata_squat"])
+        self.assertNotEqual(
+            squat["mint"],
+            derivations["ata_squat"]["mint_address"])
+
+    def test_dependency_pin_ties_to_token_receipt(self):
+        receipt = json.loads(
+            (ROOT / "proof" / "receipts"
+             / "spl-token-2026-12-23.json").read_text())
+        self.assertEqual(
+            behavior.TOKEN_ELF_SHA256,
+            receipt["program"]["bytecode_sha256"])
+        # Missing or wrong dependency bytes refuse to run
+        # rather than checking against another token program.
+        out = behavior.run_ata_behavior(b"elf", None)
+        self.assertEqual(out["level"], "not-run")
+        out = behavior.run_ata_behavior(b"elf", b"other bytes")
+        self.assertEqual(out["level"], "not-run")
+        self.assertIn("does not match", out["reason"])
+        self.assertIn(behavior.ATA_PROGRAM_ID,
+                      behavior.modeled_programs())
+
+    def test_ata_comparator_exact_and_corrupt(self):
+        _keys, cases, _derivations = behavior.ata_cases()
+
+        def results(corrupt=None):
+            out = []
+            lamports = dict(behavior.ATA_SEED_LAMPORTS)
+            for case in cases:
+                accounts = {}
+                for role in behavior.ATA_ROLES:
+                    expected = case["model"][role]
+                    if expected is None:
+                        accounts[role] = None
+                        continue
+                    raw = bytearray(expected)
+                    if corrupt == (case["name"], role) and raw:
+                        raw[0] ^= 1
+                    if role in case["bindings"]:
+                        lamports[role] = 754_475
+                    accounts[role] = {
+                        "lamports": lamports.get(role, 754_475),
+                        "data_b64": base64.b64encode(
+                            bytes(raw)).decode(),
+                        "owner": case["model_owner"][role],
+                        "executable": False}
+                out.append({"ok": case["expect_ok"],
+                            "err": None, "logs": [],
+                            "compute_units": 1,
+                            "accounts_after": accounts})
+            return out
+
+        compared = behavior.compare_ata_cases(cases, results())
+        self.assertTrue(all(c["match"] for c in compared))
+        self.assertTrue(all(c["invariants_hold"]
+                            for c in compared))
+        bad = behavior.compare_ata_cases(
+            cases, results(corrupt=("create_second_mint",
+                                    "ata_mint2")))
+        by_name = {c["name"]: c for c in bad}
+        self.assertFalse(by_name["create_second_mint"]["match"])
+        self.assertTrue(
+            by_name["create_idempotent_absent"]["match"])
 
 
 def fake_results(cases, corrupt=None):

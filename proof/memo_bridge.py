@@ -97,6 +97,15 @@ LEAN_THEOREMS = [
     "memo_outcome_invalid_data / memo_outcome_cases: "
     "error-kind outcome stated in the model, signer kind "
     "before data kind, three outcomes exhaustive (model)",
+    "Sbpf.lean packed whole text + trace agreement: "
+    "all 7,233 relocated slots decode inside the subset "
+    "(7,024 instruction starts, kind census kernel-decided "
+    "from the packed bytes), and the unsigned-account "
+    "execution's 565-pc interpreter trace equals the Lean "
+    "traceFuel trace and replays to the same "
+    "MissingRequiredSignature halt, registers and logs "
+    "(semantics model + whole text + one input; receipt "
+    "proof/bridge-receipts/memo-whole-text-2026-12-26.json)",
 ]
 
 REMAINING_OBLIGATIONS = [

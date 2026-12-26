@@ -42,7 +42,14 @@
   lemma) is the first step of that refinement: real relocated
   ELF slots decode into this model, kernel-checked on the
   entrypoint slice (proof/sbpf_slice.py), which is still not
-  whole-program equivalence. No CPI, no CU metering, stack-gap
+  whole-program equivalence. The packed whole-text form
+  (progOfPacked / decodePacked / packedMem) and traceFuel,
+  with replayTrace_traceFuel tying the generated trace to
+  the replay checker, extend that to a whole .text and a
+  complete bounded execution kernel-decided against the
+  interpreter trace (proof/sbpf_whole_text.py); one input's
+  execution agreeing is still not equivalence for all inputs.
+  No CPI, no CU metering, stack-gap
   accesses are not faulted (matching the interpreter's stated
   limits).
 -/
@@ -904,6 +911,302 @@ theorem runFuel_congr {p q : Prog} (P : State → Prop)
           exact ih s' (hpres s hs s' (by rw [hstep]; exact hq))
       | halted r0 s' => rfl
       | fault f s' => rfl
+
+/-- The pc trace of a fuel-bounded execution, in the
+    interpreter's trace format: the pc of every executed
+    instruction, stopping early at a halt or fault. -/
+def traceFuel (prog : Prog) : Nat → State → List Nat
+  | 0, _ => []
+  | n + 1, s =>
+      s.pc :: match step prog s with
+        | .running s' => traceFuel prog n s'
+        | _ => []
+
+theorem traceFuel_length_le (prog : Prog) :
+    ∀ (n : Nat) (s : State),
+      (traceFuel prog n s).length ≤ n := by
+  intro n
+  induction n with
+  | zero => intro s; simp [traceFuel]
+  | succ n ih =>
+      intro s
+      show (s.pc :: match step prog s with
+          | .running s' => traceFuel prog n s'
+          | _ => []).length ≤ n + 1
+      cases hstep : step prog s with
+      | running s' =>
+          simp only [List.length_cons]
+          have := ih s'
+          omega
+      | halted r0 s' => simp
+      | fault f s' => simp
+
+/-- The generated trace replays to exactly the fuel-bounded
+    outcome: `traceFuel` and `replayTrace` agree, so a pc
+    trace the replay checker accepts (the interpreter's trace
+    format) and the trace this semantics generates are the
+    same object, not two conventions. -/
+theorem traceFuel_succ (prog : Prog) (n : Nat) (s : State) :
+    traceFuel prog (n + 1) s
+      = s.pc :: match step prog s with
+          | .running s' => traceFuel prog n s'
+          | _ => [] := rfl
+
+theorem replayTrace_traceFuel (prog : Prog) :
+    ∀ (n : Nat) (s : State),
+      replayTrace prog s (traceFuel prog n s)
+        = some (runFuel prog n s) := by
+  intro n
+  induction n with
+  | zero => intro s; rfl
+  | succ n ih =>
+      intro s
+      rw [traceFuel_succ]
+      cases hstep : step prog s with
+      | halted r0 s' =>
+          have hrun : runFuel prog (n + 1) s
+              = .halted r0 s' := by
+            show (match step prog s with
+                | .running s'' => runFuel prog n s''
+                | o => o) = _
+            rw [hstep]
+          rw [hrun]
+          simp [replayTrace, hstep]
+      | fault f s' =>
+          have hrun : runFuel prog (n + 1) s
+              = .fault f s' := by
+            show (match step prog s with
+                | .running s'' => runFuel prog n s''
+                | o => o) = _
+            rw [hstep]
+          rw [hrun]
+          simp [replayTrace, hstep]
+      | running s' =>
+          cases n with
+          | zero =>
+              have hrun : runFuel prog (0 + 1) s
+                  = .running s' := by
+                show (match step prog s with
+                    | .running s'' => runFuel prog 0 s''
+                    | o => o) = _
+                rw [hstep]
+                rfl
+              rw [hrun]
+              simp [replayTrace, hstep, traceFuel]
+          | succ m =>
+              obtain ⟨qs, htf⟩ :
+                  ∃ qs, traceFuel prog (m + 1) s'
+                    = s'.pc :: qs :=
+                ⟨_, traceFuel_succ prog m s'⟩
+              show replayTrace prog s
+                  (s.pc :: traceFuel prog (m + 1) s') = _
+              rw [htf]
+              simp only [replayTrace]
+              show (match step prog s with
+                  | .running s'' =>
+                      replayTrace prog s'' (s'.pc :: qs)
+                  | _ => none) = _
+              rw [hstep]
+              have hrun : runFuel prog (m + 1 + 1) s
+                  = runFuel prog (m + 1) s' := by
+                show (match step prog s with
+                    | .running s'' =>
+                        runFuel prog (m + 1) s''
+                    | o => o) = _
+                rw [hstep]
+              rw [hrun]
+              have := ih s'
+              rw [htf] at this
+              exact this
+
+/-- Byte `off` of a little-endian packed byte string held as
+    one natural number. Packing is a representation choice
+    for kernel checking over a whole .text / image / input:
+    a list literal of that size exhausts elaborator recursion,
+    a hex natural does not, and shift-extract is exact. The
+    theorems below state what the representation means; that
+    a concrete packed literal is the pinned ELF's bytes is
+    cross-checked by the decode census and trace agreement
+    the receipt kernel-decides from the same literal, plus
+    the Python-side hash pin. -/
+def packedByte (packed off : Nat) : Nat :=
+  (packed >>> (8 * off)) % 256
+
+/-- The 8-byte slot at `pc` of packed .text. -/
+def packedSlot (packed pc : Nat) : List Nat :=
+  toBytes 8 ((packed >>> (64 * pc)) % 2 ^ 64)
+
+theorem packedSlot_length (packed pc : Nat) :
+    (packedSlot packed pc).length = 8 :=
+  toBytes_length 8 _
+
+/-- A program over a whole packed .text: `slotCount` slots
+    from pc 0, syscall table by absolute pc. Outside the
+    text there is no instruction, so execution faults
+    `pcOutOfText` rather than continuing. This is the
+    whole-text counterpart of `progOfSlice` (which starts at
+    a base pc); the entrypoint is a state pc, not a base. -/
+def progOfPacked (packed slotCount : Nat)
+    (syscalls : List (Nat × Syscall))
+    (textOffset imageLen textLen : Nat) : Prog where
+  insnAt := fun pc =>
+    if pc < slotCount then
+      some (decodeSlot (packedSlot packed pc)
+        (packedSlot packed (pc + 1)))
+    else none
+  syscallAt := fun pc => syscalls.lookup pc
+  textOffset := textOffset
+  imageLen := imageLen
+  textLen := textLen
+
+theorem progOfPacked_insnAt {packed slotCount pc : Nat}
+    (syscalls : List (Nat × Syscall))
+    (textOffset imageLen textLen : Nat) (h : pc < slotCount) :
+    (progOfPacked packed slotCount syscalls textOffset
+        imageLen textLen).insnAt pc
+      = some (decodeSlot (packedSlot packed pc)
+          (packedSlot packed (pc + 1))) := by
+  simp [progOfPacked, h]
+
+theorem progOfPacked_insnAt_none {packed slotCount pc : Nat}
+    (syscalls : List (Nat × Syscall))
+    (textOffset imageLen textLen : Nat)
+    (h : slotCount ≤ pc) :
+    (progOfPacked packed slotCount syscalls textOffset
+        imageLen textLen).insnAt pc = none := by
+  simp [progOfPacked, Nat.not_lt.mpr h]
+
+theorem progOfPacked_syscallAt (packed slotCount : Nat)
+    (syscalls : List (Nat × Syscall))
+    (textOffset imageLen textLen pc : Nat) :
+    (progOfPacked packed slotCount syscalls textOffset
+        imageLen textLen).syscallAt pc
+      = syscalls.lookup pc := rfl
+
+/-- Decode packed .text at instruction starts from `pc`,
+    fuel-bounded; an lddw consumes its second slot. The
+    packed counterpart of `decodeSlots`. -/
+def decodePackedFuel (packed slotCount : Nat) :
+    Nat → Nat → List Insn
+  | 0, _ => []
+  | n + 1, pc =>
+      if pc < slotCount then
+        decodeSlot (packedSlot packed pc)
+            (packedSlot packed (pc + 1))
+          :: decodePackedFuel packed slotCount n
+              (pc + if byteAt (packedSlot packed pc) 0
+                      = 0x18 then 2 else 1)
+      else []
+
+def decodePacked (packed slotCount : Nat) : List Insn :=
+  decodePackedFuel packed slotCount slotCount 0
+
+/-- Whole-text checker: every instruction start in the
+    packed text decodes inside the modelled subset. -/
+def allSupportedPacked (packed slotCount : Nat) : Bool :=
+  (decodePacked packed slotCount).all isSupported
+
+theorem allSupportedPacked_sound {packed slotCount : Nat}
+    (h : allSupportedPacked packed slotCount = true)
+    {insn : Insn} (hmem : insn ∈ decodePacked packed slotCount) :
+    isSupported insn = true := by
+  unfold allSupportedPacked at h
+  rw [List.all_eq_true] at h
+  exact h insn hmem
+
+theorem decodePackedFuel_length_le (packed slotCount : Nat) :
+    ∀ (n pc : Nat),
+      (decodePackedFuel packed slotCount n pc).length ≤ n := by
+  intro n
+  induction n with
+  | zero => intro pc; simp [decodePackedFuel]
+  | succ n ih =>
+      intro pc
+      show (if pc < slotCount then
+            decodeSlot (packedSlot packed pc)
+                (packedSlot packed (pc + 1))
+              :: decodePackedFuel packed slotCount n _
+            else []).length ≤ n + 1
+      split
+      · simp only [List.length_cons]
+        have := ih (pc + if byteAt (packedSlot packed pc) 0
+            = 0x18 then 2 else 1)
+        omega
+      · simp
+
+/-- Instruction-kind code for a decode census: 0 alu,
+    1 jump, 2 load, 3 storeImm, 4 storeReg, 5 lddw,
+    6 callImm, 7 callx, 8 exit, 9 unsupported. -/
+def insnKind : Insn → Nat
+  | .alu _ _ _ _ _ _ => 0
+  | .jump _ _ _ _ _ _ => 1
+  | .load _ _ _ _ => 2
+  | .storeImm _ _ _ _ => 3
+  | .storeReg _ _ _ _ => 4
+  | .lddw _ _ => 5
+  | .callImm _ => 6
+  | .callx _ => 7
+  | .exit => 8
+  | .unsupported _ => 9
+
+def kindCounts (insns : List Insn) : List Nat :=
+  (List.range 10).map fun k =>
+    (insns.filter fun insn => insnKind insn = k).length
+
+theorem kindCounts_length (insns : List Insn) :
+    (kindCounts insns).length = 10 := by
+  simp [kindCounts]
+
+/-- One-pass whole-text census: all-supported flag, decoded
+    length and kind counts from a single decode walk, so a
+    kernel check decides the three facts together. -/
+def packedCensus (packed slotCount : Nat) :
+    Bool × Nat × List Nat :=
+  let insns := decodePacked packed slotCount
+  (insns.all isSupported, insns.length, kindCounts insns)
+
+theorem packedCensus_fst (packed slotCount : Nat) :
+    (packedCensus packed slotCount).1
+      = allSupportedPacked packed slotCount := rfl
+
+theorem packedCensus_length (packed slotCount : Nat) :
+    (packedCensus packed slotCount).2.1
+      = (decodePacked packed slotCount).length := rfl
+
+theorem packedCensus_kinds (packed slotCount : Nat) :
+    (packedCensus packed slotCount).2.2
+      = kindCounts (decodePacked packed slotCount) := rfl
+
+/-- Initial memory from packed image and input bytes: image
+    at `programBase`, input at `inputBase`, zero elsewhere
+    (stack and heap start zeroed, as in the interpreter). -/
+def packedMem (image input imageLen inputLen : Nat) :
+    Nat → Nat :=
+  fun a =>
+    if programBase ≤ a ∧ a < programBase + imageLen then
+      packedByte image (a - programBase)
+    else if inputBase ≤ a ∧ a < inputBase + inputLen then
+      packedByte input (a - inputBase)
+    else 0
+
+theorem packedMem_image {image input imageLen inputLen a : Nat}
+    (h1 : programBase ≤ a) (h2 : a < programBase + imageLen) :
+    packedMem image input imageLen inputLen a
+      = packedByte image (a - programBase) := by
+  simp [packedMem, h1, h2]
+
+theorem packedMem_input {image input imageLen inputLen a : Nat}
+    (himg : ¬ (programBase ≤ a ∧ a < programBase + imageLen))
+    (h1 : inputBase ≤ a) (h2 : a < inputBase + inputLen) :
+    packedMem image input imageLen inputLen a
+      = packedByte input (a - inputBase) := by
+  simp [packedMem, himg, h1, h2]
+
+theorem packedMem_zero {image input imageLen inputLen a : Nat}
+    (himg : ¬ (programBase ≤ a ∧ a < programBase + imageLen))
+    (hin : ¬ (inputBase ≤ a ∧ a < inputBase + inputLen)) :
+    packedMem image input imageLen inputLen a = 0 := by
+  simp [packedMem, himg, hin]
 
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can

@@ -282,6 +282,75 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertTrue(any("extensions" in u
                             for u in behavior["unchecked"]))
 
+    def test_associated_token_behavior_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "associated-token-2026-12-26-behavior.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL")
+        self.assertIsNone(r["program"]["upgrade_authority"])
+        behavior = r["behavior"]
+        self.assertEqual(behavior["level"], "litesvm")
+        self.assertEqual(behavior["cases_total"], 16)
+        self.assertEqual(behavior["cases_matched"], 16)
+        self.assertTrue(all(
+            c["invariants_hold"] for c in behavior["cases"]))
+        names = {c["name"] for c in behavior["cases"]}
+        self.assertTrue(
+            {"create_idempotent_absent",
+             "create_existing_refused",
+             "create_idempotent_existing_unchanged",
+             "wrong_wallet_for_ata_refused",
+             "create_offcurve_wallet",
+             "create_idempotent_squatted_wrong_mint_refused",
+             "unsigned_payer_refused"} <= names)
+        # The leg CPIs into SPL Token; the dependency pin is
+        # the checked-in SPL Token receipt's ELF hash.
+        token_receipt = json.loads(
+            (ROOT / "proof" / "receipts"
+             / "spl-token-2026-12-23.json").read_text())
+        self.assertEqual(len(behavior["dependencies"]), 1)
+        dep = behavior["dependencies"][0]
+        self.assertEqual(dep["program_id"],
+                         token_receipt["program_id"])
+        self.assertEqual(
+            dep["elf_sha256"],
+            token_receipt["program"]["bytecode_sha256"])
+        self.assertTrue(any("RecoverNested" in u
+                            for u in behavior["unchecked"]))
+        # Tampering with the dependency pin is named by audit.
+        r2 = copy.deepcopy(r)
+        r2["behavior"]["dependencies"][0]["elf_sha256"] = "zz"
+        problems = receipt.audit_receipt(r2)["problems"]
+        self.assertTrue(any("dependencies" in x
+                            for x in problems))
+
+    def test_jupiter_v6_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "jupiter-v6-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4")
+        self.assertEqual(r["program"]["bytecode_len"], 2189792)
+        # Live upgrade authority, off-curve: the receipt goes
+        # stale when those bytes or that authority move, and
+        # no verified-build record covers them at issue.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "CvQZZ23qYDWF2RUpxYJ8y9K4skmuvYEEjH7fK58jtipQ")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+
 
 if __name__ == "__main__":
     unittest.main()
