@@ -164,3 +164,16 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   rebuild run, source correspondence unchecked. Canonical IDL
   and security metadata absences pinned. Behavior unchecked,
   verified fresh after issue. Not an audit.
+
+- `kamino-lend-2026-12-26.json` / `.md` — Kamino Lend,
+  `KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD`, upgradeable
+  loader, off-curve PDA upgrade authority (deployed slot
+  478596751), 10,485,715-byte deployed bytes sha256
+  `c235324633af2f4e0eced4cc7cbe557716df61150de7625673b37c90b582981f`
+  at issue. Fourteenth program receipted. Verified-build
+  record present but recorded before the current deployment
+  (recorded deploy slot 472935074), so it does not cover
+  these bytes; no rebuild run, source correspondence
+  unchecked. Canonical IDL and security metadata absences
+  pinned. Behavior unchecked, verified fresh after issue.
+  Not an audit.

@@ -474,6 +474,42 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_kamino_lend_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "kamino-lend-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD")
+        self.assertEqual(r["program"]["bytecode_len"], 10485715)
+        self.assertEqual(r["elf"]["text_len"], 2224688)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         478596751)
+        # Live off-curve PDA upgrade authority. Verified-build
+        # record present but recorded before the current
+        # deployment, so it does not cover these bytes; no
+        # rebuild is run and source correspondence is
+        # unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "GzFgdRJXmawPhGeBsyRCDLx4jAKPsvbUqoqitzppkzkW")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "present")
+        self.assertEqual(
+            r["authority"]["verified_build"]
+            ["deploy_slot_relation"],
+            "recorded-before-deployment")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()

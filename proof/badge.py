@@ -56,6 +56,8 @@ RECEIPTS = {
         "proof/receipts/raydium-amm-v4-2026-12-26.json",
     "meteora-dlmm":
         "proof/receipts/meteora-dlmm-2026-12-26.json",
+    "kamino-lend":
+        "proof/receipts/kamino-lend-2026-12-26.json",
 }
 
 COLORS = {
