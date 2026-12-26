@@ -2080,6 +2080,88 @@ theorem runFastTraceFuel_abs {fp : FProg}
           simp only [runFastTraceFuel, hfast, absOutcome]
           exact ⟨hrun.symm, htr.symm⟩
 
+/-- Boolean form of the destination-register bound, so a
+    whole paged text can be kernel-decided against it
+    instead of the bound being checked only in Python. -/
+def insnDstOkBool : Insn → Bool
+  | .alu _ _ dst _ _ _ => dst < 11
+  | .load _ dst _ _ => dst < 11
+  | .lddw dst _ => dst < 11
+  | _ => true
+
+theorem insnDstOkBool_iff {insn : Insn} :
+    insnDstOkBool insn = true ↔ insnDstOk insn := by
+  cases insn <;> simp [insnDstOkBool, insnDstOk]
+
+/-- Destination-bound scan over `n` consecutive slot pcs
+    starting at `pc`, decoding each slot exactly as
+    `fInsnAt` presents it. Every slot is scanned, including
+    the second slot of an lddw: a jump into that slot would
+    present its bytes as an instruction, so the bound the
+    simulation needs is over all slots, not only over
+    instruction starts. -/
+def fDstBoundFuel (fp : FProg) : Nat → Nat → Bool
+  | 0, _ => true
+  | n + 1, pc =>
+      (match fInsnAt fp pc with
+       | some insn => insnDstOkBool insn
+       | none => true)
+        && fDstBoundFuel fp n (pc + 1)
+
+/-- Whole-text destination-bound checker: scan every slot
+    pc of the paged text. -/
+def fDstBoundOk (fp : FProg) : Bool :=
+  fDstBoundFuel fp fp.slotCount 0
+
+theorem fDstBoundFuel_sound {fp : FProg} :
+    ∀ (n pc k : Nat) (insn : Insn),
+      fDstBoundFuel fp n pc = true → k < n →
+      fInsnAt fp (pc + k) = some insn → insnDstOk insn := by
+  intro n
+  induction n with
+  | zero =>
+      intro pc k insn _ hk _
+      omega
+  | succ n ih =>
+      intro pc k insn h hk hinsn
+      simp only [fDstBoundFuel, Bool.and_eq_true] at h
+      obtain ⟨hhead, htail⟩ := h
+      cases k with
+      | zero =>
+          simp only [Nat.add_zero] at hinsn
+          rw [hinsn] at hhead
+          exact insnDstOkBool_iff.mp hhead
+      | succ k =>
+          have hpc : pc + (k + 1) = (pc + 1) + k := by omega
+          rw [hpc] at hinsn
+          exact ih (pc + 1) k insn htail (by omega) hinsn
+
+/-- An accepted whole-text scan discharges the destination
+    bound at every pc the program can present, which is
+    exactly the hypothesis `runFastTraceFuel_abs` needs. -/
+theorem fDstBoundOk_sound {fp : FProg}
+    (h : fDstBoundOk fp = true) (pc : Nat) (insn : Insn)
+    (hinsn : fInsnAt fp pc = some insn) :
+    insnDstOk insn := by
+  have hlt : pc < fp.slotCount := by
+    by_cases hlt : pc < fp.slotCount
+    · exact hlt
+    · simp [fInsnAt, hlt] at hinsn
+  exact fDstBoundFuel_sound fp.slotCount 0 pc insn h hlt
+    (by simpa using hinsn)
+
+/-- The fast/semantics simulation with the destination
+    bound discharged by the kernel-decidable whole-text
+    checker instead of assumed per presented instruction. -/
+theorem runFastTraceFuel_abs_of_dstBoundOk {fp : FProg}
+    (h : fDstBoundOk fp = true) :
+    ∀ (n : Nat) (s : FState), s.regs.length = 11 →
+      absOutcome (runFastTraceFuel fp n s).1
+        = runFuel (absProg fp) n (absState s)
+      ∧ (runFastTraceFuel fp n s).2
+        = traceFuel (absProg fp) n (absState s) :=
+  runFastTraceFuel_abs (fDstBoundOk_sound h)
+
 theorem packTrace_append (base : Nat) :
     ∀ (l1 l2 : List Nat),
       packTrace base (l1 ++ l2)
