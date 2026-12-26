@@ -475,8 +475,9 @@ def render_chunk_fragment(elf, whole, case, chunk,
     re-render from the pinned fixture, so fragment and
     receipt cannot drift apart. tamper="packed" adds 1 to
     the expected packed trace segment and tamper="r0"
-    flips the expected halt r0 (0 <-> 3 << 32); both
-    mutants must be rejected by the kernel decide."""
+    flips the expected halt r0 (0 -> 3 << 32, any error
+    code -> 0); both mutants must be rejected by the
+    kernel decide."""
     loaded = whole["_loaded"]
     case_name = case["label"].replace("-", "_")
     init_name = f"{case_name}Chunk{chunk['index']}Init"
@@ -510,6 +511,9 @@ def render_chunk_fragment(elf, whole, case, chunk,
         for addr, size, data in end["writes"])
     expected_r0 = end["r0"]
     if tamper == "r0":
+        # Flip acceptance: a halting r0 = 0 becomes the
+        # InvalidInstructionData code, any error code
+        # (3 << 32, 8 << 32, ...) becomes 0.
         expected_r0 = (3 << 32) if end["r0"] == 0 else 0
     expected_packed = chunk["packed_segment_hex"]
     if tamper == "packed":
