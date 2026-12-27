@@ -375,6 +375,53 @@ jobs:
           for case in multisig_delegate_close_2022["cases"]:
               assert case["evidence"]["available"], case
               assert case["evidence"]["compute_units"] > 0, case
+          multisig_owner_delegate = out["token_multisig_owner_delegate"]
+          assert multisig_owner_delegate["preload"] == "agave genesis --bpf-program", multisig_owner_delegate
+          assert multisig_owner_delegate["all_agree"] and multisig_owner_delegate["pre_state_match"], multisig_owner_delegate
+          assert multisig_owner_delegate["token_program_id"] == "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", multisig_owner_delegate
+          assert multisig_owner_delegate["multisig_len"] == 355 and multisig_owner_delegate["multisig_m"] == 2 and multisig_owner_delegate["multisig_n"] == 3, multisig_owner_delegate
+          assert len(set(multisig_owner_delegate["members"])) == 3, multisig_owner_delegate
+          assert multisig_owner_delegate["src_owner"] == multisig_owner_delegate["multisig_account"] and multisig_owner_delegate["dst_owner"] != multisig_owner_delegate["multisig_account"], multisig_owner_delegate
+          assert multisig_owner_delegate["delegate_account"] != multisig_owner_delegate["multisig_account"] and multisig_owner_delegate["delegate_account"] not in multisig_owner_delegate["members"], multisig_owner_delegate
+          assert [c["label"] for c in multisig_owner_delegate["cases"]] == ["approve-one-member", "approve-member-and-nonmember", "approve-duplicate-member", "approve-two-members", "delegate-transfer-over-delegated-amount", "delegate-transfer", "approve-overwrite-two-members", "delegate-transfer-over-overwritten-amount", "revoke-one-member", "revoke-member-and-nonmember", "revoke-duplicate-member", "revoke-two-members", "delegate-transfer-after-revoke", "approve-again-two-members", "delegate-transfer-full-delegated-amount", "owner-transfer-one-member", "owner-transfer-two-members"], multisig_owner_delegate
+          assert [c["actual_ok"] for c in multisig_owner_delegate["cases"]] == [False, False, False, True, False, True, True, False, False, False, False, True, False, True, True, False, True], multisig_owner_delegate
+          assert [c["error_kind"] for c in multisig_owner_delegate["cases"]] == ["MissingRequiredSignature", "MissingRequiredSignature", "MissingRequiredSignature", None, "Custom", None, None, "Custom", "MissingRequiredSignature", "MissingRequiredSignature", "MissingRequiredSignature", None, "Custom", None, None, "MissingRequiredSignature", None], multisig_owner_delegate
+          assert [c["signers"] for c in multisig_owner_delegate["cases"]] == [["member_a"], ["member_a", "mallory"], ["member_a"], ["member_a", "member_b"], ["delegate"], ["delegate"], ["member_b", "member_c"], ["delegate"], ["member_a"], ["member_a", "mallory"], ["member_b"], ["member_b", "member_c"], ["delegate"], ["member_a", "member_c"], ["delegate"], ["member_a"], ["member_a", "member_b"]], multisig_owner_delegate
+          assert all(c["state_match"] and c["lamports_match"] for c in multisig_owner_delegate["cases"]), multisig_owner_delegate
+          assert all(c["unchanged"] for c in multisig_owner_delegate["cases"] if not c["actual_ok"]), multisig_owner_delegate
+          assert multisig_owner_delegate["multisig_bytes_match"] and multisig_owner_delegate["mint_bytes_match"] and multisig_owner_delegate["src_bytes_match"] and multisig_owner_delegate["dst_bytes_match"], multisig_owner_delegate
+          assert multisig_owner_delegate["approved_amount"] == 400000 and multisig_owner_delegate["first_amount"] == 123457 and multisig_owner_delegate["overwrite_amount"] == 200000 and multisig_owner_delegate["reapproved_amount"] == 150001, multisig_owner_delegate
+          assert multisig_owner_delegate["src_amount_before"] == 1000000 and multisig_owner_delegate["dst_amount_before"] == 7, multisig_owner_delegate
+          assert multisig_owner_delegate["supply_after"] == 1000007 and multisig_owner_delegate["src_amount_after"] == 0 and multisig_owner_delegate["dst_amount_after"] == 1000007, multisig_owner_delegate
+          assert multisig_owner_delegate["mint_decoded"]["supply"] == 1000007 and multisig_owner_delegate["dst_decoded"]["amount"] == 1000007, multisig_owner_delegate
+          assert multisig_owner_delegate["src_decoded"]["amount"] == 0 and multisig_owner_delegate["src_decoded"]["delegate"] is None and multisig_owner_delegate["src_decoded"]["delegated_amount"] == 0 and multisig_owner_delegate["src_decoded"]["owner"] == multisig_owner_delegate["multisig_account"], multisig_owner_delegate
+          for case in multisig_owner_delegate["cases"]:
+              assert case["evidence"]["available"], case
+              assert case["evidence"]["compute_units"] > 0, case
+          multisig_owner_delegate_2022 = out["token_2022_multisig_owner_delegate"]
+          assert multisig_owner_delegate_2022["preload"] == "agave genesis --bpf-program", multisig_owner_delegate_2022
+          assert multisig_owner_delegate_2022["all_agree"] and multisig_owner_delegate_2022["pre_state_match"], multisig_owner_delegate_2022
+          assert multisig_owner_delegate_2022["token_program_id"] == "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", multisig_owner_delegate_2022
+          assert multisig_owner_delegate_2022["multisig_len"] == 355 and multisig_owner_delegate_2022["multisig_m"] == 2 and multisig_owner_delegate_2022["multisig_n"] == 3, multisig_owner_delegate_2022
+          assert len(set(multisig_owner_delegate_2022["members"])) == 3, multisig_owner_delegate_2022
+          assert multisig_owner_delegate_2022["src_owner"] == multisig_owner_delegate_2022["multisig_account"] and multisig_owner_delegate_2022["dst_owner"] != multisig_owner_delegate_2022["multisig_account"], multisig_owner_delegate_2022
+          assert multisig_owner_delegate_2022["delegate_account"] != multisig_owner_delegate_2022["multisig_account"] and multisig_owner_delegate_2022["delegate_account"] not in multisig_owner_delegate_2022["members"], multisig_owner_delegate_2022
+          assert [c["label"] for c in multisig_owner_delegate_2022["cases"]] == ["approve-one-member", "approve-member-and-nonmember", "approve-duplicate-member", "approve-two-members", "delegate-transfer-over-delegated-amount", "delegate-transfer", "approve-overwrite-two-members", "delegate-transfer-over-overwritten-amount", "revoke-one-member", "revoke-member-and-nonmember", "revoke-duplicate-member", "revoke-two-members", "delegate-transfer-after-revoke", "approve-again-two-members", "delegate-transfer-full-delegated-amount", "owner-transfer-one-member", "owner-transfer-two-members"], multisig_owner_delegate_2022
+          assert [c["actual_ok"] for c in multisig_owner_delegate_2022["cases"]] == [False, False, False, True, False, True, True, False, False, False, False, True, False, True, True, False, True], multisig_owner_delegate_2022
+          assert [c["error_kind"] for c in multisig_owner_delegate_2022["cases"]] == ["MissingRequiredSignature", "MissingRequiredSignature", "MissingRequiredSignature", None, "Custom", None, None, "Custom", "MissingRequiredSignature", "MissingRequiredSignature", "MissingRequiredSignature", None, "Custom", None, None, "MissingRequiredSignature", None], multisig_owner_delegate_2022
+          assert [c["signers"] for c in multisig_owner_delegate_2022["cases"]] == [["member_a"], ["member_a", "mallory"], ["member_a"], ["member_a", "member_b"], ["delegate"], ["delegate"], ["member_b", "member_c"], ["delegate"], ["member_a"], ["member_a", "mallory"], ["member_b"], ["member_b", "member_c"], ["delegate"], ["member_a", "member_c"], ["delegate"], ["member_a"], ["member_a", "member_b"]], multisig_owner_delegate_2022
+          assert all(c["state_match"] and c["lamports_match"] for c in multisig_owner_delegate_2022["cases"]), multisig_owner_delegate_2022
+          assert all(c["unchanged"] for c in multisig_owner_delegate_2022["cases"] if not c["actual_ok"]), multisig_owner_delegate_2022
+          assert multisig_owner_delegate_2022["multisig_bytes_match"] and multisig_owner_delegate_2022["mint_bytes_match"] and multisig_owner_delegate_2022["src_bytes_match"] and multisig_owner_delegate_2022["dst_bytes_match"], multisig_owner_delegate_2022
+          assert multisig_owner_delegate_2022["approved_amount"] == 400000 and multisig_owner_delegate_2022["first_amount"] == 123457 and multisig_owner_delegate_2022["overwrite_amount"] == 200000 and multisig_owner_delegate_2022["reapproved_amount"] == 150001, multisig_owner_delegate_2022
+          assert multisig_owner_delegate_2022["src_amount_before"] == 1000000 and multisig_owner_delegate_2022["dst_amount_before"] == 7, multisig_owner_delegate_2022
+          assert multisig_owner_delegate_2022["supply_after"] == 1000007 and multisig_owner_delegate_2022["src_amount_after"] == 0 and multisig_owner_delegate_2022["dst_amount_after"] == 1000007, multisig_owner_delegate_2022
+          assert multisig_owner_delegate_2022["mint_decoded"]["supply"] == 1000007 and multisig_owner_delegate_2022["dst_decoded"]["amount"] == 1000007, multisig_owner_delegate_2022
+          assert multisig_owner_delegate_2022["src_decoded"]["amount"] == 0 and multisig_owner_delegate_2022["src_decoded"]["delegate"] is None and multisig_owner_delegate_2022["src_decoded"]["delegated_amount"] == 0 and multisig_owner_delegate_2022["src_decoded"]["owner"] == multisig_owner_delegate_2022["multisig_account"], multisig_owner_delegate_2022
+          assert multisig_owner_delegate_2022["multisig_account"] != multisig_owner_delegate["multisig_account"] and multisig_owner_delegate_2022["mint"] != multisig_owner_delegate["mint"], multisig_owner_delegate_2022
+          for case in multisig_owner_delegate_2022["cases"]:
+              assert case["evidence"]["available"], case
+              assert case["evidence"]["compute_units"] > 0, case
           lookup = out["address_lookup_table"]
           assert lookup["fixture_matches_pin"], lookup
           assert lookup["elf_bytes"] == 170144, lookup
