@@ -3007,6 +3007,358 @@ class TransactionShapeTest(unittest.TestCase):
             test_validator._multisig_delegate_burn_leg_ok(
                 leg, behavior.TOKEN_2022_PROGRAM_ID))
 
+    def test_multisig_native_case_shapes(self):
+        addresses = {
+            role: bytes([n]) * 32 for n, role in enumerate((
+                "multisig", "src", "dst", "other",
+                "rent_destination", "member_a", "member_b",
+                "member_c", "mallory", "holder"),
+                start=181)}
+        cases = test_validator.multisig_native_cases(
+            addresses)
+        labels = [
+            "initialize-multisig",
+            "initialize-src-native-owner-multisig",
+            "initialize-dst-native-owner-holder",
+            "sync-non-native-account",
+            "topup-src-lamports-by-holder",
+            "sync-src-without-member-signature",
+            "transfer-plain-one-member",
+            "transfer-plain-member-and-nonmember",
+            "transfer-plain-duplicate-member",
+            "transfer-plain-over-balance-two-members",
+            "transfer-plain-two-members",
+            "topup-dst-lamports-by-holder",
+            "sync-dst-without-owner-signature",
+            "close-one-member",
+            "close-two-members-with-balance"]
+        self.assertEqual([label for label, *_ in cases],
+                         labels)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [True, True, True, False, True, True, False,
+             False, False, False, True, True, True,
+             False, True])
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases],
+            [(), (), (), (), ("holder",), (),
+             ("member_a",), ("member_a", "mallory"),
+             ("member_b",), ("member_a", "member_b"),
+             ("member_b", "member_c"), ("holder",), (),
+             ("member_a",), ("member_a", "member_c")])
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        native_key = chain.b58decode(
+            test_validator.NATIVE_MINT_ID)
+        # InitializeAccount3 against the native mint:
+        # source writable, native mint readonly, data
+        # is [18] plus the owner -- the multisig for
+        # the source, the holder for the destination.
+        pid, accounts, data = cases[1][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(data, bytes([18])
+                         + addresses["multisig"])
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (native_key, False, False)])
+        self.assertEqual(cases[2][1][2], bytes([18])
+                         + addresses["holder"])
+        # SyncNative lists the account alone, writable,
+        # data [17]: no authority or signer accounts,
+        # on the non-native account and the native
+        # source and destination alike.
+        for index, role in ((3, "other"), (5, "src"),
+                            (12, "dst")):
+            pid, accounts, data = cases[index][1]
+            self.assertEqual(pid, token_key)
+            self.assertEqual(data, bytes([17]))
+            self.assertEqual(
+                accounts, [(addresses[role], False, True)])
+        # The top-ups are system transfers from the
+        # holder, data [2, amount] as u32 then u64.
+        pid, accounts, data = cases[4][1]
+        self.assertEqual(
+            pid, chain.b58decode(test_validator.SYSTEM_PROGRAM))
+        self.assertEqual(
+            data, struct.pack(
+                "<IQ", 2,
+                test_validator.MULTISIG_NATIVE_SRC_TOPUP))
+        self.assertEqual(accounts, [
+            (addresses["holder"], True, True),
+            (addresses["src"], False, True)])
+        # Plain Transfer lists no mint account: source,
+        # destination, the multisig unsigned, then the
+        # member signers; data is [3, amount] with no
+        # decimals byte.
+        transfer = (
+            test_validator.MULTISIG_NATIVE_TRANSFER_AMOUNT)
+        pid, accounts, data = cases[10][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([3]) + struct.pack("<Q", transfer))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["dst"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_b"], True, False),
+            (addresses["member_c"], True, False)])
+        # The over-balance refusal differs from the
+        # synced balance by one lamport.
+        self.assertEqual(
+            cases[9][1][2],
+            bytes([3]) + struct.pack(
+                "<Q",
+                test_validator.MULTISIG_NATIVE_SRC_AMOUNT
+                + test_validator.MULTISIG_NATIVE_SRC_TOPUP
+                + 1))
+        # Modeled state: the amount lags the lamports
+        # above rent between a top-up and its sync,
+        # the plain transfer moves both together, and
+        # the close leaves the destination synced.
+        models = [model for *_x, model in cases]
+        self.assertEqual(
+            [m["src_amount"] for m in models],
+            [0, 1000000, 1000000, 1000000, 1000000]
+            + [1250000] * 5 + [1126543] * 5)
+        self.assertEqual(
+            [m["src_lamports_above_rent"] for m in models],
+            [1000000] * 4 + [1250000] * 6
+            + [1126543] * 5)
+        self.assertEqual(
+            [m["dst_amount"] for m in models],
+            [0, 0] + [7] * 8 + [123464] * 2 + [173465] * 3)
+        self.assertEqual(
+            [m["dst_lamports_above_rent"] for m in models],
+            [7] * 10 + [123464] + [173465] * 4)
+        self.assertEqual(
+            [m["holder_lamports_spent"] for m in models],
+            [0] * 4 + [250000] * 7 + [300001] * 4)
+        self.assertEqual(
+            [m["src_closed"] for m in models],
+            [False] * 14 + [True])
+        # Token-2022: the same instructions naming that
+        # program, but native initialization is refused
+        # and the source and destination never
+        # initialize; only the top-ups move lamports.
+        cases_2022 = test_validator.multisig_native_cases(
+            addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, *_ in cases_2022], labels)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases_2022],
+            [True, False, False, False, True, False,
+             False, False, False, False, False, True,
+             False, False, False])
+        for (_l, ix, *_rest), (_l2, ix_2022, *_rest2) in \
+                zip(cases, cases_2022, strict=True):
+            # Token instructions name Token-2022; the
+            # system top-ups are the same either way.
+            if ix[0] == token_key:
+                self.assertEqual(
+                    ix_2022[0],
+                    chain.b58decode(
+                        behavior.TOKEN_2022_PROGRAM_ID))
+            else:
+                self.assertEqual(ix_2022[0], ix[0])
+            self.assertEqual(ix_2022[1:], ix[1:])
+        models_2022 = [model for *_x, model in cases_2022]
+        for model in models_2022:
+            self.assertFalse(model["src_initialized"])
+            self.assertFalse(model["dst_initialized"])
+            self.assertEqual(model["src_amount"], 0)
+            self.assertEqual(model["dst_amount"], 0)
+            self.assertFalse(model["src_closed"])
+        self.assertEqual(
+            [m["src_lamports_above_rent"]
+             for m in models_2022],
+            [1000000] * 4 + [1250000] * 11)
+        self.assertEqual(
+            [m["dst_lamports_above_rent"]
+             for m in models_2022],
+            [7] * 11 + [50008] * 4)
+        self.assertEqual(
+            [m["holder_lamports_spent"]
+             for m in models_2022],
+            [m["holder_lamports_spent"] for m in models])
+
+    def test_multisig_native_leg_gate(self):
+        labels = [
+            "initialize-multisig",
+            "initialize-src-native-owner-multisig",
+            "initialize-dst-native-owner-holder",
+            "sync-non-native-account",
+            "topup-src-lamports-by-holder",
+            "sync-src-without-member-signature",
+            "transfer-plain-one-member",
+            "transfer-plain-member-and-nonmember",
+            "transfer-plain-duplicate-member",
+            "transfer-plain-over-balance-two-members",
+            "transfer-plain-two-members",
+            "topup-dst-lamports-by-holder",
+            "sync-dst-without-owner-signature",
+            "close-one-member",
+            "close-two-members-with-balance"]
+        signers = [[], [], [], [], ["holder"], [],
+                   ["member_a"], ["member_a", "mallory"],
+                   ["member_b"], ["member_a", "member_b"],
+                   ["member_b", "member_c"], ["holder"], [],
+                   ["member_a"], ["member_a", "member_c"]]
+        rent = 754475
+
+        def leg(program_id, oks, kinds, **overrides):
+            base = {
+                "all_agree": True, "pre_state_match": True,
+                "token_program_id": program_id,
+                "native_mint": test_validator.NATIVE_MINT_ID,
+                "multisig_len": test_validator.MULTISIG_LEN,
+                "multisig_m": test_validator.MULTISIG_M,
+                "multisig_n": 3,
+                "members": ["member-a", "member-b",
+                            "member-c"],
+                "multisig_account": "multisig",
+                "mint": "mint", "src": "src", "dst": "dst",
+                "other": "other",
+                "src_owner": "multisig",
+                "dst_owner": "holder",
+                "holder_account": "holder",
+                "rent_destination": "rent-destination",
+                "cases": [
+                    {"label": label, "actual_ok": ok,
+                     "error_kind": kind,
+                     "signers": case_signers,
+                     "unchanged": not ok,
+                     "state_match": True,
+                     "lamports_match": True}
+                    for label, ok, kind, case_signers in
+                    zip(labels, oks, kinds, signers,
+                        strict=True)],
+                "multisig_bytes_match": True,
+                "mint_bytes_match": True,
+                "src_bytes_match": True,
+                "dst_bytes_match": True,
+                "other_bytes_match": True,
+                "src_amount_before":
+                    test_validator.MULTISIG_NATIVE_SRC_AMOUNT,
+                "dst_amount_before": test_validator
+                    .MULTISIG_NATIVE_DST_AMOUNT_BEFORE,
+                "other_amount":
+                    test_validator.MULTISIG_NATIVE_OTHER_AMOUNT,
+                "src_topup":
+                    test_validator.MULTISIG_NATIVE_SRC_TOPUP,
+                "dst_topup":
+                    test_validator.MULTISIG_NATIVE_DST_TOPUP,
+                "transfer_amount": test_validator
+                    .MULTISIG_NATIVE_TRANSFER_AMOUNT,
+                "holder_lamports_before": test_validator
+                    .MULTISIG_NATIVE_HOLDER_LAMPORTS,
+                "holder_lamports_after": 699999,
+                "src_rent_lamports": rent,
+                "rent_destination_lamports_before": 0,
+                "other_decoded": {"amount": 500}}
+            base.update(overrides)
+            return base
+
+        spl = leg(
+            behavior.TOKEN_PROGRAM_ID,
+            [True, True, True, False, True, True, False,
+             False, False, False, True, True, True,
+             False, True],
+            [None, None, None, "Custom", None, None,
+             "MissingRequiredSignature",
+             "MissingRequiredSignature",
+             "MissingRequiredSignature", "Custom",
+             None, None, None,
+             "MissingRequiredSignature", None],
+            src_initialized_after=True,
+            dst_initialized_after=True,
+            src_amount_after=1126543,
+            dst_amount_after=173465,
+            src_lamports_above_rent_after=1126543,
+            dst_lamports_above_rent_after=173465,
+            src_closed=True,
+            rent_destination_lamports_after=rent + 1126543,
+            src_decoded_before_close={
+                "amount": 1126543, "owner": "multisig",
+                "mint": test_validator.NATIVE_MINT_ID,
+                "is_native_tag": 1,
+                "is_native_reserve": rent},
+            dst_decoded={"amount": 173465,
+                         "owner": "holder"})
+        self.assertTrue(
+            test_validator._multisig_native_leg_ok(spl))
+        leg_2022 = leg(
+            behavior.TOKEN_2022_PROGRAM_ID,
+            [True, False, False, False, True, False,
+             False, False, False, False, False, True,
+             False, False, False],
+            [None, "IncorrectProgramId",
+             "IncorrectProgramId", "Custom", None,
+             "UninitializedAccount",
+             "UninitializedAccount",
+             "UninitializedAccount",
+             "UninitializedAccount",
+             "UninitializedAccount",
+             "UninitializedAccount", None,
+             "UninitializedAccount",
+             "UninitializedAccount",
+             "UninitializedAccount"],
+            src_initialized_after=False,
+            dst_initialized_after=False,
+            src_amount_after=0, dst_amount_after=0,
+            src_lamports_above_rent_after=1250000,
+            dst_lamports_above_rent_after=50008,
+            src_closed=False,
+            rent_destination_lamports_after=0,
+            src_decoded_before_close=None,
+            dst_decoded=None)
+        self.assertTrue(
+            test_validator._multisig_native_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        # Each program's leg fails the other's gate:
+        # the divergence at native initialization is
+        # the finding, not a shape either gate waves
+        # through.
+        self.assertFalse(
+            test_validator._multisig_native_leg_ok(
+                spl, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_native_leg_ok(leg_2022))
+        # A non-native sync, a threshold or
+        # over-balance plain transfer, or a
+        # one-member close succeeding, a rent
+        # destination short by the rent, a reserve
+        # that is not the rent, or a Token-2022 native
+        # initialization succeeding each fail the gate.
+        for index in (3, 6, 9, 13):
+            self.assertFalse(
+                test_validator._multisig_native_leg_ok(
+                    {**spl, "cases": [
+                        {**spl["cases"][index],
+                         "actual_ok": True,
+                         "error_kind": None,
+                         "unchanged": False}
+                        if i == index else case
+                        for i, case in
+                        enumerate(spl["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_native_leg_ok(
+                {**spl,
+                 "rent_destination_lamports_after": 1126543}))
+        self.assertFalse(
+            test_validator._multisig_native_leg_ok(
+                {**spl, "src_decoded_before_close": {
+                    **spl["src_decoded_before_close"],
+                    "is_native_reserve": rent + 1}}))
+        self.assertFalse(
+            test_validator._multisig_native_leg_ok(
+                {**leg_2022, "cases": [
+                    {**leg_2022["cases"][1],
+                     "actual_ok": True, "error_kind": None,
+                     "unchanged": False}
+                    if i == 1 else case
+                    for i, case in
+                    enumerate(leg_2022["cases"])]},
+                behavior.TOKEN_2022_PROGRAM_ID))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32
