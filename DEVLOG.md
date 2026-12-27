@@ -1055,3 +1055,6 @@ Validator: multisig account-initialization forms both token programs, 33 cases e
 
 ## 2026-12-27 iteration 21
 Validator: multisig mint-initialization forms both token programs, 32 cases each, legacy and InitializeMint2 forms byte-identical, refusals unchanged. Bridge: max-lamport/overlong-four-byte/out-of-range-four-byte Memo shapes kernel decided (38 inputs), two-checkpoint trace-length composition proved, equivalence not proved. Receipt: Wormhole Core twenty-fifth, verified fresh, no verified build record. 585 tests.
+
+## 2026-12-27 iteration 22
+Validator: multisig query return-data legs both token programs, 39 cases each, trailing-byte divergence (SPL answers, Token-2022 refuses), refusals unchanged. Bridge: eight-byte-data/embedded-NUL/valid-max-codepoint Memo shapes kernel decided (41 inputs), three-checkpoint trace-length composition proved, equivalence not proved. Receipt: Pyth Solana Receiver twenty-sixth, verified fresh, no verified build record. 597 tests.
