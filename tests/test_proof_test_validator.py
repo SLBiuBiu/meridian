@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import os
@@ -4567,6 +4568,275 @@ class TransactionShapeTest(unittest.TestCase):
                 {**spl, "supplies_after": {
                     **spl["supplies_after"],
                     "legacy": 999999}}))
+
+    def _multisig_query_addresses(self):
+        roles = ("mallory", "member_a", "member_b",
+                 "member_c", "multisig", "mint_dec6",
+                 "mint_dec0", "mint_dec255",
+                 "mint_uninitialized", "mint_system_owned",
+                 "acct")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=141)}
+
+    def test_multisig_query_case_shapes(self):
+        addresses = self._multisig_query_addresses()
+        cases = test_validator.multisig_query_cases(addresses)
+        self.assertEqual(len(cases), 39)
+        # No query needs a member: only the nonmember
+        # and one-member signer cases sign at all, and
+        # both succeed like the unsigned reads.
+        self.assertEqual(
+            [signers for *_x, signers, _m, _r in cases],
+            [()] * 10 + [("mallory",), (), (), ("member_a",)]
+            + [()] * 25)
+        # The model never moves: queries write nothing.
+        self.assertTrue(all(
+            model == {"supply_dec6": 1234567,
+                      "acct_amount": 1234567}
+            for *_x, model, _r in cases))
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        mint = addresses["mint_dec6"]
+        # GetAccountDataSize: data [21], the mint alone
+        # readonly; the refusals differ in one slot --
+        # mint account, account count, program named,
+        # or a trailing byte the SPL bytes ignore.
+        pid, accounts, data = cases[0][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(data, bytes([21]))
+        self.assertEqual(accounts, [(mint, False, False)])
+        self.assertEqual(cases[3][1][1], [
+            (addresses["mint_uninitialized"], False, False)])
+        self.assertEqual(cases[5][1][1], [
+            (addresses["acct"], False, False)])
+        self.assertEqual(cases[6][1][1], [
+            (addresses["multisig"], False, False)])
+        self.assertEqual(cases[7][1][1], [])
+        self.assertEqual(
+            cases[8][1][0],
+            chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertEqual(cases[8][1][1:], cases[0][1][1:])
+        self.assertEqual(cases[9][1][2], bytes([21, 0]))
+        self.assertTrue(cases[9][2])
+        # AmountToUiAmount: data [23] plus the u64; the
+        # truncated case keeps two amount bytes, the
+        # trailing case appends one byte the SPL bytes
+        # ignore.
+        pid, accounts, data = cases[13][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([23]) + struct.pack("<Q", 1234567))
+        self.assertEqual(accounts, [(mint, False, False)])
+        self.assertEqual(cases[19][1][2],
+                         bytes([23]) + struct.pack("<Q", 5)[:2])
+        self.assertEqual(
+            cases[20][1][2],
+            bytes([23]) + struct.pack("<Q", 5) + b"\x00")
+        self.assertTrue(cases[20][2])
+        # UiAmountToAmount: data [24] plus the string
+        # verbatim, invalid UTF-8 included.
+        self.assertEqual(cases[22][1][2], bytes([24]) + b"1.234567")
+        self.assertEqual(cases[26][1][2], bytes([24]) + b"+")
+        self.assertEqual(cases[29][1][2], bytes([24]))
+        self.assertEqual(cases[37][1][2], bytes([24, 0xFF]))
+        # Expected return bytes: 165 as a u64 for the
+        # size, exact strings for the formatting, u64s
+        # for the parsing, None for every refusal.
+        returns = [expected for *_x, expected in cases]
+        self.assertEqual(returns[0], struct.pack("<Q", 165))
+        self.assertEqual(returns[13], b"1.234567")
+        self.assertEqual(returns[15], b"18446744073709.551615")
+        self.assertEqual(returns[17], b"0." + b"0" * 254 + b"1")
+        self.assertEqual(len(returns[17]), 257)
+        self.assertEqual(returns[22], struct.pack("<Q", 1234567))
+        self.assertEqual(returns[26], struct.pack("<Q", 0))
+        self.assertEqual(returns[32],
+                         struct.pack("<Q", 2 ** 64 - 1))
+        self.assertEqual(
+            [expected is None for expected in returns],
+            [not ok for _l, _ix, ok, *_x in cases])
+
+    def test_multisig_query_2022_agreement(self):
+        addresses = self._multisig_query_addresses()
+        spl = test_validator.multisig_query_cases(addresses)
+        cases_2022 = test_validator.multisig_query_cases(
+            addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        # Same labels, signers, and models. Outcomes
+        # diverge only on the two trailing-byte cases
+        # (indices 9 and 20), which the SPL bytes answer
+        # and the Token-2022 bytes refuse; instructions
+        # differ only in the program named, except the
+        # cross-program case, which names the other
+        # program in each leg.
+        self.assertEqual(
+            [label for label, *_ in cases_2022],
+            [label for label, *_ in spl])
+        for index, ((ix, ok, signers, model, expected),
+                    (ix_2022, ok_2022, signers_2022,
+                     model_2022, expected_2022)) in enumerate(
+                        zip([(c[1], c[2], c[4], c[5], c[6])
+                             for c in spl],
+                            [(c[1], c[2], c[4], c[5], c[6])
+                             for c in cases_2022],
+                            strict=True)):
+            named = behavior.TOKEN_PROGRAM_ID \
+                if index == 8 else \
+                behavior.TOKEN_2022_PROGRAM_ID
+            self.assertEqual(ix_2022[0], chain.b58decode(named))
+            self.assertEqual(ix_2022[1:], ix[1:])
+            self.assertEqual(signers_2022, signers)
+            self.assertEqual(model_2022, model)
+            if index in (9, 20):
+                self.assertTrue(ok)
+                self.assertFalse(ok_2022)
+                self.assertIsNone(expected_2022)
+            else:
+                self.assertEqual(ok_2022, ok)
+                self.assertEqual(expected_2022, expected)
+
+    def _multisig_query_leg(self, program_id):
+        is_2022 = program_id == \
+            behavior.TOKEN_2022_PROGRAM_ID
+        addresses = self._multisig_query_addresses()
+        cases = test_validator.multisig_query_cases(
+            addresses, program_id)
+        kinds = [None, None, None, "Custom",
+                 "IncorrectProgramId", "Custom", "Custom",
+                 "NotEnoughAccountKeys",
+                 "IncorrectProgramId",
+                 "InvalidAccountData" if is_2022 else None,
+                 None, None, None, None, None,
+                 None, None, None, "Custom",
+                 "InvalidInstructionData" if is_2022
+                 else "Custom",
+                 "InvalidInstructionData" if is_2022
+                 else None,
+                 None, None, None, "InvalidArgument",
+                 None, None, None, None, "InvalidArgument",
+                 "InvalidArgument", "InvalidArgument", None,
+                 "InvalidArgument", "InvalidArgument", None,
+                 "InvalidArgument", "Custom", "Custom"]
+        members = ["member-a", "member-b", "member-c"]
+        decimals = test_validator.MULTISIG_QUERY_DECIMALS
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": program_id,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "multisig_account": "multisig",
+            "decimals": dict(decimals),
+            "minted_amount": test_validator
+            .MULTISIG_QUERY_MINTED_AMOUNT,
+            "account_size": test_validator
+            .MULTISIG_QUERY_ACCOUNT_SIZE,
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": list(signers),
+                 "unchanged": True,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "return_data_base64":
+                     base64.b64encode(expected).decode()
+                     if expected is not None else None,
+                 "return_program_id":
+                     program_id if ok else None,
+                 "return_match": True}
+                for (label, _ix, ok, _r, signers, _m,
+                     expected), kind
+                in zip(cases, kinds, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(7)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "mints_decoded": {
+                shape: {
+                    "initialized": True,
+                    "decimals": shape_decimals,
+                    "supply": 1234567 if shape == "dec6"
+                              else 0,
+                    "mint_authority": "multisig",
+                    "freeze_authority": "multisig"}
+                for shape, shape_decimals
+                in decimals.items()},
+            "acct_decoded": {"amount": 1234567, "state": 1,
+                             "owner": "multisig"}}
+
+    def test_multisig_query_leg_gate(self):
+        spl = self._multisig_query_leg(
+            behavior.TOKEN_PROGRAM_ID)
+        self.assertTrue(
+            test_validator._multisig_query_leg_ok(spl))
+        leg_2022 = self._multisig_query_leg(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertTrue(
+            test_validator._multisig_query_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        # Each program's leg passes only under its own
+        # id: the trailing-byte outcomes and the
+        # truncated amount's error kind are not
+        # interchangeable between them.
+        self.assertFalse(
+            test_validator._multisig_query_leg_ok(
+                spl, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_query_leg_ok(leg_2022))
+        self.assertFalse(
+            test_validator._multisig_query_leg_ok(
+                {**leg_2022, "cases": [
+                    {**case, "error_kind": "Custom"}
+                    if i == 19 else case
+                    for i, case in
+                    enumerate(leg_2022["cases"])]},
+                behavior.TOKEN_2022_PROGRAM_ID))
+
+    def test_multisig_query_leg_gate_mutations(self):
+        spl = self._multisig_query_leg(
+            behavior.TOKEN_PROGRAM_ID)
+        # An uninitialized/system-owned/cross-program
+        # size answer, an excess-precision or overflow
+        # parse, a whole unit at decimals 255, or an
+        # invalid-UTF-8 parse each fail the gate.
+        for index in (3, 4, 8, 24, 33, 36, 37):
+            self.assertFalse(
+                test_validator._multisig_query_leg_ok(
+                    {**spl, "cases": [
+                        {**spl["cases"][index],
+                         "actual_ok": True,
+                         "error_kind": None}
+                        if i == index else case
+                        for i, case in
+                        enumerate(spl["cases"])]}))
+        # A success that changed state (queries write
+        # nothing), a wrong return string, a size
+        # answer other than 165, or the account amount
+        # off by one each fail the gate.
+        self.assertFalse(
+            test_validator._multisig_query_leg_ok(
+                {**spl, "cases": [
+                    {**case, "unchanged": False}
+                    if i == 13 else case
+                    for i, case in enumerate(spl["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_query_leg_ok(
+                {**spl, "cases": [
+                    {**case, "return_data_base64":
+                     base64.b64encode(b"1.234568").decode()}
+                    if i == 13 else case
+                    for i, case in enumerate(spl["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_query_leg_ok(
+                {**spl, "cases": [
+                    {**case, "return_data_base64":
+                     base64.b64encode(
+                         struct.pack("<Q", 170)).decode()}
+                    if i == 0 else case
+                    for i, case in enumerate(spl["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_query_leg_ok(
+                {**spl, "acct_decoded": {
+                    **spl["acct_decoded"],
+                    "amount": 1234566}}))
 
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
