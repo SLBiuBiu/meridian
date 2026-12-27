@@ -3613,6 +3613,43 @@ theorem runFastTraceFuel_append_three_running_trace_length
     runFastTraceFuel_trace_length_eq_of_running fp n
       s' s'' h2]
 
+/-- Trace length across three concrete checkpoints: if
+    the first three fuel segments each end still running,
+    the whole `m + n + k + l` run's trace has exactly
+    `m + n + k` pcs from the first three segments plus
+    the continuation's trace length from the third
+    checkpoint -- no boundary drops or duplicates a pc,
+    and each running segment contributes its full fuel.
+    Composed from `runFastTraceFuel_append_four_running`,
+    `List.length_append` and
+    `runFastTraceFuel_trace_length_eq_of_running`, so
+    the step counts a chunked kernel decide pins over
+    four successive chunks add up to the whole
+    execution's trace length with every boundary counted
+    once. -/
+theorem runFastTraceFuel_append_four_running_trace_length
+    (fp : FProg) (m n k l : Nat)
+    (s s' s'' s''' : FState)
+    (h1 : (runFastTraceFuel fp m s).1 = .running s')
+    (h2 : (runFastTraceFuel fp n s').1
+      = .running s'')
+    (h3 : (runFastTraceFuel fp k s'').1
+      = .running s''') :
+    (runFastTraceFuel fp (m + n + k + l) s).2.length
+      = m + n + k
+        + (runFastTraceFuel fp l s''').2.length := by
+  rw [runFastTraceFuel_append_four_running fp m n k l
+    s s' s'' s''' h1 h2 h3]
+  simp only []
+  rw [List.length_append, List.length_append,
+    List.length_append,
+    runFastTraceFuel_trace_length_eq_of_running fp m
+      s s' h1,
+    runFastTraceFuel_trace_length_eq_of_running fp n
+      s' s'' h2,
+    runFastTraceFuel_trace_length_eq_of_running fp k
+      s'' s''' h3]
+
 /-- Trace composition across a checkpoint: if the first
     fuel segment ends still running in `s'`, the whole
     trace is the first segment's trace followed by the
