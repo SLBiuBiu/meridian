@@ -8873,6 +8873,569 @@ def _multisig_mint_init_leg(
     return leg
 
 
+# --- multisig query (return-data) leg ------------------------------
+# The three core token instructions no earlier leg sampled,
+# against each pinned token program in turn:
+# GetAccountDataSize (data [21], the mint readonly),
+# AmountToUiAmount (data [23] plus a u64 amount, the mint
+# readonly), and UiAmountToAmount (data [24] plus a UTF-8
+# decimal string, the mint readonly). All three answer
+# through return data and write nothing, so this leg's
+# successes leave every watched account's bytes and
+# lamports unchanged exactly like its refusals, and the
+# exact return bytes are compared after every case. The
+# mints name a 2-of-3 multisig as mint and freeze
+# authority and the decimals-6 account is multisig-owned
+# and funded at threshold in setup, but no query needs a
+# member: the fee payer alone reads the account size and
+# both amount conversions, a nonmember signing changes
+# nothing, and one member signing changes nothing either
+# -- the conversions are public arithmetic on the mint's
+# decimals byte, not authority checks. GetAccountDataSize
+# answers 165 (the plain account length) at decimals 6,
+# 0, and 255 alike. AmountToUiAmount trims trailing
+# fractional zeros ("1", not "1.000000"), keeps the
+# smallest unit at decimals 6 and at 255 (a 257-byte
+# string), and formats the u64 maximum exactly.
+# UiAmountToAmount is its inverse at those points and
+# parses leniently where the string is unambiguous:
+# "+1", a bare "+" (zero), ".5", and "1." all parse,
+# while excess precision for the decimals byte, an empty
+# string, a negative, exponent notation, a fraction on a
+# decimals-0 mint, a whole unit on a decimals-255 mint
+# (which would overflow the u64 by scale), and one unit
+# past the u64 maximum are refused InvalidArgument, and
+# invalid UTF-8 is refused Custom. An uninitialized mint,
+# a token account or the multisig itself in the mint
+# slot, a system-owned mint, a mint owned by the other
+# token program, and a missing mint account are refused
+# for the size query, and the uninitialized mint for
+# both conversions. The pinned programs diverge on
+# malformed instruction data, pinned per program like
+# the native leg: the SPL Token bytes ignore a trailing
+# byte after GetAccountDataSize and after
+# AmountToUiAmount's amount and answer anyway, where
+# the Token-2022 bytes refuse both (InvalidAccountData
+# and InvalidInstructionData), and a truncated
+# AmountToUiAmount amount is Custom on the SPL bytes
+# and InvalidInstructionData on Token-2022 -- stated as
+# observed, not as a claim about other versions.
+# Mints carrying extensions (whose required account
+# size GetAccountDataSize would report above 165 on
+# Token-2022) are not exercised.
+MULTISIG_QUERY_DECIMALS = {"dec6": 6, "dec0": 0, "dec255": 255}
+MULTISIG_QUERY_MINTED_AMOUNT = 1_234_567
+MULTISIG_QUERY_ACCOUNT_SIZE = 165
+
+
+def get_account_data_size_instruction(
+        mint, token_program_id=behavior.TOKEN_PROGRAM_ID,
+        trailing=b"", program_id=None):
+    """GetAccountDataSize instruction tuple. Pure. Data
+    is [21] plus any trailing bytes; the mint alone,
+    readonly, or no accounts when mint is None (the
+    missing-account refusal). program_id overrides the
+    program named, for the cross-program refusal."""
+    return (chain.b58decode(program_id or token_program_id),
+            [] if mint is None else [(mint, False, False)],
+            bytes([21]) + trailing)
+
+
+def amount_to_ui_amount_instruction(
+        mint, amount,
+        token_program_id=behavior.TOKEN_PROGRAM_ID,
+        trailing=b"", truncate=0):
+    """AmountToUiAmount instruction tuple. Pure. Data
+    is [23] plus the u64 amount little-endian, minus
+    truncate trailing bytes of that amount, plus any
+    trailing bytes; the mint alone, readonly."""
+    data = bytes([23]) + struct.pack("<Q", amount)
+    if truncate:
+        data = data[:-truncate]
+    return (chain.b58decode(token_program_id),
+            [(mint, False, False)], data + trailing)
+
+
+def ui_amount_to_amount_instruction(
+        mint, text,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """UiAmountToAmount instruction tuple. Pure. Data
+    is [24] plus the decimal string's bytes verbatim
+    (text may be str or raw bytes, for the invalid
+    UTF-8 refusal); the mint alone, readonly."""
+    if isinstance(text, str):
+        text = text.encode()
+    return (chain.b58decode(token_program_id),
+            [(mint, False, False)], bytes([24]) + text)
+
+
+def multisig_query_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model, expected_return) rows. Pure. addresses
+    carries mallory, member_a..member_c, the initialized
+    2-of-3 multisig, one initialized mint per decimals
+    shape (dec6, dec0, dec255) naming the multisig as
+    mint and freeze authority, the multisig-owned
+    decimals-6 account funded in setup, and the
+    rejected mints (uninitialized, system-owned).
+    Model is the exact state after the case, which no
+    query changes: the decimals-6 supply and account
+    amount from setup. expected_return is the exact
+    return-data bytes a success answers, or None for a
+    refusal, which answers nothing. The two pinned
+    programs agree except on trailing instruction
+    bytes, which the SPL bytes ignore and the
+    Token-2022 bytes refuse, so those two cases'
+    outcomes branch on the program here; the truncated
+    amount's error kind diverges at runtime and is
+    stated in the gate. Each refusal differs from a
+    succeeding instruction in one respect -- mint
+    slot, account count, program named, data shape, or
+    string shape -- so the refusal is attributable to
+    that one difference."""
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    other_program_id = behavior.TOKEN_PROGRAM_ID \
+        if is_2022 else behavior.TOKEN_2022_PROGRAM_ID
+    model = {"supply_dec6": MULTISIG_QUERY_MINTED_AMOUNT,
+             "acct_amount": MULTISIG_QUERY_MINTED_AMOUNT}
+    size = struct.pack("<Q", MULTISIG_QUERY_ACCOUNT_SIZE)
+    dec255_one = ("0." + "0" * 254 + "1").encode()
+
+    def mint(shape):
+        return addresses[f"mint_{shape}"]
+
+    def gads(target, **kwargs):
+        return get_account_data_size_instruction(
+            target, token_program_id, **kwargs)
+
+    def amt2ui(shape, amount, **kwargs):
+        return amount_to_ui_amount_instruction(
+            mint(shape), amount, token_program_id, **kwargs)
+
+    def ui2amt(shape, text):
+        return ui_amount_to_amount_instruction(
+            mint(shape), text, token_program_id)
+
+    def u64(value):
+        return struct.pack("<Q", value)
+
+    return [
+        ("get-account-data-size-dec6", gads(mint("dec6")),
+         True, None, (), model, size),
+        ("get-account-data-size-dec0", gads(mint("dec0")),
+         True, None, (), model, size),
+        ("get-account-data-size-dec255", gads(mint("dec255")),
+         True, None, (), model, size),
+        ("get-account-data-size-uninitialized-mint",
+         gads(addresses["mint_uninitialized"]),
+         False, "the mint is uninitialized", (), model, None),
+        ("get-account-data-size-system-owned-mint",
+         gads(addresses["mint_system_owned"]),
+         False, "the mint is owned by the system program",
+         (), model, None),
+        ("get-account-data-size-account-as-mint",
+         gads(addresses["acct"]),
+         False, "a token account is not a mint",
+         (), model, None),
+        ("get-account-data-size-multisig-as-mint",
+         gads(addresses["multisig"]),
+         False, "the multisig account is not a mint",
+         (), model, None),
+        ("get-account-data-size-no-accounts", gads(None),
+         False, "the mint account is missing",
+         (), model, None),
+        ("get-account-data-size-cross-program-mint",
+         gads(mint("dec6"), program_id=other_program_id),
+         False, "the mint is owned by the other token "
+                "program", (), model, None),
+        ("get-account-data-size-trailing-byte",
+         gads(mint("dec6"), trailing=b"\x00"),
+         not is_2022,
+         "a trailing byte after the instruction tag"
+         if is_2022 else None,
+         (), model, None if is_2022 else size),
+        ("get-account-data-size-mallory-signs",
+         gads(mint("dec6")), True, None, ("mallory",),
+         model, size),
+        ("amount-to-ui-amount-zero", amt2ui("dec6", 0),
+         True, None, (), model, b"0"),
+        ("amount-to-ui-amount-one-unit", amt2ui("dec6", 1),
+         True, None, (), model, b"0.000001"),
+        ("amount-to-ui-amount-minted",
+         amt2ui("dec6", MULTISIG_QUERY_MINTED_AMOUNT),
+         True, None, ("member_a",), model, b"1.234567"),
+        ("amount-to-ui-amount-whole", amt2ui("dec6", 1_000_000),
+         True, None, (), model, b"1"),
+        ("amount-to-ui-amount-max-dec6",
+         amt2ui("dec6", 2 ** 64 - 1),
+         True, None, (), model, b"18446744073709.551615"),
+        ("amount-to-ui-amount-dec0", amt2ui("dec0", 123),
+         True, None, (), model, b"123"),
+        ("amount-to-ui-amount-dec255-one-unit",
+         amt2ui("dec255", 1),
+         True, None, (), model, dec255_one),
+        ("amount-to-ui-amount-uninitialized-mint",
+         amount_to_ui_amount_instruction(
+             addresses["mint_uninitialized"], 5,
+             token_program_id),
+         False, "the mint is uninitialized", (), model, None),
+        ("amount-to-ui-amount-truncated",
+         amt2ui("dec6", 5, truncate=6),
+         False, "the amount is truncated to two bytes",
+         (), model, None),
+        ("amount-to-ui-amount-trailing-byte",
+         amt2ui("dec6", 5, trailing=b"\x00"),
+         not is_2022,
+         "a trailing byte after the amount"
+         if is_2022 else None,
+         (), model, None if is_2022 else b"0.000005"),
+        ("ui-amount-to-amount-zero", ui2amt("dec6", "0"),
+         True, None, (), model, u64(0)),
+        ("ui-amount-to-amount-minted",
+         ui2amt("dec6", "1.234567"),
+         True, None, (), model,
+         u64(MULTISIG_QUERY_MINTED_AMOUNT)),
+        ("ui-amount-to-amount-one-unit",
+         ui2amt("dec6", "0.000001"),
+         True, None, (), model, u64(1)),
+        ("ui-amount-to-amount-excess-precision",
+         ui2amt("dec6", "0.0000001"),
+         False, "seven fractional digits at decimals 6",
+         (), model, None),
+        ("ui-amount-to-amount-leading-plus",
+         ui2amt("dec6", "+1"),
+         True, None, (), model, u64(1_000_000)),
+        ("ui-amount-to-amount-plus-only",
+         ui2amt("dec6", "+"),
+         True, None, (), model, u64(0)),
+        ("ui-amount-to-amount-leading-dot",
+         ui2amt("dec6", ".5"),
+         True, None, (), model, u64(500_000)),
+        ("ui-amount-to-amount-trailing-dot",
+         ui2amt("dec6", "1."),
+         True, None, (), model, u64(1_000_000)),
+        ("ui-amount-to-amount-empty", ui2amt("dec6", ""),
+         False, "the string is empty", (), model, None),
+        ("ui-amount-to-amount-negative",
+         ui2amt("dec6", "-1"),
+         False, "the string is negative", (), model, None),
+        ("ui-amount-to-amount-exponent",
+         ui2amt("dec6", "1e3"),
+         False, "exponent notation is not a decimal string",
+         (), model, None),
+        ("ui-amount-to-amount-max",
+         ui2amt("dec6", "18446744073709.551615"),
+         True, None, (), model, u64(2 ** 64 - 1)),
+        ("ui-amount-to-amount-overflow",
+         ui2amt("dec6", "18446744073709.551616"),
+         False, "one unit past the u64 maximum",
+         (), model, None),
+        ("ui-amount-to-amount-dec0-fraction",
+         ui2amt("dec0", "1.5"),
+         False, "a fraction at decimals 0", (), model, None),
+        ("ui-amount-to-amount-dec255-one-unit",
+         ui2amt("dec255", dec255_one),
+         True, None, (), model, u64(1)),
+        ("ui-amount-to-amount-dec255-whole",
+         ui2amt("dec255", "1"),
+         False, "a whole unit at decimals 255 overflows "
+                "the u64 by scale", (), model, None),
+        ("ui-amount-to-amount-invalid-utf8",
+         ui2amt("dec6", b"\xff"),
+         False, "the string is not valid UTF-8",
+         (), model, None),
+        ("ui-amount-to-amount-uninitialized-mint",
+         ui_amount_to_amount_instruction(
+             addresses["mint_uninitialized"], "1",
+             token_program_id),
+         False, "the mint is uninitialized", (), model, None),
+    ]
+
+
+def _multisig_query_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Multisig query (return-data) instructions on the
+    validator.
+
+    Setup creates an initialized 2-of-3 multisig, one
+    initialized mint per decimals shape naming it as
+    mint and freeze authority, its multisig-owned
+    decimals-6 account funded at threshold, and the
+    rejected mints (uninitialized, system-owned). The
+    multisig_query_cases sequence then runs as signed
+    transactions with the validator payer as fee payer
+    only; bytes and lamports of every watched account
+    are read back after every case and compared to the
+    exact modeled state, and the return data parsed
+    from getTransaction is compared byte for byte.
+    Successes and refusals alike leave the watched
+    accounts unchanged: these instructions write
+    nothing. Run for both pinned token programs; they
+    diverge only on trailing instruction bytes and the
+    truncated amount's error kind. Mints carrying
+    extensions are not exercised here."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-query{suffix}-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    mallory = throwaway("mallory")
+    shapes = tuple(MULTISIG_QUERY_DECIMALS)
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "acct",
+                     *(f"mint_{shape}" for shape in shapes),
+                     "mint_uninitialized",
+                     "mint_system_owned")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "acct": behavior.ACCOUNT_LEN}
+    for shape in shapes:
+        spaces[f"mint_{shape}"] = behavior.MINT_LEN
+    spaces["mint_uninitialized"] = behavior.MINT_LEN
+    spaces["mint_system_owned"] = behavior.MINT_LEN
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        owner = system_key if role == "mint_system_owned" \
+            else token_key
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + owner)])
+    multisig = account_kps["multisig"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            token_program_id)])
+    for shape in shapes:
+        send_step(f"initialize-mint-{shape}", [payer], [
+            initialize_mint2_instruction(
+                account_kps[f"mint_{shape}"].pubkey,
+                MULTISIG_QUERY_DECIMALS[shape],
+                multisig, multisig, token_program_id)])
+    send_step("initialize-account", [payer], [
+        initialize_account3_instruction(
+            account_kps["acct"].pubkey,
+            account_kps["mint_dec6"].pubkey, multisig,
+            token_program_id)])
+    send_step("mint-at-threshold",
+              [payer, member_kps["member_a"],
+               member_kps["member_b"]], [
+                  multisig_mint_instruction(
+                      account_kps["mint_dec6"].pubkey,
+                      account_kps["acct"].pubkey, multisig,
+                      [(members[0], True), (members[1], True)],
+                      MULTISIG_QUERY_MINTED_AMOUNT,
+                      token_program_id)])
+
+    def modeled_state(model):
+        state = {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint_uninitialized": bytes(behavior.MINT_LEN),
+            "mint_system_owned": bytes(behavior.MINT_LEN),
+            "acct": behavior.encode_account({
+                "initialized": True,
+                "mint": account_kps["mint_dec6"].pubkey,
+                "owner": multisig,
+                "amount": model["acct_amount"],
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None}),
+        }
+        for shape in shapes:
+            state[f"mint_{shape}"] = behavior.encode_mint({
+                "initialized": True,
+                "decimals": MULTISIG_QUERY_DECIMALS[shape],
+                "supply": model["supply_dec6"]
+                          if shape == "dec6" else 0,
+                "mint_authority": multisig,
+                "freeze_authority": multisig})
+        return state
+
+    watched = {role: kp.pubkey
+               for role, kp in account_kps.items()}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "mallory": mallory.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory}
+    previous = snapshot()
+    pre_model = {"supply_dec6": MULTISIG_QUERY_MINTED_AMOUNT,
+                 "acct_amount": MULTISIG_QUERY_MINTED_AMOUNT}
+    pre_state_match = all(
+        previous[role]
+        == (rents[role], modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    for label, instruction, expect_ok, reason, signers, \
+            model, expected_return in multisig_query_cases(
+                addresses, token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        evidence = _tx_evidence(url, sig)
+        returns = evidence["cpi"]["return_data"]
+        actual_return = base64.b64decode(
+            returns[0]["data_base64"]) \
+            if len(returns) == 1 else None
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == rents[role]
+                for role in watched),
+            "model": model,
+            "expected_return_base64":
+                base64.b64encode(expected_return).decode()
+                if expected_return is not None else None,
+            "return_data_base64":
+                base64.b64encode(actual_return).decode()
+                if actual_return is not None else None,
+            "return_program_id":
+                returns[0]["program_id"]
+                if len(returns) == 1 else None,
+            "return_match":
+                actual_return == expected_return
+                and (expected_return is None
+                     or (len(returns) == 1
+                         and returns[0]["program_id"]
+                         == token_program_id)),
+            "evidence": evidence,
+        })
+        previous = after
+    final = previous
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; the three "
+                "return-data query instructions "
+                "GetAccountDataSize, AmountToUiAmount, "
+                "and UiAmountToAmount against mints "
+                "naming a 2-of-3 multisig as mint and "
+                "freeze authority, the decimals-6 "
+                "account multisig-owned and funded at "
+                "threshold in setup. No query needs a "
+                "member: the fee payer alone, a "
+                "nonmember signing, and one member "
+                "signing all read the same answers. "
+                "GetAccountDataSize answers 165 at "
+                "decimals 6, 0, and 255. "
+                "AmountToUiAmount trims trailing "
+                "fractional zeros, keeps the smallest "
+                "unit at decimals 6 and 255, and "
+                "formats the u64 maximum exactly; "
+                "UiAmountToAmount inverts those points "
+                "and parses \"+1\", a bare \"+\" as "
+                "zero, \".5\", and \"1.\", while excess "
+                "precision, an empty or negative or "
+                "exponent string, a fraction at "
+                "decimals 0, a whole unit at decimals "
+                "255, and one unit past the u64 "
+                "maximum are refused, as are an "
+                "uninitialized, system-owned, or "
+                "cross-program mint, a token account "
+                "or the multisig in the mint slot, a "
+                "missing mint account, and invalid "
+                "UTF-8. "
+                + ("The Token-2022 bytes refuse a "
+                   "trailing byte after either "
+                   "instruction that takes data, where "
+                   "the SPL Token bytes ignore it and "
+                   "answer. "
+                   if is_2022 else
+                   "The SPL Token bytes ignore a "
+                   "trailing byte after either "
+                   "instruction that takes data and "
+                   "answer anyway, where the "
+                   "Token-2022 bytes refuse it. ")
+                + "Successes and refusals alike leave "
+                "every watched account's bytes and "
+                "lamports unchanged, and the exact "
+                "return bytes are compared after "
+                "every case. The fee payer is a "
+                "separate key. Mints carrying "
+                "extensions are not exercised; not "
+                "an audit",
+        "token_program_id": token_program_id,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "decimals": dict(MULTISIG_QUERY_DECIMALS),
+        "minted_amount": MULTISIG_QUERY_MINTED_AMOUNT,
+        "account_size": MULTISIG_QUERY_ACCOUNT_SIZE,
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(pre_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mints_decoded": {
+            shape: behavior.decode_mint(
+                final[f"mint_{shape}"][1])
+            for shape in shapes},
+        "acct_decoded": behavior.decode_account(
+            final["acct"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"]
+                and r["return_match"] for r in rows)
+        and all(r["unchanged"] for r in rows)
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
 # --- pinned real Address Lookup Table leg -------------------------
 # Model of the lookup-table program's sampled surface. Table
 # account layout, modeled byte for byte: a 56-byte meta
@@ -10519,6 +11082,11 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     url, payer,
                     behavior.TOKEN_2022_PROGRAM_ID)
             multisig_mint_init_2022["preload"] = preload
+            multisig_query = _multisig_query_leg(url, payer)
+            multisig_query["preload"] = preload
+            multisig_query_2022 = _multisig_query_leg(
+                url, payer, behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_query_2022["preload"] = preload
             lookup_table = _lookup_table_leg(url, payer)
             lookup_table["preload"] = preload
             v0_lookup_table = _v0_lookup_leg(url, payer)
@@ -10663,6 +11231,9 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     multisig_mint_init,
                 "token_2022_multisig_mint_init":
                     multisig_mint_init_2022,
+                "token_multisig_query": multisig_query,
+                "token_2022_multisig_query":
+                    multisig_query_2022,
                 "address_lookup_table": lookup_table,
                 "v0_lookup_table": v0_lookup_table,
             }
@@ -12345,6 +12916,177 @@ def _multisig_mint_init_leg_ok(
             for shape, amount in mint_amounts.items()))
 
 
+
+def _multisig_query_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig query leg against
+    one token program. Pure. The programs agree except
+    on trailing instruction bytes (the SPL bytes answer,
+    the Token-2022 bytes refuse) and the truncated
+    amount's error kind, so the gate states those per
+    program. Either way no query needs a member, the
+    account size is 165 at every sampled decimals byte,
+    both conversions are exact at the smallest unit,
+    the minted amount, and the u64 maximum, the lenient
+    string forms parse and the refused forms never do,
+    and every case -- success and refusal alike --
+    leaves every watched account unchanged and
+    state- and lamports-matched, with the exact return
+    bytes answering successes and nothing answering
+    refusals."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    mints = leg.get("mints_decoded") or {}
+    acct = leg.get("acct_decoded") or {}
+    size = base64.b64encode(struct.pack(
+        "<Q", MULTISIG_QUERY_ACCOUNT_SIZE)).decode()
+    dec255_one = base64.b64encode(
+        ("0." + "0" * 254 + "1").encode()).decode()
+
+    def text(value):
+        return base64.b64encode(value).decode()
+
+    def u64(value):
+        return base64.b64encode(
+            struct.pack("<Q", value)).decode()
+
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("decimals") == MULTISIG_QUERY_DECIMALS
+        and leg.get("minted_amount")
+            == MULTISIG_QUERY_MINTED_AMOUNT
+        and leg.get("account_size")
+            == MULTISIG_QUERY_ACCOUNT_SIZE
+        and [c.get("label") for c in cases] == [
+            "get-account-data-size-dec6",
+            "get-account-data-size-dec0",
+            "get-account-data-size-dec255",
+            "get-account-data-size-uninitialized-mint",
+            "get-account-data-size-system-owned-mint",
+            "get-account-data-size-account-as-mint",
+            "get-account-data-size-multisig-as-mint",
+            "get-account-data-size-no-accounts",
+            "get-account-data-size-cross-program-mint",
+            "get-account-data-size-trailing-byte",
+            "get-account-data-size-mallory-signs",
+            "amount-to-ui-amount-zero",
+            "amount-to-ui-amount-one-unit",
+            "amount-to-ui-amount-minted",
+            "amount-to-ui-amount-whole",
+            "amount-to-ui-amount-max-dec6",
+            "amount-to-ui-amount-dec0",
+            "amount-to-ui-amount-dec255-one-unit",
+            "amount-to-ui-amount-uninitialized-mint",
+            "amount-to-ui-amount-truncated",
+            "amount-to-ui-amount-trailing-byte",
+            "ui-amount-to-amount-zero",
+            "ui-amount-to-amount-minted",
+            "ui-amount-to-amount-one-unit",
+            "ui-amount-to-amount-excess-precision",
+            "ui-amount-to-amount-leading-plus",
+            "ui-amount-to-amount-plus-only",
+            "ui-amount-to-amount-leading-dot",
+            "ui-amount-to-amount-trailing-dot",
+            "ui-amount-to-amount-empty",
+            "ui-amount-to-amount-negative",
+            "ui-amount-to-amount-exponent",
+            "ui-amount-to-amount-max",
+            "ui-amount-to-amount-overflow",
+            "ui-amount-to-amount-dec0-fraction",
+            "ui-amount-to-amount-dec255-one-unit",
+            "ui-amount-to-amount-dec255-whole",
+            "ui-amount-to-amount-invalid-utf8",
+            "ui-amount-to-amount-uninitialized-mint"]
+        and [c.get("actual_ok") for c in cases] == [
+            True, True, True, False, False,
+            False, False, False, False, not is_2022,
+            True, True, True, True, True,
+            True, True, True, False, False,
+            not is_2022, True, True, True, False,
+            True, True, True, True, False,
+            False, False, True, False, False,
+            True, False, False, False]
+        and [c.get("error_kind") for c in cases] == [
+            None, None, None, "Custom",
+            "IncorrectProgramId",
+            "Custom", "Custom", "NotEnoughAccountKeys",
+            "IncorrectProgramId",
+            "InvalidAccountData" if is_2022 else None,
+            None, None, None, None, None,
+            None, None, None, "Custom",
+            "InvalidInstructionData" if is_2022
+            else "Custom",
+            "InvalidInstructionData" if is_2022 else None,
+            None, None, None, "InvalidArgument",
+            None, None, None, None, "InvalidArgument",
+            "InvalidArgument", "InvalidArgument", None,
+            "InvalidArgument", "InvalidArgument", None,
+            "InvalidArgument", "Custom", "Custom"]
+        and [c.get("signers") for c in cases] == [
+            [], [], [], [], [],
+            [], [], [], [], [],
+            ["mallory"], [], [], ["member_a"], [],
+            [], [], [], [], [],
+            [], [], [], [], [],
+            [], [], [], [], [],
+            [], [], [], [], [],
+            [], [], [], []]
+        and [c.get("return_data_base64") for c in cases] == [
+            size, size, size, None, None,
+            None, None, None, None,
+            None if is_2022 else size,
+            size, text(b"0"), text(b"0.000001"),
+            text(b"1.234567"), text(b"1"),
+            text(b"18446744073709.551615"), text(b"123"),
+            dec255_one, None, None,
+            None if is_2022 else text(b"0.000005"),
+            u64(0), u64(MULTISIG_QUERY_MINTED_AMOUNT),
+            u64(1), None, u64(1_000_000),
+            u64(0), u64(500_000), u64(1_000_000), None,
+            None, None, u64(2 ** 64 - 1), None, None,
+            u64(1), None, None, None]
+        and all(c.get("return_match") for c in cases)
+        and all(c.get("return_program_id")
+                == token_program_id
+                for c in cases if c.get("actual_ok"))
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases)
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 7
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and set(mints) == set(MULTISIG_QUERY_DECIMALS)
+        and all(
+            (mints.get(shape) or {}).get("initialized")
+            and (mints.get(shape) or {}).get("decimals")
+                == decimals
+            and (mints.get(shape) or {}).get("supply")
+                == (MULTISIG_QUERY_MINTED_AMOUNT
+                    if shape == "dec6" else 0)
+            and (mints.get(shape) or {}).get(
+                "mint_authority")
+                == leg.get("multisig_account")
+            and (mints.get(shape) or {}).get(
+                "freeze_authority")
+                == leg.get("multisig_account")
+            for shape, decimals
+            in MULTISIG_QUERY_DECIMALS.items())
+        and acct.get("amount")
+            == MULTISIG_QUERY_MINTED_AMOUNT
+        and acct.get("state") == 1
+        and acct.get("owner") == leg.get("multisig_account"))
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -12465,6 +13207,9 @@ def main():
         "token_multisig_mint_init") or {}
     multisig_mint_init_2022 = out.get(
         "token_2022_multisig_mint_init") or {}
+    multisig_query = out.get("token_multisig_query") or {}
+    multisig_query_2022 = out.get(
+        "token_2022_multisig_query") or {}
     lookup_table = out.get("address_lookup_table") or {}
     v0_lookup_table = out.get("v0_lookup_table") or {}
     ok = out.get("level") == "test-validator" \
@@ -12568,6 +13313,10 @@ def main():
             multisig_mint_init) \
         and _multisig_mint_init_leg_ok(
             multisig_mint_init_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_query_leg_ok(multisig_query) \
+        and _multisig_query_leg_ok(
+            multisig_query_2022,
             behavior.TOKEN_2022_PROGRAM_ID) \
         and _lookup_table_leg_ok(lookup_table) \
         and _v0_lookup_leg_ok(v0_lookup_table) \
