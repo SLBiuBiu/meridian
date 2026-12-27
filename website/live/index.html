@@ -317,6 +317,21 @@ footer p{margin-top:14px}
 .archive{margin:72px 0 10px;border:1px solid var(--line);border-radius:var(--r);padding:22px;background:rgba(0,0,0,.12)}
 .archive>summary{cursor:pointer;font-weight:900;font-size:22px}.archive .archive-note{color:var(--dim);margin-top:10px}
 .roadmap{list-style:none;padding:0;margin:24px 0 0;display:grid;gap:14px}.roadmap li{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px}.roadmap p{color:var(--dim);margin-top:8px}
+
+/* design spec pass 2026-12-27: Apple HIG primary, one 4px spacing scale */
+:root{--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-6:24px;--space-8:32px;--space-12:48px;--space-16:64px;--space-24:96px;--font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;--font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+body{font-family:var(--font-sans);font-size:17px;line-height:1.5}
+.wrap{max-width:1280px;padding-left:max(var(--space-4),env(safe-area-inset-left));padding-right:max(var(--space-4),env(safe-area-inset-right))}
+@media(min-width:768px){.wrap{padding-left:var(--space-6);padding-right:var(--space-6)}}
+@media(min-width:1280px){.wrap{padding-left:var(--space-8);padding-right:var(--space-8)}}
+.mono,pre.code,.note-out{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+button,.btn,.chip,.top nav a,details.more summary{min-height:44px}
+.top nav a{display:inline-flex;align-items:center;padding:var(--space-3) var(--space-4)}
+.btn{padding:var(--space-3) var(--space-6)}
+section{padding-top:var(--space-16)}
+.sec-sub,.lede{max-width:65ch}
+:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}.ticker-track{animation:none}}
 </style>
 <script src="assets/js/01-boot.js"></script>
 </head>
@@ -378,7 +393,7 @@ footer p{margin-top:14px}
       <article class="status-card"><span class="tag">Live read</span><h3>Token receipts</h3><p>SPL Token pinned, no upgrade authority, 22 model-checked instructions in LiteSVM at issue. SPL Token-2022 behavior receipt: 25/25 base-instruction cases model-checked in LiteSVM on the pinned bytes, freeze/thaw and supply conservation included, extensions unchecked. Sampled behavior, not an audit.</p></article>
       <article class="status-card"><span class="tag">Live read</span><h3>Authority leg</h3><p>Receipts classify the upgrade authority (none, on-curve keypair, or off-curve PDA) and pin any verified-build record under it. Token-2022 and Program Metadata both carry verified-build records from before their current deployments, so those records do not cover the current bytes; the receipts say so. Thirteen programs receipted, latest Meteora DLMM under a live off-curve PDA authority with no verified build record; Orca Whirlpool's verified build record predates its current deployment and does not cover the current bytes. No rebuild run, behavior unchecked. Not an audit.</p></article>
       <article class="status-card"><span class="tag">Live read</span><h3>Program receipt</h3><p>Memo program receipt in repo: ELF pinned by hash, immutable loader, attestation fresh at issue. Each receipt has a live badge re-verified daily, green fresh and red stale, and a free trial issue template for outside programs. Behavior unchecked. Not an audit.</p></article>
-      <article class="status-card"><span class="tag">Live in repo</span><h3>Bug corpus</h3><p>Missing signer, owner substitution, PDA seed substitution, CPI target substitution, amount wrap. Buggy model must violate, fixed model must reject. 629 tests. Iteration 23: multisig instruction-data shape legs on the local validator for both token programs (trailing-byte handling diverges), tab-CRLF, combining-character and program-id-signer Memo shapes kernel decided in Lean with four-checkpoint trace-length composition proved, Save (Solend) Lending twenty-seventh receipt. Speedup pass: validator leg filter for local runs (full cumulative run still gates in CI), Lean olean hash cache with bounded chunk pool, count-sync script, CI caching.</p></article>
+      <article class="status-card"><span class="tag">Live in repo</span><h3>Bug corpus</h3><p>Missing signer, owner substitution, PDA seed substitution, CPI target substitution, amount wrap. Buggy model must violate, fixed model must reject. 639 tests. Iteration 24: address lookup table close-after-cooldown and 256-address cap leg on the local validator (cooldown counts SlotHashes blocks, no time-travel shortcut), BOM, ZWJ-emoji and embedded-DEL Memo shapes kernel decided in Lean (47 inputs) with five-checkpoint trace-length composition proved, equivalence not proved. Receipt 28 (Tensor Marketplace, ID verified from official docs) blocked by Solana public RPC rate limit, not issued. Design-spec site pass: Apple HIG primary, one 4px spacing scale, 44px targets, reduced motion.</p></article>
       <article class="status-card"><span class="tag">Live in repo</span><h3>Declaration map</h3><p>IDL in, one line per instruction: signers, writable accounts, PDA declarations. Audit-surface count attached. The declaration is the audit target, not the whole codebase.</p></article>
       <article class="status-card"><span class="tag">Live in repo</span><h3>Compute + wire budgets</h3><p>Static CU estimate per instruction, flagged over 1.4M. Transaction bytes at 1,232 live vs 4,096 proposed, PQ signer bulk counted per key. Estimates, not validator measurements.</p></article>
       <article class="status-card"><span class="tag">Live in repo</span><h3>Fixed-size key scan</h3><p>Lexical scan for hardcoded 32-byte keys, 64-byte signatures, Ed25519 assumptions. Those constants break when signature schemes change. Review each hit.</p></article>

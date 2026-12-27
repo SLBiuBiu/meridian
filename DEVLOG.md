@@ -1076,3 +1076,14 @@ Bridge: tab-CRLF/combining/program-id-signer Memo shapes kernel decided
 equivalence not proved. Receipt: Save (Solend) Lending twenty-seventh,
 on-curve keypair authority, no verified build record, verified fresh.
 629 tests.
+
+## 2026-12-27 iteration 24
+Validator: ALT close-after-cooldown + 256 cap leg, 22 cases, cooldown
+counts SlotHashes blocks (time travel does not close), rent exact,
+refusals unchanged; filtered local run 150.6s. Bridge: BOM/ZWJ-emoji/
+embedded-DEL Memo shapes kernel decided (47 inputs), five-checkpoint
+trace-length composition proved, equivalence not proved; receipt gen
+57m11s under parallel-lane contention/OOM rescue. Receipt 28 Tensor
+Marketplace ID verified official, issuance blocked Solana public RPC
+429 twice, not issued, 27 receipts stand. Design-spec site pass
+(Apple HIG primary). 639 tests.
