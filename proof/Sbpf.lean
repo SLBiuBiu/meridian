@@ -2999,6 +2999,88 @@ theorem runFastTraceFuel_append_running (fp : FProg) :
           simp only [runFastTraceFuel, hstep] at h
           cases h
 
+/-- Fast-layer terminal stability, halted case: once a
+    fuel segment has halted, extra fuel changes neither
+    the outcome nor the trace. With
+    `runFastTraceFuel_append_running` this covers every
+    first segment: a still-running segment continues,
+    a halted or faulted one is final. A chunk decide
+    that reaches the halt therefore also decides every
+    larger fuel bound, not only the exact step count. -/
+theorem runFastTraceFuel_append_halted (fp : FProg) :
+    ∀ (m n : Nat) (s s' : FState) (r0 : Nat),
+      (runFastTraceFuel fp m s).1 = .halted r0 s' →
+      runFastTraceFuel fp (m + n) s
+        = runFastTraceFuel fp m s := by
+  intro m
+  induction m with
+  | zero =>
+      intro n s s' r0 h
+      simp only [runFastTraceFuel] at h
+      cases h
+  | succ m ih =>
+      intro n s s' r0 h
+      cases hstep : fStep fp s with
+      | running s'' =>
+          have hfirst :
+              (runFastTraceFuel fp m s'').1
+                = .halted r0 s' := by
+            have h' := h
+            simp only [runFastTraceFuel, hstep] at h'
+            exact h'
+          have hwhole : m + 1 + n = (m + n) + 1 := by
+            omega
+          rw [hwhole]
+          simp only [runFastTraceFuel, hstep]
+          rw [ih n s'' s' r0 hfirst]
+      | halted r1 s'' =>
+          have hwhole : m + 1 + n = (m + n) + 1 := by
+            omega
+          rw [hwhole]
+          simp [runFastTraceFuel, hstep]
+      | fault f s'' =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+
+/-- Fast-layer terminal stability, faulted case: once a
+    fuel segment has faulted, extra fuel changes neither
+    the outcome nor the trace, so a faulting chunk
+    decide also decides every larger fuel bound. -/
+theorem runFastTraceFuel_append_fault (fp : FProg) :
+    ∀ (m n : Nat) (s s' : FState) (f : Fault),
+      (runFastTraceFuel fp m s).1 = .fault f s' →
+      runFastTraceFuel fp (m + n) s
+        = runFastTraceFuel fp m s := by
+  intro m
+  induction m with
+  | zero =>
+      intro n s s' f h
+      simp only [runFastTraceFuel] at h
+      cases h
+  | succ m ih =>
+      intro n s s' f h
+      cases hstep : fStep fp s with
+      | running s'' =>
+          have hfirst :
+              (runFastTraceFuel fp m s'').1
+                = .fault f s' := by
+            have h' := h
+            simp only [runFastTraceFuel, hstep] at h'
+            exact h'
+          have hwhole : m + 1 + n = (m + n) + 1 := by
+            omega
+          rw [hwhole]
+          simp only [runFastTraceFuel, hstep]
+          rw [ih n s'' s' f hfirst]
+      | halted r1 s'' =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+      | fault f1 s'' =>
+          have hwhole : m + 1 + n = (m + n) + 1 := by
+            omega
+          rw [hwhole]
+          simp [runFastTraceFuel, hstep]
+
 /-- Checkpoint substitution through a chunk boundary, in
     one statement: if a first segment ends still running
     in a history-form state `s'`, and `s''` is the same
