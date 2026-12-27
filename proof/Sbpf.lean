@@ -3081,6 +3081,99 @@ theorem runFastTraceFuel_append_fault (fp : FProg) :
           rw [hwhole]
           simp [runFastTraceFuel, hstep]
 
+/-- Fast-layer fuel append, unified: for every first
+    segment, either it ends still running and the whole
+    `m + n` run is the continuation from that checkpoint
+    with concatenated traces, or it has already halted
+    or faulted and extra fuel changes neither outcome
+    nor trace. This is the single dichotomy the chunked
+    kernel decides use at every boundary and at the
+    final chunk: no third behaviour (a halted segment
+    resuming, a running segment discarding its trace)
+    is possible in the fast layer. Composed from
+    `runFastTraceFuel_append_running`,
+    `runFastTraceFuel_append_halted` and
+    `runFastTraceFuel_append_fault`. -/
+theorem runFastTraceFuel_append_cases (fp : FProg)
+    (m n : Nat) (s : FState) :
+    (∃ s', (runFastTraceFuel fp m s).1 = .running s'
+      ∧ runFastTraceFuel fp (m + n) s
+        = ((runFastTraceFuel fp n s').1,
+            (runFastTraceFuel fp m s).2
+              ++ (runFastTraceFuel fp n s').2))
+    ∨ runFastTraceFuel fp (m + n) s
+        = runFastTraceFuel fp m s := by
+  cases hfirst : (runFastTraceFuel fp m s).1 with
+  | running s' =>
+      exact Or.inl ⟨s', rfl,
+        runFastTraceFuel_append_running fp m n s s'
+          hfirst⟩
+  | halted r0 s' =>
+      exact Or.inr
+        (runFastTraceFuel_append_halted fp m n s s' r0
+          hfirst)
+  | fault f s' =>
+      exact Or.inr
+        (runFastTraceFuel_append_fault fp m n s s' f
+          hfirst)
+
+/-- Fast-layer trace length is bounded by the fuel: a
+    segment never records more pcs than steps it was
+    given, so a decided packed segment of length `m`
+    cannot hide extra executed steps beyond the chunk. -/
+theorem runFastTraceFuel_trace_length_le (fp : FProg) :
+    ∀ (n : Nat) (s : FState),
+      (runFastTraceFuel fp n s).2.length ≤ n := by
+  intro n
+  induction n with
+  | zero => intro s; simp [runFastTraceFuel]
+  | succ n ih =>
+      intro s
+      cases hstep : fStep fp s with
+      | running s' =>
+          simp only [runFastTraceFuel, hstep,
+            List.length_cons]
+          have h := ih s'
+          omega
+      | halted r0 s' => simp [runFastTraceFuel, hstep]
+      | fault f s' => simp [runFastTraceFuel, hstep]
+
+/-- Fast-layer trace length, running case: a segment
+    that ends still running used every step of its
+    fuel, so its trace has exactly `n` pcs. With
+    `runFastTraceFuel_trace_length_le`, a chunk that
+    decides to a running checkpoint therefore pins
+    the executed step count exactly, not only an upper
+    bound -- the length half of the packed-trace
+    equality the chunk decides state. -/
+theorem runFastTraceFuel_trace_length_eq_of_running
+    (fp : FProg) :
+    ∀ (n : Nat) (s s' : FState),
+      (runFastTraceFuel fp n s).1 = .running s' →
+      (runFastTraceFuel fp n s).2.length = n := by
+  intro n
+  induction n with
+  | zero => intro s s' h; simp [runFastTraceFuel]
+  | succ n ih =>
+      intro s s' h
+      cases hstep : fStep fp s with
+      | running s'' =>
+          have hfirst :
+              (runFastTraceFuel fp n s'').1
+                = .running s' := by
+            have h' := h
+            simp only [runFastTraceFuel, hstep] at h'
+            exact h'
+          simp only [runFastTraceFuel, hstep,
+            List.length_cons]
+          rw [ih s'' s' hfirst]
+      | halted r0 s'' =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+      | fault f s'' =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+
 /-- Checkpoint substitution through a chunk boundary, in
     one statement: if a first segment ends still running
     in a history-form state `s'`, and `s''` is the same
