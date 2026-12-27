@@ -20,6 +20,16 @@ class StampTests(unittest.TestCase):
         text = "7,024 instructions, 101/101 agree, 42.38%"
         self.assertEqual(sync_counts.stamp(text, 610, 27), text)
 
+    def test_stamps_spelled_current_count(self):
+        text = ("Five hundred ninety-seven tests. "
+                "five hundred ninety-seven tests. "
+                "One hundred fifty-eight tests at that point.")
+        self.assertEqual(
+            sync_counts.stamp(text, 628, 27, full=False),
+            "Six hundred twenty-eight tests. "
+            "six hundred twenty-eight tests. "
+            "One hundred fifty-eight tests at that point.")
+
     def test_receipt_count_matches_badges(self):
         self.assertGreaterEqual(sync_counts.receipt_count(), 26)
 

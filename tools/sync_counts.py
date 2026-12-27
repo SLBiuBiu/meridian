@@ -40,6 +40,44 @@ def receipt_count(root=ROOT):
     return len(list((root / "badges").glob("*.json")))
 
 
+_ONES = ["zero", "one", "two", "three", "four", "five", "six",
+         "seven", "eight", "nine"]
+_TENS = {2: "twenty", 3: "thirty", 4: "forty", 5: "fifty",
+         6: "sixty", 7: "seventy", 8: "eighty", 9: "ninety"}
+_TEENS = {10: "ten", 11: "eleven", 12: "twelve", 13: "thirteen",
+          14: "fourteen", 15: "fifteen", 16: "sixteen",
+          17: "seventeen", 18: "eighteen", 19: "nineteen"}
+
+
+def words(n):
+    if n >= 100:
+        hundreds, rest = divmod(n, 100)
+        head = _ONES[hundreds] + " hundred"
+        return head + (" " + words(rest) if rest else "")
+    if n < 10:
+        return _ONES[n]
+    if n < 20:
+        return _TEENS[n]
+    tens, ones = divmod(n, 10)
+    return _TENS[tens] + ("-" + _ONES[ones] if ones else "")
+
+
+def _parse_spelled(s):
+    s = s.lower().replace("-", " ")
+    total, current = 0, 0
+    values = {w: i for i, w in enumerate(_ONES)}
+    values.update({w: k for k, w in _TEENS.items()})
+    values.update({w: k * 10 for k, w in _TENS.items()})
+    for token in s.split():
+        if token == "hundred":
+            current = max(current, 1) * 100
+        elif token in values:
+            current += values[token]
+        else:
+            return None
+    return total + current
+
+
 def stamp(text, tests, receipts, full=True):
     # website/index.html carries historical changelog counts;
     # only its first (current) passing line is stamped.
@@ -48,6 +86,20 @@ def stamp(text, tests, receipts, full=True):
     if full:
         text = re.sub(r"\b\d+ tests\b", f"{tests} tests", text)
         text = re.sub(r"\b\d+ receipts\b", f"{receipts} receipts", text)
+    # Spelled-out current count (website/index.html states it three
+    # times). Historical spelled counts are far below the current
+    # suite size; only near-current values are restamped.
+    def _spelled(m):
+        value = _parse_spelled(m.group(1))
+        if value is None or value < tests - 50:
+            return m.group(0)
+        spelled = words(tests)
+        if m.group(1)[0].isupper():
+            spelled = spelled.capitalize()
+        return spelled + " tests"
+    text = re.sub(
+        r"\b([A-Za-z]+ hundred(?: [a-z]+(?:-[a-z]+)?)?) tests\b",
+        _spelled, text)
     return text
 
 

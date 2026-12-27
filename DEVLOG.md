@@ -1075,4 +1075,4 @@ Bridge: tab-CRLF/combining/program-id-signer Memo shapes kernel decided
 (44 inputs), four-checkpoint trace-length composition proved,
 equivalence not proved. Receipt: Save (Solend) Lending twenty-seventh,
 on-curve keypair authority, no verified build record, verified fresh.
-628 tests.
+629 tests.
