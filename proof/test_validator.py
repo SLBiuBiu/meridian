@@ -7072,11 +7072,11 @@ def _multisig_init_shapes_leg(
               "single", "full", "max")
     account_kps = {
         role: throwaway(role.replace("_", "-"))
-        for role in ("mint", "dst")
-        + tuple(f"ms_{shape}" for shape in shapes)
-        + ("ms_rejected", "ms_wrong_length",
-           "ms_system_owned")
-        + tuple(f"src_{shape}" for shape in shapes)}
+        for role in ("mint", "dst",
+                     *(f"ms_{shape}" for shape in shapes),
+                     "ms_rejected", "ms_wrong_length",
+                     "ms_system_owned",
+                     *(f"src_{shape}" for shape in shapes))}
     setup = []
 
     def send_step(step, signers, instructions):

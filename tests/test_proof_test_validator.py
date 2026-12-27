@@ -3360,14 +3360,14 @@ class TransactionShapeTest(unittest.TestCase):
                 behavior.TOKEN_2022_PROGRAM_ID))
 
     def test_multisig_init_shapes_case_shapes(self):
-        roles = (("mint", "dst", "holder", "mallory")
-                 + tuple(f"member_{i}" for i in range(1, 13))
-                 + tuple(f"ms_{shape}" for shape in (
+        roles = ("mint", "dst", "holder", "mallory",
+                 *(f"member_{i}" for i in range(1, 13)),
+                 *(f"ms_{shape}" for shape in (
                      "legacy", "duplicate", "duplicate3",
-                     "single", "full", "max"))
-                 + ("ms_rejected", "ms_wrong_length",
-                    "ms_system_owned")
-                 + tuple(f"src_{shape}" for shape in (
+                     "single", "full", "max")),
+                 "ms_rejected", "ms_wrong_length",
+                 "ms_system_owned",
+                 *(f"src_{shape}" for shape in (
                      "legacy", "duplicate", "duplicate3",
                      "single", "full", "max")))
         addresses = {
