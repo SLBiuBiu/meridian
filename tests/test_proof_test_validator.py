@@ -3359,6 +3359,349 @@ class TransactionShapeTest(unittest.TestCase):
                     enumerate(leg_2022["cases"])]},
                 behavior.TOKEN_2022_PROGRAM_ID))
 
+    def test_multisig_init_shapes_case_shapes(self):
+        roles = (("mint", "dst", "holder", "mallory")
+                 + tuple(f"member_{i}" for i in range(1, 13))
+                 + tuple(f"ms_{shape}" for shape in (
+                     "legacy", "duplicate", "duplicate3",
+                     "single", "full", "max"))
+                 + ("ms_rejected", "ms_wrong_length",
+                    "ms_system_owned")
+                 + tuple(f"src_{shape}" for shape in (
+                     "legacy", "duplicate", "duplicate3",
+                     "single", "full", "max")))
+        addresses = {
+            role: bytes([n]) * 32
+            for n, role in enumerate(roles, start=41)}
+        cases = test_validator.multisig_init_shapes_cases(
+            addresses)
+        labels = [
+            "initialize-legacy-wrong-rent-account",
+            "initialize-legacy-rent-sysvar",
+            "transfer-legacy-one-member",
+            "transfer-legacy-two-members",
+            "reinitialize-legacy-form",
+            "initialize-duplicate-members",
+            "transfer-duplicate-single-slot-member-alone",
+            "transfer-duplicate-two-slot-member-alone",
+            "initialize-duplicate-members-m3",
+            "transfer-duplicate-m3-two-slot-member-alone",
+            "transfer-duplicate-m3-two-distinct-keys",
+            "initialize-single-member",
+            "transfer-single-nonmember",
+            "transfer-single-member",
+            "initialize-full-threshold",
+            "transfer-full-two-members",
+            "transfer-full-three-members",
+            "initialize-zero-members",
+            "initialize-twelve-members",
+            "initialize-twelve-members-legacy",
+            "initialize-wrong-length-account",
+            "initialize-system-owned-account",
+            "initialize-max-members",
+            "transfer-max-five-members",
+            "transfer-max-six-members"]
+        self.assertEqual([label for label, *_ in cases],
+                         labels)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, True, False, True, False,
+             True, False, True, True, False,
+             True, True, False, True, True,
+             False, True, False, False, False,
+             False, False, True, False, True])
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases],
+            [(), (), ("member_1",),
+             ("member_1", "member_2"), (),
+             (), ("member_2",), ("member_1",), (),
+             ("member_1",),
+             ("member_1", "member_2"), (), ("mallory",),
+             ("member_1",), (),
+             ("member_1", "member_2"),
+             ("member_1", "member_2", "member_3"), (),
+             (), (),
+             (), (), (),
+             tuple(f"member_{i}" for i in range(1, 6)),
+             tuple(f"member_{i}" for i in range(6, 12))])
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        rent_key = chain.b58decode(
+            test_validator.RENT_SYSVAR_ID)
+        members = [addresses[f"member_{i}"]
+                   for i in range(1, 13)]
+        # Legacy InitializeMultisig: data [2, m], the
+        # multisig writable, the rent slot readonly,
+        # then the members readonly non-signers. The
+        # wrong-rent refusal differs only in that slot.
+        pid, accounts, data = cases[1][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(data, bytes([2, 2]))
+        self.assertEqual(accounts, [
+            (addresses["ms_legacy"], False, True),
+            (rent_key, False, False)]
+            + [(m, False, False) for m in members[:3]])
+        self.assertEqual(cases[0][1][2], data)
+        self.assertEqual(cases[0][1][1][1],
+                         (addresses["mallory"], False, False))
+        self.assertEqual(cases[0][1][1][2:],
+                         accounts[2:])
+        # Duplicate slots are listed verbatim in the
+        # InitializeMultisig2 member accounts, at both
+        # thresholds, and the transfer that succeeds
+        # under one distinct key lists that key once.
+        for index, m in ((5, 2), (8, 3)):
+            pid, accounts, data = cases[index][1]
+            self.assertEqual(data, bytes([19, m]))
+            self.assertEqual(
+                [a[0] for a in accounts[1:]],
+                [members[0], members[0], members[1]])
+        pid, accounts, data = cases[7][1]
+        self.assertEqual(
+            [a for a in accounts if a[1]],
+            [(members[0], True, False)])
+        # Member-count edges: zero members lists no
+        # member accounts, twelve lists all twelve in
+        # both forms, and the max shape lists eleven.
+        self.assertEqual(cases[17][1][1],
+                         [(addresses["ms_rejected"],
+                           False, True)])
+        self.assertEqual(cases[17][1][2], bytes([19, 1]))
+        self.assertEqual(
+            [a[0] for a in cases[18][1][1][1:]], members)
+        self.assertEqual(cases[19][1][2], bytes([2, 2]))
+        self.assertEqual(cases[19][1][1][1],
+                         (rent_key, False, False))
+        self.assertEqual(
+            [a[0] for a in cases[19][1][1][2:]], members)
+        self.assertEqual(
+            [a[0] for a in cases[22][1][1][1:]],
+            members[:11])
+        self.assertEqual(cases[22][1][2], bytes([19, 6]))
+        # Modeled state: each source falls only on its
+        # shape's successful transfer, the destination
+        # accumulates every successful amount, and the
+        # rejected shapes never initialize.
+        models = [model for *_x, model in cases]
+        self.assertEqual(
+            [m["src_legacy_amount"] for m in models],
+            [1000000] * 3 + [876543] * 22)
+        self.assertEqual(
+            [m["src_duplicate_amount"] for m in models],
+            [900000] * 7 + [788889] * 18)
+        self.assertEqual(
+            [m["src_duplicate3_amount"] for m in models],
+            [800000] * 10 + [577778] * 15)
+        self.assertEqual(
+            [m["src_max_amount"] for m in models],
+            [500000] * 24 + [444445])
+        self.assertEqual(models[-1]["dst_amount"], 590129)
+        self.assertEqual(
+            [m["legacy_initialized"] for m in models],
+            [False] + [True] * 24)
+        self.assertEqual(
+            [m["max_initialized"] for m in models],
+            [False] * 22 + [True] * 3)
+        # Token-2022: the same instructions naming that
+        # program, with the same expectations and
+        # models -- the two pinned programs agree on
+        # every initialization shape here.
+        cases_2022 = \
+            test_validator.multisig_init_shapes_cases(
+                addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, *_ in cases_2022], labels)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases_2022],
+            [ok for _l, _ix, ok, _r, _s, _m in cases])
+        for (_l, ix, *_rest), (_l2, ix_2022, *_rest2) in \
+                zip(cases, cases_2022, strict=True):
+            self.assertEqual(
+                ix_2022[0],
+                chain.b58decode(
+                    behavior.TOKEN_2022_PROGRAM_ID))
+            self.assertEqual(ix_2022[1:], ix[1:])
+        self.assertEqual(
+            [model for *_x, model in cases_2022], models)
+
+    def test_multisig_init_shapes_leg_gate(self):
+        labels = [
+            "initialize-legacy-wrong-rent-account",
+            "initialize-legacy-rent-sysvar",
+            "transfer-legacy-one-member",
+            "transfer-legacy-two-members",
+            "reinitialize-legacy-form",
+            "initialize-duplicate-members",
+            "transfer-duplicate-single-slot-member-alone",
+            "transfer-duplicate-two-slot-member-alone",
+            "initialize-duplicate-members-m3",
+            "transfer-duplicate-m3-two-slot-member-alone",
+            "transfer-duplicate-m3-two-distinct-keys",
+            "initialize-single-member",
+            "transfer-single-nonmember",
+            "transfer-single-member",
+            "initialize-full-threshold",
+            "transfer-full-two-members",
+            "transfer-full-three-members",
+            "initialize-zero-members",
+            "initialize-twelve-members",
+            "initialize-twelve-members-legacy",
+            "initialize-wrong-length-account",
+            "initialize-system-owned-account",
+            "initialize-max-members",
+            "transfer-max-five-members",
+            "transfer-max-six-members"]
+        oks = [False, True, False, True, False,
+               True, False, True, True, False,
+               True, True, False, True, True,
+               False, True, False, False, False,
+               False, False, True, False, True]
+        # The wrong-length and system-owned error
+        # kinds are the one place the pinned programs
+        # diverge; the gate states each program's own.
+        def kinds_for(program_id):
+            is_2022 = program_id == \
+                behavior.TOKEN_2022_PROGRAM_ID
+            return ["InvalidArgument", None,
+                    "MissingRequiredSignature", None,
+                    "Custom",
+                    None, "MissingRequiredSignature",
+                    None, None, "MissingRequiredSignature",
+                    None, None, "MissingRequiredSignature",
+                    None, None,
+                    "MissingRequiredSignature", None,
+                    "Custom", "Custom", "Custom",
+                    "InvalidArgument" if is_2022
+                    else "InvalidAccountData",
+                    "IncorrectProgramId" if is_2022
+                    else "ExternalAccountDataModified",
+                    None, "MissingRequiredSignature",
+                    None]
+        signers = [[], [], ["member_1"],
+                   ["member_1", "member_2"], [],
+                   [], ["member_2"], ["member_1"], [],
+                   ["member_1"],
+                   ["member_1", "member_2"], [],
+                   ["mallory"], ["member_1"], [],
+                   ["member_1", "member_2"],
+                   ["member_1", "member_2", "member_3"],
+                   [], [], [],
+                   [], [], [],
+                   [f"member_{i}" for i in range(1, 6)],
+                   [f"member_{i}" for i in range(6, 12)]]
+        members = [f"member-{i}" for i in range(1, 13)]
+
+        def shape(m, member_list):
+            return {"m": m, "n": len(member_list),
+                    "initialized": True,
+                    "members": member_list}
+
+        def leg(program_id, **overrides):
+            base = {
+                "all_agree": True, "pre_state_match": True,
+                "token_program_id": program_id,
+                "rent_sysvar":
+                    test_validator.RENT_SYSVAR_ID,
+                "multisig_len": test_validator.MULTISIG_LEN,
+                "max_signers":
+                    test_validator.MULTISIG_MAX_SIGNERS,
+                "members": members,
+                "dst_owner": "holder",
+                "wrong_length":
+                    test_validator.MULTISIG_INIT_WRONG_LENGTH,
+                "cases": [
+                    {"label": label, "actual_ok": ok,
+                     "error_kind": kind,
+                     "signers": case_signers,
+                     "unchanged": not ok,
+                     "state_match": True,
+                     "lamports_match": True}
+                    for label, ok, kind, case_signers in
+                    zip(labels, oks, kinds_for(program_id),
+                        signers, strict=True)],
+                "bytes_match": {f"role-{i}": True
+                                for i in range(17)},
+                "src_amounts_before":
+                    test_validator.MULTISIG_INIT_SRC_AMOUNTS,
+                "transfer_amounts":
+                    test_validator
+                    .MULTISIG_INIT_TRANSFER_AMOUNTS,
+                "src_amounts_after": {
+                    shape_name:
+                    test_validator
+                    .MULTISIG_INIT_SRC_AMOUNTS[shape_name]
+                    - test_validator
+                    .MULTISIG_INIT_TRANSFER_AMOUNTS[
+                        shape_name]
+                    for shape_name in
+                    test_validator.MULTISIG_INIT_SRC_AMOUNTS},
+                "dst_amount_before":
+                    test_validator
+                    .MULTISIG_INIT_DST_AMOUNT_BEFORE,
+                "dst_amount_after": 590129,
+                "shapes_decoded": {
+                    "legacy": shape(2, members[:3]),
+                    "duplicate": shape(
+                        2, [members[0], members[0],
+                            members[1]]),
+                    "duplicate3": shape(
+                        3, [members[0], members[0],
+                            members[1]]),
+                    "single": shape(1, members[:1]),
+                    "full": shape(3, members[:3]),
+                    "max": shape(6, members[:11])},
+                "rejected_decoded": {
+                    "m": 0, "n": 0, "initialized": False,
+                    "members": []},
+                "system_owned_decoded": {
+                    "m": 0, "n": 0, "initialized": False,
+                    "members": []},
+                "dst_decoded": {"amount": 590129,
+                                "owner": "holder"}}
+            base.update(overrides)
+            return base
+
+        spl = leg(behavior.TOKEN_PROGRAM_ID)
+        self.assertTrue(
+            test_validator._multisig_init_shapes_leg_ok(spl))
+        leg_2022 = leg(behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertTrue(
+            test_validator._multisig_init_shapes_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        # The same outcomes pass either program's gate
+        # only under that program's id.
+        self.assertFalse(
+            test_validator._multisig_init_shapes_leg_ok(
+                spl, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_init_shapes_leg_ok(
+                leg_2022))
+        # A wrong-rent initialization, a single-slot
+        # member moving alone, a two-slot member
+        # satisfying m=3 alone, a twelve-member or
+        # wrong-length or system-owned initialization,
+        # or five members satisfying 6-of-11 each fail
+        # the gate, as does a duplicate shape decoded
+        # with distinct members.
+        for index in (0, 6, 9, 18, 20, 21, 23):
+            self.assertFalse(
+                test_validator._multisig_init_shapes_leg_ok(
+                    {**spl, "cases": [
+                        {**spl["cases"][index],
+                         "actual_ok": True,
+                         "error_kind": None,
+                         "unchanged": False}
+                        if i == index else case
+                        for i, case in
+                        enumerate(spl["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_init_shapes_leg_ok(
+                {**spl, "shapes_decoded": {
+                    **spl["shapes_decoded"],
+                    "duplicate": shape(2, members[:3])}}))
+        self.assertFalse(
+            test_validator._multisig_init_shapes_leg_ok(
+                {**spl, "dst_amount_after": 590128}))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32

@@ -157,9 +157,10 @@ listed twice to pad the signer list to four entries.
 Every refusal leaves both multisigs, both sources, and
 the destination bytes and lamports unchanged, exact
 modeled bytes after every case. InitializeMultisig2
-only: the rent-sysvar InitializeMultisig form, other
-member counts, and mints carrying extensions are not
-exercised.
+only in this leg: the rent-sysvar InitializeMultisig
+form and other member counts are the initialization
+shapes leg below, and mints carrying extensions are
+not exercised.
 
 Then the multisig mint/freeze authority legs, against
 each pinned token program in turn: one 2-of-3 multisig
@@ -364,6 +365,36 @@ The native mint account is not preloaded locally; a
 close authority over a native account, TransferChecked
 of a native balance, and mints carrying extensions are
 not exercised.
+
+Then the multisig initialization shapes legs, against
+each pinned token program in turn: the legacy
+rent-sysvar InitializeMultisig form (data [2, m]) the
+earlier legs never sampled initializes
+byte-identically to InitializeMultisig2, refuses a
+non-rent account in the rent slot, moves only at two
+members, and refuses re-initialization through the
+legacy form. Member counts at the edges: 1-of-1
+refuses a nonmember and moves under its member,
+3-of-3 refuses two and moves under three, 6-of-11 at
+the 11-slot cap refuses five and moves under the
+other six, and zero and twelve members are refused
+in both forms, as are a 165-byte wrong-length
+account and a 355-byte account owned by the system
+program. Duplicate member slots initialize verbatim
+and the threshold counts slots, not distinct keys:
+at m=2 with slots [a, a, b] the key a alone, listed
+once and signing once, moves funds while b alone is
+refused, and at m=3 a alone is refused while a plus
+b succeeds -- a duplicated member is not a
+distinct-signer multisig at the stated threshold, in
+either pinned program. Every refusal leaves the
+mint, destination, every multisig account, and every
+source bytes and lamports unchanged, exact modeled
+bytes and lamports after every case. An 11-of-11
+transfer is not sampled (eleven member signatures
+plus the separate fee payer exceed the 1232-byte
+transaction limit) and mints carrying extensions
+are not exercised.
 
 Then the versioned-transaction leg: a real Address Lookup
 Table (the runtime's native program at its canonical id,
@@ -6727,6 +6758,577 @@ def _multisig_native_leg(
             == (not is_2022))
     return leg
 
+# --- multisig initialization shapes leg ---------------------------
+# The initialization surface the earlier multisig legs
+# did not sample, against each pinned token program in
+# turn: the legacy rent-sysvar InitializeMultisig form
+# (data [2, m], accounts multisig, rent sysvar, then
+# members -- every earlier leg used InitializeMultisig2,
+# data [19, m], no rent account), member counts at the
+# edges (1-of-1, 3-of-3, 6-of-11 at the 11-slot cap,
+# zero members and twelve members refused), a multisig
+# account of the wrong length, one owned by the system
+# program instead of the token program, and duplicate
+# member slots. The duplicate shape is the finding:
+# initialization accepts the same key in two of the
+# three slots verbatim, and the threshold count then
+# counts slots, not distinct keys -- at m=2 with slots
+# [a, a, b] the single key a, listed once and signing
+# once, moves funds alone, while b alone is refused;
+# at m=3 with the same slots a alone is refused (two
+# slots) and a plus b succeeds (three slots, two
+# distinct keys). So a duplicated member is not a
+# distinct-signer multisig at the stated threshold,
+# pinned as observed in both pinned programs. The
+# legacy form with a non-rent account in the rent slot
+# is refused InvalidArgument; with the rent sysvar it
+# initializes byte-identically to InitializeMultisig2
+# and its source moves under two members, and
+# re-initializing it through the legacy form is
+# refused. Zero and twelve members are refused in
+# both forms; the wrong-length (165-byte) account and
+# the system-owned 355-byte account are refused too,
+# so neither initializes -- the one place the two
+# programs' error kinds diverge (SPL Token
+# InvalidAccountData / ExternalAccountDataModified,
+# Token-2022 InvalidArgument / IncorrectProgramId),
+# pinned per program in the gate. Refusals leave every watched account's
+# bytes and lamports unchanged; exact modeled bytes
+# and lamports are compared after every case. An
+# 11-of-11 transfer is not sampled: eleven member
+# signatures plus the separate fee payer exceed the
+# 1232-byte transaction limit, so the cap is sampled
+# at 6-of-11; mints carrying extensions are not
+# exercised.
+RENT_SYSVAR_ID = "SysvarRent111111111111111111111111111111111"
+MULTISIG_INIT_DST_AMOUNT_BEFORE = 7
+MULTISIG_INIT_REFUSAL_AMOUNT = 10_001
+MULTISIG_INIT_SRC_AMOUNTS = {
+    "legacy": 1_000_000, "duplicate": 900_000,
+    "duplicate3": 800_000, "single": 700_000,
+    "full": 600_000, "max": 500_000}
+MULTISIG_INIT_TRANSFER_AMOUNTS = {
+    "legacy": 123_457, "duplicate": 111_111,
+    "duplicate3": 222_222, "single": 33_333,
+    "full": 44_444, "max": 55_555}
+MULTISIG_INIT_MAX_M = 6
+MULTISIG_INIT_WRONG_LENGTH = 165
+
+
+def initialize_multisig_legacy_instruction(
+        multisig, members, m, rent_account=None,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Legacy InitializeMultisig instruction tuple.
+    Pure. Data is [2, m]; accounts are the multisig
+    writable, the rent sysvar readonly, then the
+    members readonly non-signers, unlike
+    InitializeMultisig2's [19, m] with no rent
+    account. rent_account overrides the rent slot,
+    for the wrong-rent refusal."""
+    rent = rent_account if rent_account is not None \
+        else chain.b58decode(RENT_SYSVAR_ID)
+    return (chain.b58decode(token_program_id),
+            [(multisig, False, True), (rent, False, False)]
+            + [(member, False, False) for member in members],
+            bytes([2, m]))
+
+
+def multisig_init_shapes_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries the mint,
+    destination, holder, mallory, member_1..member_12,
+    the nine multisig accounts (legacy, duplicate,
+    duplicate3, single, full, max, rejected,
+    wrong_length, system_owned -- the
+    rejected one reused for the zero/twelve attempts
+    since none initializes it), and a funded source
+    per shape that initializes. Model is the exact
+    state after the case: which shapes are
+    initialized and each source and the destination
+    amount. Both pinned programs agree on every
+    outcome here, so unlike the native leg the
+    expectations are not program-dependent; only the
+    wrong-length and system-owned error kinds
+    diverge, stated per program in the gate. Each refusal differs
+    from a succeeding instruction in one respect --
+    rent slot, signer set, slot count, member count,
+    account length, or account owner -- so the
+    refusal is attributable to that one difference.
+    The cases expected to succeed against intuition
+    are the duplicate-slot transfers: one distinct
+    key satisfies m=2 when it occupies two slots, and
+    two distinct keys satisfy m=3 the same way."""
+    members = [addresses[f"member_{i}"] for i in range(1, 13)]
+    a, b, c = members[0], members[1], members[2]
+    mint, dst = addresses["mint"], addresses["dst"]
+    mallory = addresses["mallory"]
+    shapes = ("legacy", "duplicate", "duplicate3",
+              "single", "full", "max")
+    before = {f"{shape}_initialized": False
+              for shape in shapes}
+    before.update(
+        {f"src_{shape}_amount":
+         MULTISIG_INIT_SRC_AMOUNTS[shape]
+         for shape in shapes})
+    before["dst_amount"] = MULTISIG_INIT_DST_AMOUNT_BEFORE
+
+    def after(model, shape, transferred=False):
+        out = {**model, f"{shape}_initialized": True}
+        if transferred:
+            amount = MULTISIG_INIT_TRANSFER_AMOUNTS[shape]
+            out[f"src_{shape}_amount"] -= amount
+            out["dst_amount"] += amount
+        return out
+
+    legacy_live = after(before, "legacy")
+    legacy_moved = after(legacy_live, "legacy", True)
+    duplicate_live = after(legacy_moved, "duplicate")
+    duplicate_moved = after(duplicate_live, "duplicate",
+                            True)
+    duplicate3_live = after(duplicate_moved, "duplicate3")
+    duplicate3_moved = after(duplicate3_live, "duplicate3",
+                             True)
+    single_live = after(duplicate3_moved, "single")
+    single_moved = after(single_live, "single", True)
+    full_live = after(single_moved, "full")
+    full_moved = after(full_live, "full", True)
+    max_live = after(full_moved, "max")
+    max_moved = after(max_live, "max", True)
+
+    def transfer(shape, signer_accounts, amount=None):
+        return multisig_transfer_instruction(
+            addresses[f"src_{shape}"], mint, dst,
+            addresses[f"ms_{shape}"], signer_accounts,
+            MULTISIG_INIT_REFUSAL_AMOUNT
+            if amount is None else amount,
+            token_program_id)
+
+    def moved(shape, signer_accounts):
+        return transfer(
+            shape, signer_accounts,
+            MULTISIG_INIT_TRANSFER_AMOUNTS[shape])
+
+    def init2(role, member_list, m):
+        return initialize_multisig_instruction(
+            addresses[role], member_list, m,
+            token_program_id)
+
+    def init_legacy(role, member_list, m, rent=None):
+        return initialize_multisig_legacy_instruction(
+            addresses[role], member_list, m, rent,
+            token_program_id)
+
+    member_roles = [f"member_{i}" for i in range(1, 13)]
+    return [
+        ("initialize-legacy-wrong-rent-account",
+         init_legacy("ms_legacy", [a, b, c], MULTISIG_M,
+                     rent=mallory),
+         False, "the rent slot holds a non-rent account",
+         (), before),
+        ("initialize-legacy-rent-sysvar",
+         init_legacy("ms_legacy", [a, b, c], MULTISIG_M),
+         True, None, (), legacy_live),
+        ("transfer-legacy-one-member",
+         transfer("legacy", [(a, True)]),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_1",), legacy_live),
+        ("transfer-legacy-two-members",
+         moved("legacy", [(a, True), (b, True)]),
+         True, None, ("member_1", "member_2"),
+         legacy_moved),
+        ("reinitialize-legacy-form",
+         init_legacy("ms_legacy", [a, b, c], MULTISIG_M),
+         False, "multisig is already initialized",
+         (), legacy_moved),
+        ("initialize-duplicate-members",
+         init2("ms_duplicate", [a, a, b], MULTISIG_M),
+         True, None, (), duplicate_live),
+        ("transfer-duplicate-single-slot-member-alone",
+         transfer("duplicate", [(b, True)]),
+         False, "the member occupying one slot is below "
+                "the m=2 threshold alone",
+         ("member_2",), duplicate_live),
+        ("transfer-duplicate-two-slot-member-alone",
+         moved("duplicate", [(a, True)]),
+         True, None, ("member_1",), duplicate_moved),
+        ("initialize-duplicate-members-m3",
+         init2("ms_duplicate3", [a, a, b], 3),
+         True, None, (), duplicate3_live),
+        ("transfer-duplicate-m3-two-slot-member-alone",
+         transfer("duplicate3", [(a, True)]),
+         False, "two slots are below the m=3 threshold",
+         ("member_1",), duplicate3_live),
+        ("transfer-duplicate-m3-two-distinct-keys",
+         moved("duplicate3", [(a, True), (b, True)]),
+         True, None, ("member_1", "member_2"),
+         duplicate3_moved),
+        ("initialize-single-member",
+         init2("ms_single", [a], 1),
+         True, None, (), single_live),
+        ("transfer-single-nonmember",
+         transfer("single", [(mallory, True)]),
+         False, "a nonmember signature does not count "
+                "toward the 1-of-1 threshold",
+         ("mallory",), single_live),
+        ("transfer-single-member",
+         moved("single", [(a, True)]),
+         True, None, ("member_1",), single_moved),
+        ("initialize-full-threshold",
+         init2("ms_full", [a, b, c], 3),
+         True, None, (), full_live),
+        ("transfer-full-two-members",
+         transfer("full", [(a, True), (b, True)]),
+         False, "two members are below the 3-of-3 "
+                "threshold",
+         ("member_1", "member_2"), full_live),
+        ("transfer-full-three-members",
+         moved("full", [(a, True), (b, True), (c, True)]),
+         True, None, ("member_1", "member_2", "member_3"),
+         full_moved),
+        ("initialize-zero-members",
+         init2("ms_rejected", [], 1),
+         False, "zero members is refused",
+         (), full_moved),
+        ("initialize-twelve-members",
+         init2("ms_rejected", members, MULTISIG_M),
+         False, "twelve members exceed the 11-slot cap",
+         (), full_moved),
+        ("initialize-twelve-members-legacy",
+         init_legacy("ms_rejected", members, MULTISIG_M),
+         False, "twelve members exceed the 11-slot cap "
+                "in the legacy form too",
+         (), full_moved),
+        ("initialize-wrong-length-account",
+         init2("ms_wrong_length", [a, b, c], MULTISIG_M),
+         False, "a 165-byte account is not the 355-byte "
+                "multisig length",
+         (), full_moved),
+        ("initialize-system-owned-account",
+         init2("ms_system_owned", [a, b, c], MULTISIG_M),
+         False, "the account is owned by the system "
+                "program, not the token program",
+         (), full_moved),
+        ("initialize-max-members",
+         init2("ms_max", members[:11],
+               MULTISIG_INIT_MAX_M),
+         True, None, (), max_live),
+        ("transfer-max-five-members",
+         transfer("max", [(m, True)
+                          for m in members[:5]]),
+         False, "five members are below the 6-of-11 "
+                "threshold",
+         tuple(member_roles[:5]), max_live),
+        ("transfer-max-six-members",
+         moved("max", [(m, True) for m in members[5:11]]),
+         True, None, tuple(member_roles[5:11]), max_moved),
+    ]
+
+
+def _multisig_init_shapes_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Multisig initialization shapes on the validator.
+
+    Setup creates an extension-free mint (holder as
+    mint authority), a holder-owned destination, nine
+    multisig accounts left uninitialized for the
+    cases (six shapes that initialize, one reused for
+    the zero/twelve-member refusals, one 165-byte
+    wrong-length account, and one 355-byte account
+    owned by the system program), and a funded source
+    owned by each initializing shape. The
+    multisig_init_shapes_cases sequence then runs as
+    signed transactions with the validator payer as
+    fee payer only; bytes and lamports of the mint,
+    destination, every multisig account, and every
+    source are read back after every case and compared
+    to the exact modeled state, refusals included.
+    Run for both pinned token programs; the modeled
+    outcomes agree, duplicate-slot counting included,
+    with only the wrong-length and system-owned error
+    kinds diverging between the programs.
+    An 11-of-11 transfer (eleven member signatures
+    plus the separate fee payer exceed the 1232-byte
+    transaction limit) and mints carrying extensions
+    are not exercised here."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-init-shapes{suffix}-{name}"
+            .encode()).digest())
+
+    member_kps = {f"member_{i}": throwaway(f"member-{i}")
+                  for i in range(1, 13)}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    shapes = ("legacy", "duplicate", "duplicate3",
+              "single", "full", "max")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("mint", "dst")
+        + tuple(f"ms_{shape}" for shape in shapes)
+        + ("ms_rejected", "ms_wrong_length",
+           "ms_system_owned")
+        + tuple(f"src_{shape}" for shape in shapes)}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"mint": behavior.MINT_LEN,
+              "dst": behavior.ACCOUNT_LEN,
+              "ms_wrong_length":
+                  MULTISIG_INIT_WRONG_LENGTH}
+    for shape in shapes:
+        spaces[f"ms_{shape}"] = MULTISIG_LEN
+        spaces[f"src_{shape}"] = behavior.ACCOUNT_LEN
+    spaces["ms_rejected"] = MULTISIG_LEN
+    spaces["ms_system_owned"] = MULTISIG_LEN
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        owner = system_key if role == "ms_system_owned" \
+            else token_key
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + owner)])
+    mint = account_kps["mint"].pubkey
+    dst = account_kps["dst"].pubkey
+    members = [member_kps[f"member_{i}"].pubkey
+               for i in range(1, 13)]
+    send_step("initialize-mint", [payer], [(
+        token_key, [(mint, False, True)],
+        bytes([20, behavior.DECIMALS]) + holder.pubkey
+        + b"\x00")])
+    send_step("initialize-dst", [payer], [(
+        token_key, [(dst, False, True), (mint, False, False)],
+        bytes([18]) + holder.pubkey)])
+    send_step("mint-dst-amount", [payer, holder], [
+        multisig_mint_instruction(
+            mint, dst, holder.pubkey, [],
+            MULTISIG_INIT_DST_AMOUNT_BEFORE,
+            token_program_id, authority_signer=True)])
+    for shape in shapes:
+        src = account_kps[f"src_{shape}"].pubkey
+        send_step(f"initialize-src-{shape}", [payer], [(
+            token_key,
+            [(src, False, True), (mint, False, False)],
+            bytes([18])
+            + account_kps[f"ms_{shape}"].pubkey)])
+        send_step(f"mint-src-{shape}", [payer, holder], [
+            multisig_mint_instruction(
+                mint, src, holder.pubkey, [],
+                MULTISIG_INIT_SRC_AMOUNTS[shape],
+                token_program_id, authority_signer=True)])
+
+    shape_members = {
+        "legacy": members[:3],
+        "duplicate": [members[0], members[0], members[1]],
+        "duplicate3": [members[0], members[0], members[1]],
+        "single": members[:1],
+        "full": members[:3],
+        "max": members[:11],
+    }
+    shape_m = {"legacy": MULTISIG_M, "duplicate": MULTISIG_M,
+               "duplicate3": 3, "single": 1, "full": 3,
+               "max": MULTISIG_INIT_MAX_M}
+    supply = (sum(MULTISIG_INIT_SRC_AMOUNTS.values())
+              + MULTISIG_INIT_DST_AMOUNT_BEFORE)
+
+    def modeled_account(owner, amount):
+        return behavior.encode_account({
+            "initialized": True, "mint": mint,
+            "owner": owner, "amount": amount,
+            "delegate": None, "state": 1, "is_native": None,
+            "delegated_amount": 0, "close_authority": None})
+
+    def modeled_state(model):
+        state = {
+            "mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": supply,
+                "mint_authority": holder.pubkey,
+                "freeze_authority": None}),
+            "dst": modeled_account(holder.pubkey,
+                                   model["dst_amount"]),
+            "ms_rejected": bytes(MULTISIG_LEN),
+            "ms_wrong_length":
+                bytes(MULTISIG_INIT_WRONG_LENGTH),
+            "ms_system_owned": bytes(MULTISIG_LEN),
+        }
+        for shape in shapes:
+            state[f"ms_{shape}"] = multisig_bytes(
+                shape_m[shape], shape_members[shape],
+                initialized=model[f"{shape}_initialized"])
+            state[f"src_{shape}"] = modeled_account(
+                account_kps[f"ms_{shape}"].pubkey,
+                model[f"src_{shape}_amount"])
+        return state
+
+    watched = {role: kp.pubkey
+               for role, kp in account_kps.items()}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "mallory": mallory.pubkey,
+        "holder": holder.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory}
+    previous = snapshot()
+    pre_model = {f"{shape}_initialized": False
+                 for shape in shapes}
+    pre_model.update(
+        {f"src_{shape}_amount":
+         MULTISIG_INIT_SRC_AMOUNTS[shape]
+         for shape in shapes})
+    pre_model["dst_amount"] = MULTISIG_INIT_DST_AMOUNT_BEFORE
+    pre_state_match = all(
+        previous[role]
+        == (rents[role], modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_init_shapes_cases(
+                addresses, token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == rents[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+    final = previous
+    final_model = rows[-1]["model"]
+
+    def decoded_shape(role):
+        data = final[role][1]
+        if not data or len(data) != MULTISIG_LEN:
+            return None
+        return multisig_decode(data)
+
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; multisig "
+                "initialization shapes the earlier legs "
+                "did not sample. The legacy rent-sysvar "
+                "InitializeMultisig form initializes "
+                "byte-identically to InitializeMultisig2 "
+                "and refuses a non-rent account in the "
+                "rent slot; 1-of-1, 3-of-3, and 6-of-11 "
+                "at the 11-slot cap initialize and move "
+                "only at threshold; zero and twelve "
+                "members are refused in both forms, as "
+                "are a 165-byte wrong-length account and "
+                "a system-owned 355-byte account. "
+                "Duplicate member slots initialize "
+                "verbatim and the threshold counts "
+                "slots, not distinct keys: at m=2 with "
+                "slots [a, a, b] the key a alone moves "
+                "funds while b alone is refused, and "
+                "at m=3 a alone is refused while a "
+                "plus b succeeds. The fee payer is a "
+                "separate key and signs no case as a "
+                "member. An 11-of-11 transfer and mints "
+                "carrying extensions are not exercised; "
+                "not an audit",
+        "token_program_id": token_program_id,
+        "rent_sysvar": RENT_SYSVAR_ID,
+        "multisig_len": MULTISIG_LEN,
+        "max_signers": MULTISIG_MAX_SIGNERS,
+        "members": [chain.b58encode(m) for m in members],
+        "mint": chain.b58encode(mint),
+        "dst": chain.b58encode(dst),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "multisig_accounts": {
+            shape: chain.b58encode(
+                account_kps[f"ms_{shape}"].pubkey)
+            for shape in shapes},
+        "rejected_account": chain.b58encode(
+            account_kps["ms_rejected"].pubkey),
+        "wrong_length_account": chain.b58encode(
+            account_kps["ms_wrong_length"].pubkey),
+        "wrong_length": MULTISIG_INIT_WRONG_LENGTH,
+        "system_owned_account": chain.b58encode(
+            account_kps["ms_system_owned"].pubkey),
+        "src_amounts_before": dict(
+            MULTISIG_INIT_SRC_AMOUNTS),
+        "transfer_amounts": dict(
+            MULTISIG_INIT_TRANSFER_AMOUNTS),
+        "dst_amount_before":
+            MULTISIG_INIT_DST_AMOUNT_BEFORE,
+        "src_amounts_after": {
+            shape: final_model[f"src_{shape}_amount"]
+            for shape in shapes},
+        "dst_amount_after": final_model["dst_amount"],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "shapes_decoded": {
+            shape: decoded_shape(f"ms_{shape}")
+            for shape in shapes},
+        "rejected_decoded": decoded_shape("ms_rejected"),
+        "system_owned_decoded":
+            decoded_shape("ms_system_owned"),
+        "dst_decoded": behavior.decode_account(final["dst"][1])
+                       if final["dst"][1] else None,
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
 # --- pinned real Address Lookup Table leg -------------------------
 # Model of the lookup-table program's sampled surface. Table
 # account layout, modeled byte for byte: a 56-byte meta
@@ -8329,6 +8931,14 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
             multisig_native_2022 = _multisig_native_leg(
                 url, payer, behavior.TOKEN_2022_PROGRAM_ID)
             multisig_native_2022["preload"] = preload
+            multisig_init_shapes = \
+                _multisig_init_shapes_leg(url, payer)
+            multisig_init_shapes["preload"] = preload
+            multisig_init_shapes_2022 = \
+                _multisig_init_shapes_leg(
+                    url, payer,
+                    behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_init_shapes_2022["preload"] = preload
             lookup_table = _lookup_table_leg(url, payer)
             lookup_table["preload"] = preload
             v0_lookup_table = _v0_lookup_leg(url, payer)
@@ -8477,6 +9087,10 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 "token_multisig_native": multisig_native,
                 "token_2022_multisig_native":
                     multisig_native_2022,
+                "token_multisig_init_shapes":
+                    multisig_init_shapes,
+                "token_2022_multisig_init_shapes":
+                    multisig_init_shapes_2022,
                 "address_lookup_table": lookup_table,
                 "v0_lookup_table": v0_lookup_table,
             }
@@ -9652,6 +10266,167 @@ def _multisig_native_leg_ok(
                  == leg.get("holder_account"))))
 
 
+def _multisig_init_shapes_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig initialization
+    shapes leg against one token program. Pure. Both
+    pinned programs agree on every outcome, so the
+    gate states one outcome set for either, with the
+    two error kinds that diverge stated per program
+    (wrong-length and system-owned initialization):
+    the legacy
+    rent-sysvar form refuses a non-rent rent slot,
+    initializes, moves only at two members, and
+    refuses re-initialization; duplicate slots [a, a, b]
+    initialize verbatim and count by slot, so a alone
+    satisfies m=2, b alone does not, a alone falls
+    short of m=3, and a plus b satisfies it; 1-of-1
+    refuses a nonmember and moves under its member;
+    3-of-3 refuses two and moves under three; zero
+    and twelve members, a wrong-length account, and a
+    system-owned account never initialize; 6-of-11 at
+    the slot cap refuses five and moves under the
+    other six. Every refusal leaves every watched
+    account unchanged and state- and lamports-matched,
+    and the decoded shapes carry the duplicate slots
+    exactly as initialized."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    shapes = leg.get("shapes_decoded") or {}
+    duplicate = shapes.get("duplicate") or {}
+    duplicate3 = shapes.get("duplicate3") or {}
+    max_shape = shapes.get("max") or {}
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    wrong_length_kind = "InvalidArgument" if is_2022 \
+        else "InvalidAccountData"
+    system_owned_kind = "IncorrectProgramId" if is_2022 \
+        else "ExternalAccountDataModified"
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("rent_sysvar") == RENT_SYSVAR_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("max_signers") == MULTISIG_MAX_SIGNERS
+        and len(members) == 12
+        and len(set(members)) == 12
+        and leg.get("wrong_length")
+            == MULTISIG_INIT_WRONG_LENGTH
+        and [c.get("label") for c in cases] == [
+            "initialize-legacy-wrong-rent-account",
+            "initialize-legacy-rent-sysvar",
+            "transfer-legacy-one-member",
+            "transfer-legacy-two-members",
+            "reinitialize-legacy-form",
+            "initialize-duplicate-members",
+            "transfer-duplicate-single-slot-member-alone",
+            "transfer-duplicate-two-slot-member-alone",
+            "initialize-duplicate-members-m3",
+            "transfer-duplicate-m3-two-slot-member-alone",
+            "transfer-duplicate-m3-two-distinct-keys",
+            "initialize-single-member",
+            "transfer-single-nonmember",
+            "transfer-single-member",
+            "initialize-full-threshold",
+            "transfer-full-two-members",
+            "transfer-full-three-members",
+            "initialize-zero-members",
+            "initialize-twelve-members",
+            "initialize-twelve-members-legacy",
+            "initialize-wrong-length-account",
+            "initialize-system-owned-account",
+            "initialize-max-members",
+            "transfer-max-five-members",
+            "transfer-max-six-members"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, True, False, True, False,
+            True, False, True, True, False,
+            True, True, False, True, True,
+            False, True, False, False, False,
+            False, False, True, False, True]
+        and [c.get("error_kind") for c in cases] == [
+            "InvalidArgument", None,
+            "MissingRequiredSignature", None, "Custom",
+            None, "MissingRequiredSignature", None, None,
+            "MissingRequiredSignature",
+            None, None, "MissingRequiredSignature", None,
+            None,
+            "MissingRequiredSignature", None, "Custom",
+            "Custom", "Custom",
+            wrong_length_kind, system_owned_kind, None,
+            "MissingRequiredSignature", None]
+        and [c.get("signers") for c in cases] == [
+            [], [], ["member_1"],
+            ["member_1", "member_2"], [],
+            [], ["member_2"], ["member_1"], [],
+            ["member_1"],
+            ["member_1", "member_2"], [], ["mallory"],
+            ["member_1"], [],
+            ["member_1", "member_2"],
+            ["member_1", "member_2", "member_3"], [],
+            [], [],
+            [], [], [],
+            [f"member_{i}" for i in range(1, 6)],
+            [f"member_{i}" for i in range(6, 12)]]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 17
+        and leg.get("src_amounts_before")
+            == MULTISIG_INIT_SRC_AMOUNTS
+        and leg.get("transfer_amounts")
+            == MULTISIG_INIT_TRANSFER_AMOUNTS
+        and leg.get("src_amounts_after") == {
+            shape: MULTISIG_INIT_SRC_AMOUNTS[shape]
+            - MULTISIG_INIT_TRANSFER_AMOUNTS[shape]
+            for shape in MULTISIG_INIT_SRC_AMOUNTS}
+        and leg.get("dst_amount_before")
+            == MULTISIG_INIT_DST_AMOUNT_BEFORE
+        and leg.get("dst_amount_after")
+            == MULTISIG_INIT_DST_AMOUNT_BEFORE
+            + sum(MULTISIG_INIT_TRANSFER_AMOUNTS.values())
+        and (shapes.get("legacy") or {}).get("m")
+            == MULTISIG_M
+        and (shapes.get("legacy") or {}).get("n") == 3
+        and (shapes.get("legacy") or {}).get("members")
+            == members[:3]
+        and duplicate.get("m") == MULTISIG_M
+        and duplicate.get("n") == 3
+        and duplicate.get("members")
+            == [members[0], members[0], members[1]]
+        and duplicate3.get("m") == 3
+        and duplicate3.get("n") == 3
+        and duplicate3.get("members")
+            == [members[0], members[0], members[1]]
+        and (shapes.get("single") or {}).get("m") == 1
+        and (shapes.get("single") or {}).get("n") == 1
+        and (shapes.get("single") or {}).get("members")
+            == members[:1]
+        and (shapes.get("full") or {}).get("m") == 3
+        and (shapes.get("full") or {}).get("n") == 3
+        and (shapes.get("full") or {}).get("members")
+            == members[:3]
+        and max_shape.get("m") == MULTISIG_INIT_MAX_M
+        and max_shape.get("n") == MULTISIG_MAX_SIGNERS
+        and max_shape.get("members") == members[:11]
+        and all((shapes.get(shape) or {}).get(
+                "initialized")
+                for shape in ("legacy", "duplicate",
+                              "duplicate3", "single",
+                              "full", "max"))
+        and not (leg.get("rejected_decoded") or {}).get(
+            "initialized")
+        and not (leg.get("system_owned_decoded")
+                 or {}).get("initialized")
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == leg.get("dst_amount_after")
+        and (leg.get("dst_decoded") or {}).get("owner")
+            == leg.get("dst_owner"))
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -9760,6 +10535,10 @@ def main():
     multisig_native = out.get("token_multisig_native") or {}
     multisig_native_2022 = out.get(
         "token_2022_multisig_native") or {}
+    multisig_init_shapes = out.get(
+        "token_multisig_init_shapes") or {}
+    multisig_init_shapes_2022 = out.get(
+        "token_2022_multisig_init_shapes") or {}
     lookup_table = out.get("address_lookup_table") or {}
     v0_lookup_table = out.get("v0_lookup_table") or {}
     ok = out.get("level") == "test-validator" \
@@ -9848,6 +10627,11 @@ def main():
         and _multisig_native_leg_ok(multisig_native) \
         and _multisig_native_leg_ok(
             multisig_native_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_init_shapes_leg_ok(
+            multisig_init_shapes) \
+        and _multisig_init_shapes_leg_ok(
+            multisig_init_shapes_2022,
             behavior.TOKEN_2022_PROGRAM_ID) \
         and _lookup_table_leg_ok(lookup_table) \
         and _v0_lookup_leg_ok(v0_lookup_table) \
