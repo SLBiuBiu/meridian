@@ -1040,3 +1040,6 @@ Validator: multisig set-authority variants both token programs, 27 cases each, f
 
 ## 2026-12-27 iteration 16
 Validator: multisig checked/burn legs both token programs, 27 cases each, refusals unchanged. Bridge: partial-log/data/truncated Memo shapes kernel decided (23 inputs), append dichotomy proved, equivalence not proved. Receipt: Jito Tip Distribution twentieth, verified fresh, no verified build record. 531 tests.
+
+## 2026-12-27 iteration 17
+Validator: multisig delegate burn and delegate replacement legs both token programs, 21 cases each, refusals unchanged. Bridge: two-signer invalid and account-field Memo shapes kernel decided (26 inputs), checkpoint composition proved, equivalence not proved. Receipt: MarginFi v2 twenty-first, verified fresh, verified build record predates deployment. 541 tests.

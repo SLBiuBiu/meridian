@@ -255,3 +255,19 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   rebuild run, source correspondence unchecked. Canonical IDL
   and security metadata absences pinned. Behavior unchecked,
   verified fresh after issue. Not an audit.
+
+- `marginfi-v2-2026-12-27.json` / `.md` — MarginFi v2,
+  `MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 483802343), 3,168,592-byte deployed bytes
+  sha256
+  `250199c847d741ed8bdbd9b45781080dbb66a74fa4afad548edfc8e6f4599fdb`
+  at issue. Twenty-first program receipted. Verified-build
+  record present but recorded before the current deployment
+  (recorded deploy slot 456093551), so it does not cover
+  these bytes; no rebuild run, source correspondence
+  unchecked. Canonical IDL metadata present, mutable, under
+  a metadata authority differing from the upgrade authority,
+  pinned by hash and not parsed; canonical security metadata
+  absence pinned. Behavior unchecked, verified fresh after
+  issue. Not an audit.
