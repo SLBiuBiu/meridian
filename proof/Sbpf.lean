@@ -3343,6 +3343,132 @@ theorem packTrace_append (base : Nat) :
         ih l2, Nat.pow_succ, Nat.mul_add]
       ac_rfl
 
+/-- Checkpoint substitution, running continuation: under
+    the hypotheses of
+    `runFastTraceFuel_checkpoint_overlay_congr`, if the
+    continuation from the substituted (compacted)
+    checkpoint ends still running in `s'''`, then the
+    unsegmented `m + n` run abstractly ends still
+    running in the abstraction of `s'''`, and the two
+    segment traces concatenate to the whole run's trace.
+    With the halted form (iteration 17) and the fault
+    form below, every continuation outcome a chunk
+    decide can reach from a compacted checkpoint --
+    running, halted or faulted -- is the abstracted
+    outcome of the whole execution. -/
+theorem runFastTraceFuel_checkpoint_overlay_congr_running
+    {fp : FProg} (hdst : fDstBoundOk fp = true)
+    {m : Nat} {s s' s'' s''' : FState} {n : Nat}
+    (hfirst : (runFastTraceFuel fp m s).1
+      = .running s')
+    (hlen' : s'.regs.length = 11)
+    (hlen'' : s''.regs.length = 11)
+    (hregs : s'.regs = s''.regs) (hpc : s'.pc = s''.pc)
+    (hstack : s'.stack = s''.stack)
+    (hbase : s'.baseMem = s''.baseMem)
+    (hregions : s'.regions = s''.regions)
+    (hlogs : s'.logs = s''.logs)
+    (hret : s'.returnData = s''.returnData)
+    (hover : fOverlayEqBool s'.writes s''.writes = true)
+    (hrun : (runFastTraceFuel fp n s'').1
+      = .running s''') :
+    absOutcome (runFastTraceFuel fp (m + n) s).1
+      = .running (absState s''')
+    ∧ (runFastTraceFuel fp m s).2
+        ++ (runFastTraceFuel fp n s'').2
+      = (runFastTraceFuel fp (m + n) s).2 := by
+  obtain ⟨hout, htr⟩ :=
+    runFastTraceFuel_checkpoint_overlay_congr hdst
+      hfirst hlen' hlen'' hregs hpc hstack hbase
+      hregions hlogs hret hover n
+  refine ⟨?_, htr⟩
+  rw [← hout, hrun]
+  rfl
+
+/-- Checkpoint substitution, faulted continuation: under
+    the hypotheses of
+    `runFastTraceFuel_checkpoint_overlay_congr`, if the
+    continuation from the substituted (compacted)
+    checkpoint faults with `f` in `s'''`, then the
+    unsegmented `m + n` run abstractly faults with the
+    same `f` in the abstraction of `s'''`, and the two
+    segment traces concatenate to the whole run's trace.
+    No decided Memo path faults, so this branch is
+    proved for the model but not exercised by a
+    kernel-decided faulting execution. -/
+theorem runFastTraceFuel_checkpoint_overlay_congr_fault
+    {fp : FProg} (hdst : fDstBoundOk fp = true)
+    {m : Nat} {s s' s'' s''' : FState} {f : Fault}
+    {n : Nat}
+    (hfirst : (runFastTraceFuel fp m s).1
+      = .running s')
+    (hlen' : s'.regs.length = 11)
+    (hlen'' : s''.regs.length = 11)
+    (hregs : s'.regs = s''.regs) (hpc : s'.pc = s''.pc)
+    (hstack : s'.stack = s''.stack)
+    (hbase : s'.baseMem = s''.baseMem)
+    (hregions : s'.regions = s''.regions)
+    (hlogs : s'.logs = s''.logs)
+    (hret : s'.returnData = s''.returnData)
+    (hover : fOverlayEqBool s'.writes s''.writes = true)
+    (hfault : (runFastTraceFuel fp n s'').1
+      = .fault f s''') :
+    absOutcome (runFastTraceFuel fp (m + n) s).1
+      = .fault f (absState s''')
+    ∧ (runFastTraceFuel fp m s).2
+        ++ (runFastTraceFuel fp n s'').2
+      = (runFastTraceFuel fp (m + n) s).2 := by
+  obtain ⟨hout, htr⟩ :=
+    runFastTraceFuel_checkpoint_overlay_congr hdst
+      hfirst hlen' hlen'' hregs hpc hstack hbase
+      hregions hlogs hret hover n
+  refine ⟨?_, htr⟩
+  rw [← hout, hfault]
+  rfl
+
+/-- Checkpoint substitution, packed trace: under the
+    hypotheses of
+    `runFastTraceFuel_checkpoint_overlay_congr`, the
+    packed trace of the whole `m + n` run is the packed
+    first segment plus `base ^ m` times the packed
+    continuation from the substituted (compacted)
+    checkpoint, for every base. Composed from the
+    checkpoint trace concatenation,
+    `runFastTraceFuel_trace_length_eq_of_running` and
+    `packTrace_append`, so the packed segment a chunk
+    decide pins after a boundary compaction is exactly
+    the high part of the whole execution's packed trace
+    at the first segment's fuel offset -- neither
+    shifted by the compaction nor missing the boundary
+    pc. -/
+theorem runFastTraceFuel_checkpoint_overlay_congr_packTrace
+    {fp : FProg} (hdst : fDstBoundOk fp = true)
+    {m : Nat} {s s' s'' : FState}
+    (hfirst : (runFastTraceFuel fp m s).1
+      = .running s')
+    (hlen' : s'.regs.length = 11)
+    (hlen'' : s''.regs.length = 11)
+    (hregs : s'.regs = s''.regs) (hpc : s'.pc = s''.pc)
+    (hstack : s'.stack = s''.stack)
+    (hbase : s'.baseMem = s''.baseMem)
+    (hregions : s'.regions = s''.regions)
+    (hlogs : s'.logs = s''.logs)
+    (hret : s'.returnData = s''.returnData)
+    (hover : fOverlayEqBool s'.writes s''.writes = true)
+    (base n : Nat) :
+    packTrace base (runFastTraceFuel fp (m + n) s).2
+      = packTrace base (runFastTraceFuel fp m s).2
+        + base ^ m
+          * packTrace base
+              (runFastTraceFuel fp n s'').2 := by
+  obtain ⟨-, htr⟩ :=
+    runFastTraceFuel_checkpoint_overlay_congr hdst
+      hfirst hlen' hlen'' hregs hpc hstack hbase
+      hregions hlogs hret hover n
+  rw [← htr, packTrace_append,
+    runFastTraceFuel_trace_length_eq_of_running fp m
+      s s' hfirst]
+
 /-- Trace composition across a checkpoint: if the first
     fuel segment ends still running in `s'`, the whole
     trace is the first segment's trace followed by the
