@@ -1033,3 +1033,7 @@ Validator: multisig delegate/close authority legs both token programs, holder ca
 
 ## 2026-12-26 iteration 14
 Validator: multisig owner approve/revoke legs both token programs, 17 cases each, refusals unchanged. Bridge: duplicate/three/readonly signer Memo shapes kernel decided, checkpoint substitution proved, equivalence not proved. Receipt: Drift v2 eighteenth, verified fresh, no verified build record. 511 tests.
+
+
+## 2026-12-27 iteration 15
+Validator: multisig set-authority variants both token programs, 27 cases each, freeze/owner/close/mint rotation and clearing, refusals unchanged. Bridge: executable/rejecting Memo shapes kernel decided, terminal stability proved, equivalence not proved. Receipt: Raydium CLMM nineteenth, verified fresh, verified build record predates deployment. 521 tests.
