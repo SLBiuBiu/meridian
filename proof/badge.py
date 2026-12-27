@@ -86,6 +86,8 @@ RECEIPTS = {
         "proof/receipts/save-solend-2026-12-27.json",
     "tensor-marketplace":
         "proof/receipts/tensor-marketplace-2026-12-27.json",
+    "sanctum-infinity":
+        "proof/receipts/sanctum-infinity-2026-12-27.json",
 }
 
 COLORS = {
