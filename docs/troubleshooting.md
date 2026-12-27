@@ -1,35 +1,33 @@
 # Troubleshooting
 
-Meridian runs an agent on your own machine and can be used from a terminal or an editor through MCP. Use these checks when installation, startup, or a model connection does not work as expected.
+Meridian is a receipt for a deployed Solana program. It checks the deployed ELF hash, upgrade authority, account layout and invariants against the real on chain bytes. If something looks off, these checks usually help.
 
-## Installation fails
+## Setup fails
 
-- Confirm that Python 3.11 or newer is available with `python --version` or `python3 --version`.
-- On Windows, reopen the terminal after installing Python so the updated path is used.
-- If the installer cannot download packages, check your network connection and any proxy settings, then run it again.
-- Note the exact error message and the step where installation stopped.
+- The README uses Python 3.12. Check yours with `python3.12 --version`.
+- Create the virtual environment and install the packages the README lists:
 
-## Meridian does not start
+  ```bash
+  python3.12 -m venv .venv
+  .venv/bin/pip install llama-cpp-python cryptography
+  ```
 
-- Run `meridian --help` to confirm that the command is on your path.
-- If the command is not found, reinstall Meridian or add its installation directory to your path.
-- Check whether another process is already using the port Meridian needs.
-- Start Meridian in a terminal so startup errors stay visible instead of closing with a window.
+- There is no installed `meridian` command to reinstall. This repo is run through its scripts, so a missing `meridian` command is expected.
 
-## A model or provider connection fails
+## Starting and stopping
 
-- Confirm that the provider account is active and that the selected model is available to that account.
-- Recheck the provider settings for typing errors. Do not share API keys or tokens in an issue.
-- Try a short prompt with a second provider, if one is configured, to see whether the fault is provider specific.
-- Record the provider, model name, and error text with secrets removed.
+- `./start.sh` starts the local providers and the router. If it says a provider is already running, it leaves that provider alone.
+- `./stop.sh` stops them again.
+- For the MCP tools, run `.venv/bin/python mcp/server.py`, or `.venv/bin/python mcp/bridge.py` for the local bridge.
+- To verify a receipt, run `.venv/bin/python proof/receipt.py --verify receipts/<program>.json`.
 
-## MCP or editor integration does not connect
+## A receipt does not verify
 
-- Restart the editor after changing MCP configuration.
-- Confirm that the configured command points to the installed Meridian executable.
-- Remove duplicate Meridian entries from the editor configuration, then add one entry again.
-- Check the editor output or MCP log for the first error, not only the final connection message.
+- Check the program ID and cluster first. The same program can differ between clusters.
+- Stale means the deployed bytes changed after the receipt was made, which can happen after a program upgrade.
+- Unknown means Meridian could not get the evidence it needed, often because the RPC endpoint timed out or was unreachable. Retry with a reachable RPC endpoint before treating it as a mismatch.
+- Look at which fields disagreed, such as the ELF hash, upgrade authority or layout, rather than relying on the headline result alone.
 
 ## Reporting a problem
 
-Open an issue with your Meridian version, operating system, Python version, provider and model if relevant, steps to reproduce the problem, expected behaviour, actual behaviour, and redacted logs or error text.
+Open an issue with the program ID, cluster, receipt file, exact command you ran and the error text. Please do not share private keys, seed phrases, private RPC URLs or API keys.
