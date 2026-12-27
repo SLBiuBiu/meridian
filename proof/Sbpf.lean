@@ -2908,6 +2908,46 @@ theorem fOverlayEqBool_trans {e1 e2 e3 : FWrites}
       (fOverlayEqBool_sound h12 base addr).trans
         (fOverlayEqBool_sound h23 base addr))
 
+/-- Overlay congruence through execution, not only at a
+    checkpoint: two fast states that agree field by field
+    and whose write overlays pass the equality check --
+    a history-form chunk end and its compacted checkpoint,
+    say -- run to the same abstracted outcome with the
+    same pc trace at every fuel, under the destination
+    bound the whole-text scan decides. The concrete write
+    overlays of the two runs may still differ in form;
+    what is equal is the abstracted outcome (halt r0 or
+    fault, registers, memory as a byte map, logs, return
+    data) and the trace, so the choice of overlay form at
+    a chunk boundary cannot change what the rest of the
+    execution does in the semantics model. -/
+theorem runFastTraceFuel_overlay_congr {fp : FProg}
+    (hdst : fDstBoundOk fp = true)
+    {s1 s2 : FState}
+    (hlen1 : s1.regs.length = 11)
+    (hlen2 : s2.regs.length = 11)
+    (hregs : s1.regs = s2.regs) (hpc : s1.pc = s2.pc)
+    (hstack : s1.stack = s2.stack)
+    (hbase : s1.baseMem = s2.baseMem)
+    (hregions : s1.regions = s2.regions)
+    (hlogs : s1.logs = s2.logs)
+    (hret : s1.returnData = s2.returnData)
+    (hover : fOverlayEqBool s1.writes s2.writes = true)
+    (n : Nat) :
+    absOutcome (runFastTraceFuel fp n s1).1
+      = absOutcome (runFastTraceFuel fp n s2).1
+    ∧ (runFastTraceFuel fp n s1).2
+      = (runFastTraceFuel fp n s2).2 := by
+  obtain ⟨hout1, htr1⟩ :=
+    runFastTraceFuel_abs_of_dstBoundOk hdst n s1 hlen1
+  obtain ⟨hout2, htr2⟩ :=
+    runFastTraceFuel_abs_of_dstBoundOk hdst n s2 hlen2
+  have habs : absState s1 = absState s2 :=
+    absState_overlay_congr hregs hpc hstack hbase
+      hregions hlogs hret hover
+  exact ⟨hout1.trans (by rw [habs]; exact hout2.symm),
+    htr1.trans (by rw [habs]; exact htr2.symm)⟩
+
 theorem packTrace_append (base : Nat) :
     ∀ (l1 l2 : List Nat),
       packTrace base (l1 ++ l2)
