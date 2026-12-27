@@ -1052,3 +1052,6 @@ Validator: multisig initialization shapes both token programs, 25 cases each, du
 
 ## 2026-12-27 iteration 20
 Validator: multisig account-initialization forms both token programs, 33 cases each, InitializeImmutableOwner diverges (SPL Token writes nothing, Token-2022 blocks owner rotation), refusals unchanged. Bridge: readonly-data/overlong-three-byte/invalid-continuation Memo shapes kernel decided (35 inputs), checkpoint trace-length composition proved, equivalence not proved. Receipt: Raydium CPMM twenty-fourth, verified fresh, no verified build record, IDL present. 573 tests.
+
+## 2026-12-27 iteration 21
+Validator: multisig mint-initialization forms both token programs, 32 cases each, legacy and InitializeMint2 forms byte-identical, refusals unchanged. Bridge: max-lamport/overlong-four-byte/out-of-range-four-byte Memo shapes kernel decided (38 inputs), two-checkpoint trace-length composition proved, equivalence not proved. Receipt: Wormhole Core twenty-fifth, verified fresh, no verified build record. 585 tests.
