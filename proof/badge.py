@@ -84,6 +84,8 @@ RECEIPTS = {
         "proof/receipts/pyth-solana-receiver-2026-12-27.json",
     "save-solend":
         "proof/receipts/save-solend-2026-12-27.json",
+    "tensor-marketplace":
+        "proof/receipts/tensor-marketplace-2026-12-27.json",
 }
 
 COLORS = {
