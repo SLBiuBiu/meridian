@@ -1030,3 +1030,6 @@ Validator: multisig mint/freeze authority legs both token programs, freeze survi
 
 ## 2026-12-26 iteration 13
 Validator: multisig delegate/close authority legs both token programs, holder cannot close. Bridge: UTF-8 width executions kernel decided, overlay congruence through execution, equivalence not proved. Receipt: Pump.fun bonding curve seventeenth, verified fresh, no verified build record. 501 tests.
+
+## 2026-12-26 iteration 14
+Validator: multisig owner approve/revoke legs both token programs, 17 cases each, refusals unchanged. Bridge: duplicate/three/readonly signer Memo shapes kernel decided, checkpoint substitution proved, equivalence not proved. Receipt: Drift v2 eighteenth, verified fresh, no verified build record. 511 tests.
