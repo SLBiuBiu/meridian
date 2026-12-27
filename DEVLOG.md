@@ -1049,3 +1049,6 @@ Validator: multisig native wrapped SOL legs both token programs, 15 cases each, 
 
 ## 2026-12-27 iteration 19
 Validator: multisig initialization shapes both token programs, 25 cases each, duplicate slots count toward threshold, refusals unchanged. Bridge: owner-data/surrogate/truncated-four-byte Memo shapes kernel decided (32 inputs), four-segment and packed-trace composition proved, equivalence not proved. Receipt: PumpSwap AMM twenty-third, verified fresh, no verified build record. 561 tests.
+
+## 2026-12-27 iteration 20
+Validator: multisig account-initialization forms both token programs, 33 cases each, InitializeImmutableOwner diverges (SPL Token writes nothing, Token-2022 blocks owner rotation), refusals unchanged. Bridge: readonly-data/overlong-three-byte/invalid-continuation Memo shapes kernel decided (35 inputs), checkpoint trace-length composition proved, equivalence not proved. Receipt: Raydium CPMM twenty-fourth, verified fresh, no verified build record, IDL present. 573 tests.
