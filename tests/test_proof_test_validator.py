@@ -1967,6 +1967,344 @@ class TransactionShapeTest(unittest.TestCase):
             test_validator._multisig_owner_delegate_leg_ok(
                 leg, behavior.TOKEN_2022_PROGRAM_ID))
 
+    def test_multisig_set_authority_case_shapes(self):
+        addresses = {
+            role: bytes([n]) * 32 for n, role in enumerate((
+                "multisig", "mint", "src", "dst",
+                "member_a", "member_b", "member_c",
+                "mallory", "holder", "freeze_key",
+                "close_key"), start=121)}
+        cases = test_validator.multisig_set_authority_cases(
+            addresses)
+        labels = [
+            "set-freeze-authority-one-member",
+            "set-freeze-authority-member-and-nonmember",
+            "set-freeze-authority-duplicate-member",
+            "set-freeze-authority-two-members",
+            "freeze-by-former-multisig",
+            "freeze-by-new-authority",
+            "set-account-owner-while-frozen",
+            "thaw-by-new-authority",
+            "set-close-authority-one-member",
+            "set-close-authority-two-members",
+            "clear-close-authority-by-owner",
+            "clear-close-authority-by-close-authority",
+            "set-account-owner-one-member",
+            "set-account-owner-duplicate-member",
+            "set-account-owner-two-members",
+            "transfer-by-former-multisig-owner",
+            "transfer-by-new-owner",
+            "clear-mint-authority-one-member",
+            "clear-mint-authority-duplicate-member",
+            "clear-mint-authority-two-members",
+            "mint-by-former-multisig",
+            "set-mint-authority-after-clear",
+            "set-freeze-authority-back-by-single-key",
+            "clear-freeze-authority-one-member",
+            "clear-freeze-authority-two-members",
+            "freeze-after-clear",
+            "set-freeze-authority-after-clear"]
+        self.assertEqual([label for label, *_ in cases],
+                         labels)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, False, False, True, False, True, False,
+             True, False, True, False, True, False, False,
+             True, False, True, False, False, True, False,
+             False, True, False, True, False, False])
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases],
+            [("member_a",), ("member_a", "mallory"),
+             ("member_a",), ("member_a", "member_b"),
+             ("member_a", "member_b"), ("freeze_key",),
+             ("member_a", "member_b"), ("freeze_key",),
+             ("member_c",), ("member_a", "member_c"),
+             ("member_a", "member_b"), ("close_key",),
+             ("member_a",), ("member_b",),
+             ("member_b", "member_c"),
+             ("member_a", "member_b"), ("holder",),
+             ("member_a",), ("member_c",),
+             ("member_a", "member_c"),
+             ("member_a", "member_b"),
+             ("member_a", "member_b"), ("freeze_key",),
+             ("member_b",), ("member_b", "member_c"),
+             ("member_a", "member_b"),
+             ("member_a", "member_b")])
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        # SetAuthority type 1 under the multisig freeze
+        # authority: mint, the multisig account
+        # unsigned, then the member signers; data is
+        # [6, type, COption tag] plus the new pubkey.
+        pid, accounts, data = cases[3][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([6, 1, 1]) + addresses["freeze_key"])
+        self.assertEqual(accounts, [
+            (addresses["mint"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_b"], True, False)])
+        # Clearing is the same instruction with a zero
+        # COption tag and no pubkey; the account-owner
+        # rotation is type 2 on the source account.
+        self.assertEqual(cases[19][1][2], bytes([6, 0, 0]))
+        self.assertEqual(cases[24][1][2], bytes([6, 1, 0]))
+        self.assertEqual(cases[11][1][2], bytes([6, 3, 0]))
+        self.assertEqual(
+            cases[14][1][2],
+            bytes([6, 2, 1]) + addresses["holder"])
+        self.assertEqual(cases[14][1][1][0],
+                         (addresses["src"], False, True))
+        # The single-key clear lists the close
+        # authority itself as signer, no member
+        # signers after it.
+        self.assertEqual(cases[11][1][1], [
+            (addresses["src"], False, True),
+            (addresses["close_key"], True, False)])
+        # Modeled state: supply is conserved in source
+        # plus destination throughout, each authority
+        # field moves exactly where the cases say, and
+        # the mint and freeze authorities end cleared.
+        models = [model for *_x, model in cases]
+        supply = (
+            test_validator
+            .MULTISIG_SET_AUTHORITY_SRC_AMOUNT
+            + test_validator
+            .MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE)
+        for model in models:
+            self.assertEqual(model["supply"], supply)
+            self.assertEqual(
+                model["src_amount"] + model["dst_amount"],
+                supply)
+        self.assertEqual(
+            [m["freeze_authority"] for m in models],
+            ["multisig"] * 3 + ["freeze_key"] * 19
+            + ["multisig"] * 2 + [None] * 3)
+        self.assertEqual(
+            [m["mint_authority"] for m in models],
+            ["multisig"] * 19 + [None] * 8)
+        self.assertEqual(
+            [m["src_owner"] for m in models],
+            ["multisig"] * 14 + ["holder"] * 13)
+        self.assertEqual(
+            [m["close_authority"] for m in models],
+            [None] * 9 + ["close_key"] * 2 + [None] * 16)
+        self.assertEqual(
+            [m["src_state"] for m in models],
+            [1] * 5 + [2] * 2 + [1] * 20)
+        # The stale cleared-slot bytes are the one
+        # modeled difference between the pinned
+        # programs; every instruction is otherwise the
+        # same shape naming Token-2022.
+        self.assertEqual(
+            [m["close_authority_stale"] for m in models],
+            [None] * 11 + ["close_key"] * 16)
+        self.assertEqual(
+            [m["mint_authority_stale"] for m in models],
+            [None] * 19 + ["multisig"] * 8)
+        self.assertEqual(
+            [m["freeze_authority_stale"] for m in models],
+            [None] * 24 + ["multisig"] * 3)
+        cases_2022 = \
+            test_validator.multisig_set_authority_cases(
+                addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, *_ in cases_2022], labels)
+        stale_fields = ("mint_authority_stale",
+                        "freeze_authority_stale",
+                        "close_authority_stale")
+        for (_l, ix, *_rest, model), \
+                (_l2, ix_2022, *_rest2, model_2022) in \
+                zip(cases, cases_2022, strict=True):
+            self.assertEqual(
+                ix_2022[0],
+                chain.b58decode(
+                    behavior.TOKEN_2022_PROGRAM_ID))
+            self.assertEqual(ix_2022[1:], ix[1:])
+            self.assertEqual(
+                {**model_2022,
+                 **{field: model[field]
+                    for field in stale_fields}},
+                model)
+            for field in stale_fields:
+                self.assertIsNone(model_2022[field])
+
+    def test_multisig_set_authority_leg_gate(self):
+        labels = [
+            "set-freeze-authority-one-member",
+            "set-freeze-authority-member-and-nonmember",
+            "set-freeze-authority-duplicate-member",
+            "set-freeze-authority-two-members",
+            "freeze-by-former-multisig",
+            "freeze-by-new-authority",
+            "set-account-owner-while-frozen",
+            "thaw-by-new-authority",
+            "set-close-authority-one-member",
+            "set-close-authority-two-members",
+            "clear-close-authority-by-owner",
+            "clear-close-authority-by-close-authority",
+            "set-account-owner-one-member",
+            "set-account-owner-duplicate-member",
+            "set-account-owner-two-members",
+            "transfer-by-former-multisig-owner",
+            "transfer-by-new-owner",
+            "clear-mint-authority-one-member",
+            "clear-mint-authority-duplicate-member",
+            "clear-mint-authority-two-members",
+            "mint-by-former-multisig",
+            "set-mint-authority-after-clear",
+            "set-freeze-authority-back-by-single-key",
+            "clear-freeze-authority-one-member",
+            "clear-freeze-authority-two-members",
+            "freeze-after-clear",
+            "set-freeze-authority-after-clear"]
+        oks = [False, False, False, True, False, True,
+               False, True, False, True, False, True,
+               False, False, True, False, True, False,
+               False, True, False, False, True, False,
+               True, False, False]
+        kinds = ["MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None,
+                 "Custom", None, "Custom", None,
+                 "MissingRequiredSignature", None,
+                 "Custom", None,
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None,
+                 "Custom", None,
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None,
+                 "Custom", "Custom", None,
+                 "MissingRequiredSignature", None,
+                 "Custom", "Custom"]
+        signers = [["member_a"], ["member_a", "mallory"],
+                   ["member_a"], ["member_a", "member_b"],
+                   ["member_a", "member_b"], ["freeze_key"],
+                   ["member_a", "member_b"], ["freeze_key"],
+                   ["member_c"], ["member_a", "member_c"],
+                   ["member_a", "member_b"], ["close_key"],
+                   ["member_a"], ["member_b"],
+                   ["member_b", "member_c"],
+                   ["member_a", "member_b"], ["holder"],
+                   ["member_a"], ["member_c"],
+                   ["member_a", "member_c"],
+                   ["member_a", "member_b"],
+                   ["member_a", "member_b"], ["freeze_key"],
+                   ["member_b"], ["member_b", "member_c"],
+                   ["member_a", "member_b"],
+                   ["member_a", "member_b"]]
+        supply = (
+            test_validator
+            .MULTISIG_SET_AUTHORITY_SRC_AMOUNT
+            + test_validator
+            .MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE)
+        src_after = (
+            test_validator
+            .MULTISIG_SET_AUTHORITY_SRC_AMOUNT
+            - test_validator
+            .MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT)
+        dst_after = (
+            test_validator
+            .MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE
+            + test_validator
+            .MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT)
+        leg = {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": behavior.TOKEN_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": test_validator.MULTISIG_M,
+            "multisig_n": 3,
+            "members": ["member-a", "member-b",
+                        "member-c"],
+            "multisig_account": "multisig",
+            "mint": "mint", "src": "src", "dst": "dst",
+            "src_owner_before": "multisig",
+            "src_owner_after": "holder",
+            "dst_owner": "holder",
+            "holder_account": "holder",
+            "freeze_authority_account": "freeze-key",
+            "close_authority_account": "close-key",
+            "cases": [{"label": label, "actual_ok": ok,
+                       "error_kind": kind,
+                       "signers": case_signers,
+                       "unchanged": not ok,
+                       "state_match": True,
+                       "lamports_match": True}
+                      for label, ok, kind, case_signers in
+                      zip(labels, oks, kinds, signers,
+                          strict=True)],
+            "multisig_bytes_match": True,
+            "mint_bytes_match": True,
+            "src_bytes_match": True,
+            "dst_bytes_match": True,
+            "transfer_amount":
+                test_validator
+                .MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT,
+            "src_amount_before":
+                test_validator
+                .MULTISIG_SET_AUTHORITY_SRC_AMOUNT,
+            "dst_amount_before":
+                test_validator
+                .MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE,
+            "supply_after": supply,
+            "src_amount_after": src_after,
+            "dst_amount_after": dst_after,
+            "mint_authority_after": None,
+            "freeze_authority_after": None,
+            "close_authority_after": None,
+            "mint_decoded": {"supply": supply,
+                             "mint_authority": None,
+                             "freeze_authority": None},
+            "src_decoded": {"amount": src_after,
+                            "owner": "holder",
+                            "close_authority": None},
+            "dst_decoded": {"amount": dst_after}}
+        self.assertTrue(
+            test_validator
+            ._multisig_set_authority_leg_ok(leg))
+        # A threshold refusal that moved state, the
+        # frozen owner rotation succeeding, the owner
+        # clearing a set close authority, minting or
+        # re-setting an authority after it was
+        # cleared, a freeze key who is also a member,
+        # or an authority left set at the end each
+        # fail the gate.
+        for index in (0, 6, 10, 20, 21, 26):
+            self.assertFalse(
+                test_validator
+                ._multisig_set_authority_leg_ok(
+                    {**leg, "cases": [
+                        {**leg["cases"][index],
+                         "actual_ok": True,
+                         "error_kind": None,
+                         "unchanged": False}
+                        if i == index else case
+                        for i, case in
+                        enumerate(leg["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_set_authority_leg_ok(
+                {**leg,
+                 "freeze_authority_account": "member-a"}))
+        self.assertFalse(
+            test_validator._multisig_set_authority_leg_ok(
+                {**leg, "mint_authority_after": "multisig"}))
+        self.assertFalse(
+            test_validator._multisig_set_authority_leg_ok(
+                {**leg, "src_owner_after": "multisig"}))
+        # The Token-2022 gate wants Token-2022 named as
+        # the token program; the SPL leg does not pass
+        # it.
+        leg_2022 = {
+            **leg,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID}
+        self.assertTrue(
+            test_validator._multisig_set_authority_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_set_authority_leg_ok(
+                leg, behavior.TOKEN_2022_PROGRAM_ID))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32
