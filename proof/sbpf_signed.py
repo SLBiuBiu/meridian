@@ -64,9 +64,11 @@ fixture in tests and cross-checked by the outcome and
 trace facts the kernel decides from the same literals.
 Two inputs agreeing exactly is still not equivalence.
 """
+import concurrent.futures
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -87,6 +89,14 @@ FIXTURE = HERE / "fixtures" / "memo-v2.so"
 TRACE_BASE = 8192
 PAGE_SIZE = 1024
 CHUNK_STEPS = 2500
+# Bounded pool for chunk/mutant/boundary decides: two
+# Lean processes at once. Each decide is a separate
+# process (kernel cache does not accumulate across
+# chunks) and a silent kill is retried by
+# run_lean_retry, so the pool only overlaps wall time;
+# it never changes a verdict.
+KERNEL_WORKERS = 2
+OLEAN_CACHE_ENV = "MERIDIAN_LEAN_CACHE"
 
 # (label, layout, signers, data): the kernel-decided pair.
 CASES = [
@@ -612,38 +622,203 @@ def run_lean_retry(lean, path, env, cwd, attempts=3):
     return run, attempts
 
 
+def olean_cache_root():
+    """Workspace-local olean cache root (gitignored
+    .cache/ at the repo root), overridable with
+    MERIDIAN_LEAN_CACHE so several worktrees can share
+    one cache."""
+    override = os.environ.get(OLEAN_CACHE_ENV)
+    if override:
+        return Path(override)
+    return HERE.parent / ".cache" / "meridian-lean"
+
+
+def olean_cache_key(source_bytes, lean_version):
+    """Cache key for one Sbpf.lean build: sha256 of the
+    Lean version string and the exact source bytes, so
+    any source change (or toolchain change) is a
+    different entry and a stale olean is never reused
+    across a changed hash."""
+    return hashlib.sha256(
+        lean_version.encode() + b"\0"
+        + source_bytes).hexdigest()
+
+
+def _lean_version(lean):
+    run = subprocess.run(
+        [lean, "--version"], capture_output=True,
+        text=True, timeout=60)
+    return (run.stdout + run.stderr).strip() or str(lean)
+
+
+def _cache_entry_valid(entry, key):
+    """A cache entry is reusable only if its marker
+    names exactly this key and the olean is present
+    and non-empty; a partial or foreign entry is
+    rebuilt, never trusted."""
+    try:
+        return (
+            (entry / "Sbpf.olean").is_file()
+            and (entry / "Sbpf.olean").stat().st_size > 0
+            and (entry / "key.txt").read_text().strip()
+            == key)
+    except OSError:
+        return False
+
+
+def _build_olean(lean, source_bytes, dest):
+    (dest / "Sbpf.lean").write_bytes(source_bytes)
+    return subprocess.run(
+        [lean, "-o", str(dest / "Sbpf.olean"),
+         str(dest / "Sbpf.lean")],
+        capture_output=True, text=True, timeout=600,
+        cwd=dest)
+
+
+def ensure_sbpf_olean(lean, fallback_dir,
+                      source_bytes=None, cache_root=None,
+                      lean_version=None, build=None):
+    """Directory holding Sbpf.olean for the current
+    proof/Sbpf.lean, from the content-hash cache when
+    possible. Returns (directory, info); directory is
+    None when the olean build itself fails (info then
+    carries stderr_tail). A cache that cannot be
+    written falls back to building in fallback_dir
+    (the caller's temp dir), exactly the pre-cache
+    behaviour. build(lean, source_bytes, dest) is
+    injectable for tests."""
+    if source_bytes is None:
+        source_bytes = (HERE / "Sbpf.lean").read_bytes()
+    if lean_version is None:
+        lean_version = _lean_version(lean)
+    if build is None:
+        build = _build_olean
+    key = olean_cache_key(source_bytes, lean_version)
+    info = {"key": key, "hit": False, "cached": False}
+    root = (Path(cache_root) if cache_root is not None
+            else olean_cache_root())
+    entry = root / key
+    if _cache_entry_valid(entry, key):
+        return entry, {**info, "hit": True,
+                       "cached": True}
+    staging = None
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(
+            dir=root, prefix=".build-"))
+    except OSError:
+        staging = None
+    if staging is None:
+        run = build(lean, source_bytes, fallback_dir)
+        if run.returncode != 0:
+            return None, {**info,
+                          "stderr_tail":
+                              run.stderr[-500:]}
+        return fallback_dir, info
+    try:
+        run = build(lean, source_bytes, staging)
+        if run.returncode != 0:
+            return None, {**info,
+                          "stderr_tail":
+                              run.stderr[-500:]}
+        (staging / "key.txt").write_text(key + "\n")
+        if _cache_entry_valid(entry, key):
+            # Another process published this exact key
+            # while we built; use theirs.
+            return entry, {**info, "hit": True,
+                           "cached": True}
+        if entry.exists():
+            # Present but invalid (partial/foreign):
+            # never reuse it.
+            shutil.rmtree(entry)
+        os.rename(staging, entry)
+        staging = None
+        return entry, {**info, "cached": True}
+    except OSError:
+        # Cache publish failed; the staging build is
+        # still a correct olean for this hash, so use
+        # it in place rather than rebuilding.
+        if staging is not None and _cache_entry_valid(
+                staging, key):
+            keep, staging = staging, None
+            return keep, info
+        raise
+    finally:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def _row_killed(row):
+    """A decide row that failed silently: nonzero exit
+    with no output is a kill (OOM under parallel load),
+    never a verdict -- a genuine decide rejection
+    always prints. Such rows are rescued sequentially
+    after the pool drains, when the job has the whole
+    machine to itself."""
+    return (isinstance(row, dict)
+            and not (row.get("ok")
+                     or row.get("rejected"))
+            and not row.get("output_tail", "").strip())
+
+
+def run_kernel_pool(jobs):
+    """Run decide jobs in a bounded pool of
+    KERNEL_WORKERS Lean processes, results in job
+    order. Jobs are callables returning one row each;
+    ordering of rows/mutants in receipts is therefore
+    identical to the sequential version. A job killed
+    silently in the pool (see _row_killed) is rerun
+    once sequentially after the pool drains, attempts
+    summed, so two heavy decides colliding on memory
+    cannot fail a check the sequential version would
+    pass."""
+    if len(jobs) <= 1:
+        results = [job() for job in jobs]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(
+                max_workers=KERNEL_WORKERS) as pool:
+            results = list(
+                pool.map(lambda job: job(), jobs))
+    for i, (job, row) in enumerate(zip(jobs, results,
+                                       strict=True)):
+        if _row_killed(row):
+            retry = job()
+            if "attempts" in row and "attempts" in retry:
+                retry["attempts"] += row["attempts"]
+            results[i] = retry
+    return results
+
+
 def kernel_check(elf, whole, cases):
     """Kernel-decide every chunk in its own Lean process
     (kernel cache does not accumulate across chunks),
-    importing Sbpf.lean compiled once to an olean."""
+    importing Sbpf.lean compiled once to a
+    content-hash-cached olean, chunk and mutant
+    decides overlapping in a bounded pool of two."""
     lean = proofseat.find_lean()
     if not lean:
         return {"checked": False, "ok": None,
                 "reason": "no Lean toolchain found"}
-    rows = []
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        (tmp / "Sbpf.lean").write_text(
-            (HERE / "Sbpf.lean").read_text())
-        build = subprocess.run(
-            [lean, "-o", str(tmp / "Sbpf.olean"),
-             str(tmp / "Sbpf.lean")],
-            capture_output=True, text=True, timeout=600,
-            cwd=tmp)
-        if build.returncode != 0:
+        olean_dir, cache = ensure_sbpf_olean(lean, tmp)
+        if olean_dir is None:
             return {"checked": True, "ok": False,
                     "stage": "Sbpf.lean olean build",
-                    "stderr_tail": build.stderr[-500:]}
-        env = {**os.environ, "LEAN_PATH": str(tmp)}
-        for case in cases:
-            for chunk in case["chunks"]:
+                    "stderr_tail": cache["stderr_tail"],
+                    "olean_cache": cache}
+        env = {**os.environ,
+               "LEAN_PATH": str(olean_dir)}
+
+        def chunk_job(case, chunk):
+            def run_job():
                 path = tmp / (f"{case['label']}-chunk"
                               f"{chunk['index']}.lean")
                 path.write_text(render_chunk_fragment(
                     elf, whole, case, chunk))
                 run, attempts = run_lean_retry(
                     lean, path, env, tmp)
-                rows.append({
+                return {
                     "case": case["label"],
                     "chunk": chunk["index"],
                     "steps": chunk["steps"],
@@ -651,21 +826,24 @@ def kernel_check(elf, whole, cases):
                     "ok": run.returncode == 0,
                     "output_tail": (run.stdout
                                     + run.stderr)[-500:],
-                })
+                }
+            return run_job
+
         # Tamper mutants on each case's final chunk: a
         # packed trace segment off by one and a flipped
         # halt r0 must both be rejected by the decide.
-        mutants = []
-        for case in cases:
+        def mutant_job(case, tamper):
             chunk = case["chunks"][-1]
-            for tamper in ("packed", "r0"):
+
+            def run_job():
                 path = tmp / (f"{case['label']}-mutant-"
                               f"{tamper}.lean")
                 path.write_text(render_chunk_fragment(
-                    elf, whole, case, chunk, tamper=tamper))
+                    elf, whole, case, chunk,
+                    tamper=tamper))
                 run, attempts = run_lean_retry(
                     lean, path, env, tmp)
-                mutants.append({
+                return {
                     "attempts": attempts,
                     "case": case["label"],
                     "chunk": chunk["index"],
@@ -679,10 +857,24 @@ def kernel_check(elf, whole, cases):
                               + run.stderr).strip()),
                     "output_tail": (run.stdout
                                     + run.stderr)[-500:],
-                })
+                }
+            return run_job
+
+        chunk_jobs = [chunk_job(case, chunk)
+                      for case in cases
+                      for chunk in case["chunks"]]
+        mutant_jobs = [mutant_job(case, tamper)
+                       for case in cases
+                       for tamper in ("packed", "r0")]
+        results = run_kernel_pool(chunk_jobs
+                                  + mutant_jobs)
+        rows = results[:len(chunk_jobs)]
+        mutants = results[len(chunk_jobs):]
     return {"checked": True,
             "ok": all(r["ok"] for r in rows) and all(
                 m["rejected"] for m in mutants),
+            "workers": KERNEL_WORKERS,
+            "olean_cache": cache,
             "chunks": rows,
             "mutants": mutants}
 

@@ -50,7 +50,6 @@ the ELF / input bytes by a Lean theorem.
 import hashlib
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -223,27 +222,26 @@ def overlay_kernel_check(cases):
     boundaries. Single-chunk cases have no boundary and
     contribute no rows. Same pattern as the
     iteration-10 overlay check, minus the synthetic
-    mutants that leg already decided."""
+    mutants that leg already decided. Decides overlap
+    in the same bounded pool of two as
+    ss.kernel_check, against the same
+    content-hash-cached Sbpf olean, so a receipt build
+    compiles Sbpf.lean at most once across both
+    checks (zero times on a cache hit)."""
     lean = proofseat.find_lean()
     if not lean:
         return {"checked": False, "ok": None,
                 "reason": "no Lean toolchain found"}
-    rows = []
-    mutants = []
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        (tmp / "Sbpf.lean").write_text(
-            (HERE / "Sbpf.lean").read_text())
-        build = subprocess.run(
-            [lean, "-o", str(tmp / "Sbpf.olean"),
-             str(tmp / "Sbpf.lean")],
-            capture_output=True, text=True, timeout=600,
-            cwd=tmp)
-        if build.returncode != 0:
+        olean_dir, cache = ss.ensure_sbpf_olean(lean, tmp)
+        if olean_dir is None:
             return {"checked": True, "ok": False,
                     "stage": "Sbpf.lean olean build",
-                    "stderr_tail": build.stderr[-500:]}
-        env = {**os.environ, "LEAN_PATH": str(tmp)}
+                    "stderr_tail": cache["stderr_tail"],
+                    "olean_cache": cache}
+        env = {**os.environ,
+               "LEAN_PATH": str(olean_dir)}
 
         def run_fragment(name, text):
             path = tmp / name
@@ -252,9 +250,8 @@ def overlay_kernel_check(cases):
             # not a verdict), as in ss.kernel_check.
             return ss.run_lean_retry(lean, path, env, tmp)
 
-        for case in cases:
-            case_boundaries = ov.boundaries(case)
-            for boundary in case_boundaries:
+        def boundary_job(case, boundary):
+            def run_job():
                 print(f"overlay boundary {case['label']} "
                       f"{boundary['boundary']} deciding",
                       flush=True)
@@ -263,7 +260,7 @@ def overlay_kernel_check(cases):
                     f"{boundary['boundary']}.lean",
                     ov.render_boundary_fragment(
                         case, boundary))
-                rows.append({
+                return {
                     "attempts": attempts,
                     "case": case["label"],
                     "boundary": boundary["boundary"],
@@ -278,34 +275,53 @@ def overlay_kernel_check(cases):
                     "ok": run.returncode == 0,
                     "output_tail":
                         (run.stdout + run.stderr)[-500:],
-                })
-            if not case_boundaries:
-                continue
-            last = case_boundaries[-1]
-            run, attempts = run_fragment(
-                f"{case['label']}-boundary-mutant.lean",
-                ov.render_boundary_fragment(
-                    case, last, tamper=True))
-            mutants.append({
-                "attempts": attempts,
-                "case": case["label"],
-                "boundary": last["boundary"],
-                "tamper": "compact-first-byte",
-                # The mutant fragment decides the check
-                # is false, so a clean exit is the
-                # rejection; an OOM kill exits nonzero
-                # and cannot pass. By iteration-11
-                # completeness (fOverlayEqBool_false_
-                # exists) that rejection on bounded
-                # overlays proves the byte maps differ.
-                "rejected": run.returncode == 0,
-                "output_tail":
-                    (run.stdout + run.stderr)[-500:],
-            })
+                }
+            return run_job
+
+        def mutant_job(case, last):
+            def run_job():
+                run, attempts = run_fragment(
+                    f"{case['label']}-boundary-mutant.lean",
+                    ov.render_boundary_fragment(
+                        case, last, tamper=True))
+                return {
+                    "attempts": attempts,
+                    "case": case["label"],
+                    "boundary": last["boundary"],
+                    "tamper": "compact-first-byte",
+                    # The mutant fragment decides the check
+                    # is false, so a clean exit is the
+                    # rejection; an OOM kill exits nonzero
+                    # and cannot pass. By iteration-11
+                    # completeness (fOverlayEqBool_false_
+                    # exists) that rejection on bounded
+                    # overlays proves the byte maps differ.
+                    "rejected": run.returncode == 0,
+                    "output_tail":
+                        (run.stdout + run.stderr)[-500:],
+                }
+            return run_job
+
+        boundary_jobs = []
+        mutant_jobs = []
+        for case in cases:
+            case_boundaries = ov.boundaries(case)
+            boundary_jobs += [
+                boundary_job(case, boundary)
+                for boundary in case_boundaries]
+            if case_boundaries:
+                mutant_jobs.append(
+                    mutant_job(case, case_boundaries[-1]))
+        results = ss.run_kernel_pool(boundary_jobs
+                                     + mutant_jobs)
+        rows = results[:len(boundary_jobs)]
+        mutants = results[len(boundary_jobs):]
     return {
         "checked": True,
         "ok": all(r["ok"] for r in rows)
             and all(m["rejected"] for m in mutants),
+        "workers": ss.KERNEL_WORKERS,
+        "olean_cache": cache,
         "boundaries": rows,
         "mutants": mutants,
     }

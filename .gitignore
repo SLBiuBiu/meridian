@@ -8,3 +8,4 @@ ledger.jsonl
 .coverage
 node_modules/
 proof/settlement-program/target/
+.cache/
