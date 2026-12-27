@@ -434,6 +434,42 @@ every case. An account created below rent exemption
 backend) and mints carrying extensions are not
 exercised.
 
+Then the multisig mint-initialization forms legs,
+against each pinned token program in turn: the two
+mint-initialization forms naming a 2-of-3 multisig
+as mint and freeze authority -- the rent-sysvar
+InitializeMint (data [0] plus decimals and the
+authorities) the earlier legs never sampled, and
+InitializeMint2 (data [20] plus the same) their
+setup used -- initialize byte-identically with no
+member signing, the rent-sysvar form refuses a
+non-rent account in the rent slot,
+re-initialization through either form is refused,
+and minting and freeze/thaw on the legacy-form mint
+move only at threshold. A mint initialized with no
+freeze authority mints at threshold but cannot be
+frozen even by two members. The decimals byte is
+stored verbatim at both edges, 0 and 255, and is
+live: MintToChecked against the 255-decimals mint
+is refused with decimals 6 and mints at threshold
+with decimals 255. A mint naming a
+still-uninitialized multisig as both authorities
+initializes and its token account initializes, but
+minting and freezing are refused while the
+multisig is uninitialized and minting succeeds at
+threshold once it initializes. Both refuse a
+165-byte wrong-length account and a system-owned
+account (the system-owned error kind diverges, as
+in the earlier initialization legs), and both
+accept a mint holding lamports above rent with the
+excess left as lamports. Every refusal leaves
+every watched account's bytes and lamports
+unchanged, exact modeled bytes and lamports after
+every case. A mint created below rent exemption
+(the runtime refuses the create itself on this
+backend) and mints carrying extensions are not
+exercised.
+
 Then the versioned-transaction leg: a real Address Lookup
 Table (the runtime's native program at its canonical id,
 not a preloaded ELF) is created, extended, and frozen on
@@ -8169,6 +8205,674 @@ def _multisig_account_init_leg(
     return leg
 
 
+# --- multisig mint-initialization forms leg -----------------------
+# The mint-initialization surface the earlier multisig
+# legs did not sample, against each pinned token
+# program in turn: every earlier leg created its mint
+# in setup through InitializeMint2 (data [20] plus
+# decimals and the authorities, the mint account
+# alone), so the legacy rent-sysvar InitializeMint
+# form (data [0] plus decimals and the authorities,
+# accounts mint and rent sysvar) was never exercised
+# naming a multisig authority. Both forms initialize
+# byte-identically naming a 2-of-3 multisig as mint
+# and freeze authority, with no member signing: the
+# fee payer alone creates a mint whose authorities
+# never consented to it, the rent-sysvar form refuses
+# a non-rent account in the rent slot, and
+# re-initialization through either form is refused.
+# Minting and freeze/thaw on the legacy-form mint
+# then move only at threshold. A mint initialized
+# with no freeze authority mints at threshold but
+# cannot be frozen even by two members: there is no
+# freeze authority to satisfy. The decimals byte is
+# stored verbatim at both edges, 0 and 255, and is
+# live: MintToChecked against the 255-decimals mint
+# is refused with decimals 6 and mints at threshold
+# with decimals 255. A mint naming a
+# still-uninitialized multisig as both authorities
+# initializes, its token account initializes, but
+# minting and freezing are refused
+# UninitializedAccount while the multisig is
+# uninitialized, and minting succeeds at threshold
+# once it initializes -- a live mint whose authority
+# does not exist yet, pinned as observed in both
+# programs. Both refuse a 165-byte wrong-length
+# account (the token account length, not the
+# 82-byte mint length) and a system-owned 82-byte
+# account (the system-owned error kind diverges, as
+# in the earlier initialization legs), and both
+# accept a mint holding lamports above rent with the
+# excess left as lamports and no freeze authority.
+# Every refusal leaves every watched account's bytes
+# and lamports unchanged; exact modeled bytes and
+# lamports are compared after every case. A mint
+# created below rent exemption (the runtime refuses
+# the create itself on this backend) and mints
+# carrying extensions are not exercised.
+MULTISIG_MINT_INIT_DECIMALS = {
+    "legacy": 6, "mint2": 6, "nofreeze": 6,
+    "dec0": 0, "dec255": 255, "late": 6, "excess": 6}
+MULTISIG_MINT_INIT_MINT_AMOUNTS = {
+    "legacy": 1_000_000, "mint2": 900_000,
+    "nofreeze": 800_000, "dec255": 700_000,
+    "late": 600_000}
+MULTISIG_MINT_INIT_REFUSAL_AMOUNT = 10_001
+MULTISIG_MINT_INIT_WRONG_LENGTH = 165
+MULTISIG_MINT_INIT_EXCESS_LAMPORTS = 12_345
+
+
+def initialize_mint_legacy_instruction(
+        mint, decimals, mint_authority, freeze_authority,
+        rent_account=None,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Legacy InitializeMint instruction tuple. Pure.
+    Data is [0, decimals] plus the mint authority
+    pubkey and the freeze authority as a one-byte
+    COption tag plus pubkey when present; accounts
+    are the mint writable and the rent sysvar
+    readonly, neither authority signing.
+    rent_account overrides the rent slot, for the
+    wrong-rent refusal."""
+    rent = rent_account if rent_account is not None \
+        else chain.b58decode(RENT_SYSVAR_ID)
+    freeze = b"\x00" if freeze_authority is None \
+        else b"\x01" + freeze_authority
+    return (chain.b58decode(token_program_id),
+            [(mint, False, True), (rent, False, False)],
+            bytes([0, decimals]) + mint_authority + freeze)
+
+
+def initialize_mint2_instruction(
+        mint, decimals, mint_authority, freeze_authority,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """InitializeMint2 instruction tuple. Pure. Data
+    is [20, decimals] plus the mint authority pubkey
+    and the freeze authority COption, as in the
+    legacy form; the mint account alone, writable,
+    with no rent account -- the form every earlier
+    leg's setup used, sampled here as a case in its
+    own right."""
+    freeze = b"\x00" if freeze_authority is None \
+        else b"\x01" + freeze_authority
+    return (chain.b58decode(token_program_id),
+            [(mint, False, True)],
+            bytes([20, decimals]) + mint_authority + freeze)
+
+
+def multisig_mint_init_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries holder,
+    mallory, member_a..member_c, the initialized
+    2-of-3 multisig, a second multisig account left
+    uninitialized for the late segment, one mint per
+    shape (legacy, mint2, nofreeze, dec0, dec255,
+    late, excess), one holder token account per
+    funded shape (legacy, mint2, nofreeze, dec255,
+    late), and the rejected mints (165-byte
+    wrong-length, 82-byte system-owned). Model is
+    the exact state after the case: which mints and
+    token accounts are initialized, each funded
+    shape's supply and account amount, the legacy
+    account's state (1 initialized, 2 frozen), and
+    whether the late multisig is initialized. The
+    two pinned programs agree on every outcome in
+    this leg; only the system-owned refusal's error
+    kind diverges, which the gate states per program.
+    Each refusal differs from a succeeding instruction
+    in one respect -- rent slot, repetition, signer
+    set, freeze authority presence, decimals byte,
+    initialization order, account length, or account
+    owner -- so the refusal is attributable to that
+    one difference."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b, c = members
+    holder, mallory = addresses["holder"], addresses["mallory"]
+    multisig = addresses["multisig"]
+    multisig_late = addresses["multisig_late"]
+    mint_shapes = ("legacy", "mint2", "nofreeze", "dec0",
+                   "dec255", "late", "excess")
+    funded = ("legacy", "mint2", "nofreeze", "dec255",
+              "late")
+    before = {f"mint_{shape}_initialized": False
+              for shape in mint_shapes}
+    before.update({f"acct_{shape}_initialized": False
+                   for shape in funded})
+    before.update({f"supply_{shape}": 0 for shape in funded})
+    before.update({f"acct_{shape}_amount": 0
+                   for shape in funded})
+    before.update({"acct_legacy_state": 1,
+                   "multisig_late_initialized": False})
+
+    def step(model, **changes):
+        return {**model, **changes}
+
+    def minted(model, shape):
+        amount = MULTISIG_MINT_INIT_MINT_AMOUNTS[shape]
+        return step(
+            model,
+            **{f"supply_{shape}":
+               model[f"supply_{shape}"] + amount,
+               f"acct_{shape}_amount":
+               model[f"acct_{shape}_amount"] + amount})
+
+    legacy_live = step(before, mint_legacy_initialized=True)
+    legacy_acct = step(legacy_live,
+                       acct_legacy_initialized=True)
+    legacy_funded = minted(legacy_acct, "legacy")
+    legacy_frozen = step(legacy_funded, acct_legacy_state=2)
+    mint2_live = step(legacy_funded,
+                      mint_mint2_initialized=True)
+    mint2_acct = step(mint2_live, acct_mint2_initialized=True)
+    mint2_funded = minted(mint2_acct, "mint2")
+    nofreeze_live = step(mint2_funded,
+                         mint_nofreeze_initialized=True)
+    nofreeze_acct = step(nofreeze_live,
+                         acct_nofreeze_initialized=True)
+    nofreeze_funded = minted(nofreeze_acct, "nofreeze")
+    dec0_live = step(nofreeze_funded,
+                     mint_dec0_initialized=True)
+    dec255_live = step(dec0_live,
+                       mint_dec255_initialized=True)
+    dec255_acct = step(dec255_live,
+                       acct_dec255_initialized=True)
+    dec255_funded = minted(dec255_acct, "dec255")
+    late_live = step(dec255_funded,
+                     mint_late_initialized=True)
+    late_acct = step(late_live, acct_late_initialized=True)
+    late_ms_live = step(late_acct,
+                        multisig_late_initialized=True)
+    late_funded = minted(late_ms_live, "late")
+    excess_live = step(late_funded,
+                       mint_excess_initialized=True)
+
+    def mint(shape):
+        return addresses[f"mint_{shape}"]
+
+    def acct(shape):
+        return addresses[f"acct_{shape}"]
+
+    def init_mint(shape, authority, freeze_authority,
+                  legacy=False, rent_account=None):
+        decimals = MULTISIG_MINT_INIT_DECIMALS[shape]
+        if legacy:
+            return initialize_mint_legacy_instruction(
+                mint(shape), decimals, authority,
+                freeze_authority, rent_account=rent_account,
+                token_program_id=token_program_id)
+        return initialize_mint2_instruction(
+            mint(shape), decimals, authority,
+            freeze_authority, token_program_id)
+
+    def init_acct(shape):
+        return initialize_account3_instruction(
+            acct(shape), mint(shape), holder,
+            token_program_id)
+
+    def mint_to(shape, signer_accounts, amount=None,
+                authority=None):
+        return multisig_mint_instruction(
+            mint(shape), acct(shape),
+            multisig if authority is None else authority,
+            signer_accounts,
+            MULTISIG_MINT_INIT_REFUSAL_AMOUNT
+            if amount is None else amount,
+            token_program_id)
+
+    def funded_mint(shape, signer_accounts, authority=None):
+        return mint_to(
+            shape, signer_accounts,
+            MULTISIG_MINT_INIT_MINT_AMOUNTS[shape], authority)
+
+    def freeze(shape, signer_accounts, thaw=False,
+               authority=None):
+        return multisig_freeze_instruction(
+            acct(shape), mint(shape),
+            multisig if authority is None else authority,
+            signer_accounts, token_program_id, thaw=thaw)
+
+    return [
+        ("initialize-mint-legacy-wrong-rent",
+         init_mint("legacy", multisig, multisig,
+                   legacy=True, rent_account=mallory),
+         False, "the rent slot holds a non-rent account",
+         (), before),
+        ("initialize-mint-legacy",
+         init_mint("legacy", multisig, multisig,
+                   legacy=True),
+         True, None, (), legacy_live),
+        ("reinitialize-mint-legacy",
+         init_mint("legacy", multisig, multisig,
+                   legacy=True),
+         False, "mint is already initialized",
+         (), legacy_live),
+        ("reinitialize-mint2-on-legacy",
+         init_mint("legacy", multisig, multisig),
+         False, "mint is already initialized",
+         (), legacy_live),
+        ("initialize-account-legacy", init_acct("legacy"),
+         True, None, (), legacy_acct),
+        ("mint-legacy-one-member",
+         mint_to("legacy", [(a, True)]),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), legacy_acct),
+        ("mint-legacy-two-members",
+         funded_mint("legacy", [(a, True), (b, True)]),
+         True, None, ("member_a", "member_b"),
+         legacy_funded),
+        ("freeze-legacy-one-member",
+         freeze("legacy", [(a, True)]),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), legacy_funded),
+        ("freeze-legacy-two-members",
+         freeze("legacy", [(b, True), (c, True)]),
+         True, None, ("member_b", "member_c"),
+         legacy_frozen),
+        ("thaw-legacy-one-member",
+         freeze("legacy", [(a, True)], thaw=True),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), legacy_frozen),
+        ("thaw-legacy-two-members",
+         freeze("legacy", [(a, True), (c, True)],
+                thaw=True),
+         True, None, ("member_a", "member_c"),
+         legacy_funded),
+        ("initialize-mint2",
+         init_mint("mint2", multisig, multisig),
+         True, None, (), mint2_live),
+        ("initialize-account-mint2", init_acct("mint2"),
+         True, None, (), mint2_acct),
+        ("mint-mint2-two-members",
+         funded_mint("mint2", [(b, True), (c, True)]),
+         True, None, ("member_b", "member_c"),
+         mint2_funded),
+        ("initialize-mint2-no-freeze-authority",
+         init_mint("nofreeze", multisig, None),
+         True, None, (), nofreeze_live),
+        ("initialize-account-nofreeze",
+         init_acct("nofreeze"),
+         True, None, (), nofreeze_acct),
+        ("mint-nofreeze-two-members",
+         funded_mint("nofreeze", [(a, True), (b, True)]),
+         True, None, ("member_a", "member_b"),
+         nofreeze_funded),
+        ("freeze-nofreeze-two-members",
+         freeze("nofreeze", [(a, True), (b, True)]),
+         False, "the mint has no freeze authority",
+         ("member_a", "member_b"), nofreeze_funded),
+        ("initialize-mint2-decimals-zero",
+         init_mint("dec0", multisig, multisig),
+         True, None, (), dec0_live),
+        ("initialize-mint2-decimals-255",
+         init_mint("dec255", multisig, multisig),
+         True, None, (), dec255_live),
+        ("initialize-account-dec255", init_acct("dec255"),
+         True, None, (), dec255_acct),
+        ("mint-checked-dec255-wrong-decimals",
+         multisig_mint_checked_instruction(
+             mint("dec255"), acct("dec255"), multisig,
+             [(a, True), (b, True)],
+             MULTISIG_MINT_INIT_REFUSAL_AMOUNT,
+             token_program_id,
+             decimals=behavior.DECIMALS),
+         False, "the decimals byte does not match the "
+                "mint's 255",
+         ("member_a", "member_b"), dec255_acct),
+        ("mint-checked-dec255-two-members",
+         multisig_mint_checked_instruction(
+             mint("dec255"), acct("dec255"), multisig,
+             [(a, True), (c, True)],
+             MULTISIG_MINT_INIT_MINT_AMOUNTS["dec255"],
+             token_program_id, decimals=255),
+         True, None, ("member_a", "member_c"),
+         dec255_funded),
+        ("initialize-mint2-late-multisig-authority",
+         init_mint("late", multisig_late, multisig_late),
+         True, None, (), late_live),
+        ("initialize-account-late", init_acct("late"),
+         True, None, (), late_acct),
+        ("mint-late-before-multisig-init",
+         mint_to("late", [(a, True), (b, True)],
+                 authority=multisig_late),
+         False, "the mint authority multisig account is "
+                "still uninitialized",
+         ("member_a", "member_b"), late_acct),
+        ("freeze-late-before-multisig-init",
+         freeze("late", [(a, True), (b, True)],
+                authority=multisig_late),
+         False, "the freeze authority multisig account "
+                "is still uninitialized",
+         ("member_a", "member_b"), late_acct),
+        ("initialize-multisig-late",
+         initialize_multisig_instruction(
+             multisig_late, members, MULTISIG_M,
+             token_program_id),
+         True, None, (), late_ms_live),
+        ("mint-late-two-members",
+         funded_mint("late", [(b, True), (c, True)],
+                     authority=multisig_late),
+         True, None, ("member_b", "member_c"),
+         late_funded),
+        ("initialize-mint-wrong-length",
+         initialize_mint2_instruction(
+             addresses["mint_wrong_length"],
+             behavior.DECIMALS, multisig, multisig,
+             token_program_id),
+         False, "a 165-byte account is not the 82-byte "
+                "mint length",
+         (), late_funded),
+        ("initialize-mint-system-owned",
+         initialize_mint2_instruction(
+             addresses["mint_system_owned"],
+             behavior.DECIMALS, multisig, multisig,
+             token_program_id),
+         False, "the account is owned by the system "
+                "program, not the token program",
+         (), late_funded),
+        ("initialize-mint2-excess-lamports",
+         init_mint("excess", multisig, None),
+         True, None, (), excess_live),
+    ]
+
+
+def _multisig_mint_init_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Multisig mint-initialization forms on the
+    validator.
+
+    Setup creates an initialized 2-of-3 multisig, a
+    second multisig account left uninitialized, one
+    uninitialized mint per shape (the excess mint
+    holding lamports above rent), one uninitialized
+    holder token account per funded shape, and the
+    rejected mints (165-byte wrong-length, 82-byte
+    system-owned). The multisig_mint_init_cases
+    sequence then runs as signed transactions with
+    the validator payer as fee payer only; bytes and
+    lamports of every watched account are read back
+    after every case and compared to the exact
+    modeled state, refusals included. Run for both
+    pinned token programs; the outcomes agree, only
+    the system-owned refusal's error kind diverges.
+    A mint created below rent exemption and mints
+    carrying extensions are not exercised here."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-mint-init{suffix}-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    mint_shapes = ("legacy", "mint2", "nofreeze", "dec0",
+                   "dec255", "late", "excess")
+    funded = ("legacy", "mint2", "nofreeze", "dec255",
+              "late")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "multisig_late",
+                     *(f"mint_{shape}"
+                       for shape in mint_shapes),
+                     *(f"acct_{shape}" for shape in funded),
+                     "mint_wrong_length",
+                     "mint_system_owned")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "multisig_late": MULTISIG_LEN,
+              "mint_wrong_length":
+                  MULTISIG_MINT_INIT_WRONG_LENGTH}
+    for shape in mint_shapes:
+        spaces[f"mint_{shape}"] = behavior.MINT_LEN
+    for shape in funded:
+        spaces[f"acct_{shape}"] = behavior.ACCOUNT_LEN
+    spaces["mint_system_owned"] = behavior.MINT_LEN
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        lamports = rent + (
+            MULTISIG_MINT_INIT_EXCESS_LAMPORTS
+            if role == "mint_excess" else 0)
+        rents[role] = lamports
+        owner = system_key if role == "mint_system_owned" \
+            else token_key
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, lamports, spaces[role])
+            + owner)])
+    multisig = account_kps["multisig"].pubkey
+    multisig_late = account_kps["multisig_late"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            token_program_id)])
+
+    def modeled_mint(shape, model):
+        if not model[f"mint_{shape}_initialized"]:
+            return bytes(behavior.MINT_LEN)
+        authority = multisig_late if shape == "late" \
+            else multisig
+        freeze_authority = None if shape in (
+            "nofreeze", "excess") else authority
+        return behavior.encode_mint({
+            "initialized": True,
+            "decimals": MULTISIG_MINT_INIT_DECIMALS[shape],
+            "supply": model.get(f"supply_{shape}", 0),
+            "mint_authority": authority,
+            "freeze_authority": freeze_authority})
+
+    def modeled_acct(shape, model):
+        if not model[f"acct_{shape}_initialized"]:
+            return bytes(behavior.ACCOUNT_LEN)
+        return behavior.encode_account({
+            "initialized": True,
+            "mint": account_kps[f"mint_{shape}"].pubkey,
+            "owner": holder.pubkey,
+            "amount": model[f"acct_{shape}_amount"],
+            "delegate": None,
+            "state": model["acct_legacy_state"]
+                     if shape == "legacy" else 1,
+            "is_native": None, "delegated_amount": 0,
+            "close_authority": None})
+
+    def modeled_state(model):
+        state = {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "multisig_late": multisig_bytes(
+                MULTISIG_M, members,
+                initialized=model[
+                    "multisig_late_initialized"]),
+            "mint_wrong_length": bytes(
+                MULTISIG_MINT_INIT_WRONG_LENGTH),
+            "mint_system_owned": bytes(behavior.MINT_LEN),
+        }
+        for shape in mint_shapes:
+            state[f"mint_{shape}"] = modeled_mint(
+                shape, model)
+        for shape in funded:
+            state[f"acct_{shape}"] = modeled_acct(
+                shape, model)
+        return state
+
+    watched = {role: kp.pubkey
+               for role, kp in account_kps.items()}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "mallory": mallory.pubkey,
+        "holder": holder.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder}
+    previous = snapshot()
+    pre_model = {f"mint_{shape}_initialized": False
+                 for shape in mint_shapes}
+    pre_model.update({f"acct_{shape}_initialized": False
+                      for shape in funded})
+    pre_model.update({f"supply_{shape}": 0
+                      for shape in funded})
+    pre_model.update({f"acct_{shape}_amount": 0
+                      for shape in funded})
+    pre_model.update({"acct_legacy_state": 1,
+                      "multisig_late_initialized": False})
+    pre_state_match = all(
+        previous[role]
+        == (rents[role], modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_mint_init_cases(
+                addresses, token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == rents[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+    final = previous
+    final_model = rows[-1]["model"]
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; the "
+                "mint-initialization forms naming a "
+                "2-of-3 multisig as mint and freeze "
+                "authority. InitializeMint and "
+                "InitializeMint2 initialize "
+                "byte-identically with no member "
+                "signing, the rent-sysvar form refuses "
+                "a non-rent rent slot, "
+                "re-initialization through either form "
+                "is refused, and minting and "
+                "freeze/thaw on the legacy-form mint "
+                "move only at threshold. A mint with "
+                "no freeze authority mints at "
+                "threshold but cannot be frozen even "
+                "by two members. The decimals byte is "
+                "stored verbatim at 0 and 255 and is "
+                "live: MintToChecked against the "
+                "255-decimals mint is refused with "
+                "decimals 6 and mints with decimals "
+                "255. A mint naming a "
+                "still-uninitialized multisig as both "
+                "authorities initializes and its "
+                "account initializes, but minting and "
+                "freezing are refused until the "
+                "multisig initializes, after which "
+                "minting succeeds at threshold. A "
+                "165-byte wrong-length account and a "
+                "system-owned account are refused, "
+                "and a mint holding lamports above "
+                "rent initializes with the excess "
+                "left as lamports. The fee payer is a "
+                "separate key and signs no case as a "
+                "member. A mint created below rent "
+                "exemption and mints carrying "
+                "extensions are not exercised; not "
+                "an audit",
+        "token_program_id": token_program_id,
+        "rent_sysvar": RENT_SYSVAR_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "holder": chain.b58encode(holder.pubkey),
+        "multisig_account": chain.b58encode(multisig),
+        "late_multisig_account":
+            chain.b58encode(multisig_late),
+        "decimals": dict(MULTISIG_MINT_INIT_DECIMALS),
+        "mint_amounts": dict(
+            MULTISIG_MINT_INIT_MINT_AMOUNTS),
+        "wrong_length": MULTISIG_MINT_INIT_WRONG_LENGTH,
+        "excess_lamports":
+            MULTISIG_MINT_INIT_EXCESS_LAMPORTS,
+        "supplies_after": {
+            shape: final_model[f"supply_{shape}"]
+            for shape in funded},
+        "acct_amounts_after": {
+            shape: final_model[f"acct_{shape}_amount"]
+            for shape in funded},
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "late_multisig_decoded":
+            multisig_decode(final["multisig_late"][1]),
+        "mints_decoded": {
+            shape: behavior.decode_mint(
+                final[f"mint_{shape}"][1])
+            if final[f"mint_{shape}"][1] else None
+            for shape in mint_shapes},
+        "accts_decoded": {
+            shape: behavior.decode_account(
+                final[f"acct_{shape}"][1])
+            if final[f"acct_{shape}"][1] else None
+            for shape in funded},
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
 # --- pinned real Address Lookup Table leg -------------------------
 # Model of the lookup-table program's sampled surface. Table
 # account layout, modeled byte for byte: a 56-byte meta
@@ -9807,6 +10511,14 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     url, payer,
                     behavior.TOKEN_2022_PROGRAM_ID)
             multisig_account_init_2022["preload"] = preload
+            multisig_mint_init = \
+                _multisig_mint_init_leg(url, payer)
+            multisig_mint_init["preload"] = preload
+            multisig_mint_init_2022 = \
+                _multisig_mint_init_leg(
+                    url, payer,
+                    behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_mint_init_2022["preload"] = preload
             lookup_table = _lookup_table_leg(url, payer)
             lookup_table["preload"] = preload
             v0_lookup_table = _v0_lookup_leg(url, payer)
@@ -9947,6 +10659,10 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     multisig_account_init,
                 "token_2022_multisig_account_init":
                     multisig_account_init_2022,
+                "token_multisig_mint_init":
+                    multisig_mint_init,
+                "token_2022_multisig_mint_init":
+                    multisig_mint_init_2022,
                 "address_lookup_table": lookup_table,
                 "v0_lookup_table": v0_lookup_table,
             }
@@ -11468,6 +12184,167 @@ def _multisig_account_init_leg_ok(
              == "11111111111111111111111111111111"))
 
 
+def _multisig_mint_init_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig mint-init forms
+    leg against one token program. Pure. The two
+    pinned programs agree on every outcome; only the
+    system-owned refusal's error kind diverges, so
+    the gate states it per program. Either way the
+    legacy and InitializeMint2 forms initialize
+    naming the multisig with no member signing, the
+    no-freeze-authority mint cannot freeze at
+    threshold, the decimals byte is stored at 0 and
+    255 and checked live at 255, the late mint
+    cannot mint or freeze before its multisig
+    initializes and mints after, and the
+    wrong-length and system-owned initializations
+    never land. Every refusal leaves every watched
+    account unchanged and state- and
+    lamports-matched."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    mint_amounts = MULTISIG_MINT_INIT_MINT_AMOUNTS
+    mints = leg.get("mints_decoded") or {}
+    accts = leg.get("accts_decoded") or {}
+
+    def mint_authority(shape):
+        return (leg.get("late_multisig_account")
+                if shape == "late"
+                else leg.get("multisig_account"))
+
+    def freeze_authority(shape):
+        if shape in ("nofreeze", "excess"):
+            return None
+        return mint_authority(shape)
+
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("rent_sysvar") == RENT_SYSVAR_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("decimals")
+            == MULTISIG_MINT_INIT_DECIMALS
+        and leg.get("mint_amounts") == mint_amounts
+        and leg.get("wrong_length")
+            == MULTISIG_MINT_INIT_WRONG_LENGTH
+        and leg.get("excess_lamports")
+            == MULTISIG_MINT_INIT_EXCESS_LAMPORTS
+        and [c.get("label") for c in cases] == [
+            "initialize-mint-legacy-wrong-rent",
+            "initialize-mint-legacy",
+            "reinitialize-mint-legacy",
+            "reinitialize-mint2-on-legacy",
+            "initialize-account-legacy",
+            "mint-legacy-one-member",
+            "mint-legacy-two-members",
+            "freeze-legacy-one-member",
+            "freeze-legacy-two-members",
+            "thaw-legacy-one-member",
+            "thaw-legacy-two-members",
+            "initialize-mint2",
+            "initialize-account-mint2",
+            "mint-mint2-two-members",
+            "initialize-mint2-no-freeze-authority",
+            "initialize-account-nofreeze",
+            "mint-nofreeze-two-members",
+            "freeze-nofreeze-two-members",
+            "initialize-mint2-decimals-zero",
+            "initialize-mint2-decimals-255",
+            "initialize-account-dec255",
+            "mint-checked-dec255-wrong-decimals",
+            "mint-checked-dec255-two-members",
+            "initialize-mint2-late-multisig-authority",
+            "initialize-account-late",
+            "mint-late-before-multisig-init",
+            "freeze-late-before-multisig-init",
+            "initialize-multisig-late",
+            "mint-late-two-members",
+            "initialize-mint-wrong-length",
+            "initialize-mint-system-owned",
+            "initialize-mint2-excess-lamports"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, True, False, False, True,
+            False, True, False, True, False,
+            True, True, True, True, True,
+            True, True, False, True, True,
+            True, False, True, True, True,
+            False, False, True, True, False,
+            False, True]
+        and [c.get("error_kind") for c in cases] == [
+            "InvalidArgument", None, "Custom", "Custom",
+            None, "MissingRequiredSignature", None,
+            "MissingRequiredSignature", None,
+            "MissingRequiredSignature", None, None,
+            None, None, None,
+            None, None, "Custom", None, None,
+            None, "Custom", None, None, None,
+            "UninitializedAccount",
+            "UninitializedAccount", None, None,
+            "InvalidAccountData",
+            "IncorrectProgramId" if is_2022
+            else "ExternalAccountDataModified",
+            None]
+        and [c.get("signers") for c in cases] == [
+            [], [], [], [], [],
+            ["member_a"], ["member_a", "member_b"],
+            ["member_a"], ["member_b", "member_c"],
+            ["member_a"], ["member_a", "member_c"],
+            [], [], ["member_b", "member_c"], [],
+            [], ["member_a", "member_b"],
+            ["member_a", "member_b"], [], [],
+            [], ["member_a", "member_b"],
+            ["member_a", "member_c"], [], [],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"], [],
+            ["member_b", "member_c"], [], [],
+            []]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all(not c.get("unchanged") for c in cases
+                if c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 16
+        and leg.get("supplies_after") == mint_amounts
+        and leg.get("acct_amounts_after") == mint_amounts
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and (leg.get("late_multisig_decoded") or {}).get(
+            "initialized")
+        and (leg.get("late_multisig_decoded") or {}).get(
+            "members") == members
+        and set(mints) == set(MULTISIG_MINT_INIT_DECIMALS)
+        and all(
+            (mints.get(shape) or {}).get("initialized")
+            and (mints.get(shape) or {}).get("decimals")
+                == decimals
+            and (mints.get(shape) or {}).get("supply")
+                == mint_amounts.get(shape, 0)
+            and (mints.get(shape) or {}).get(
+                "mint_authority") == mint_authority(shape)
+            and (mints.get(shape) or {}).get(
+                "freeze_authority")
+                == freeze_authority(shape)
+            for shape, decimals
+            in MULTISIG_MINT_INIT_DECIMALS.items())
+        and set(accts) == set(mint_amounts)
+        and all(
+            (accts.get(shape) or {}).get("amount") == amount
+            and (accts.get(shape) or {}).get("state") == 1
+            and (accts.get(shape) or {}).get("owner")
+                == leg.get("holder")
+            for shape, amount in mint_amounts.items()))
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -11584,6 +12461,10 @@ def main():
         "token_multisig_account_init") or {}
     multisig_account_init_2022 = out.get(
         "token_2022_multisig_account_init") or {}
+    multisig_mint_init = out.get(
+        "token_multisig_mint_init") or {}
+    multisig_mint_init_2022 = out.get(
+        "token_2022_multisig_mint_init") or {}
     lookup_table = out.get("address_lookup_table") or {}
     v0_lookup_table = out.get("v0_lookup_table") or {}
     ok = out.get("level") == "test-validator" \
@@ -11682,6 +12563,11 @@ def main():
             multisig_account_init) \
         and _multisig_account_init_leg_ok(
             multisig_account_init_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_mint_init_leg_ok(
+            multisig_mint_init) \
+        and _multisig_mint_init_leg_ok(
+            multisig_mint_init_2022,
             behavior.TOKEN_2022_PROGRAM_ID) \
         and _lookup_table_leg_ok(lookup_table) \
         and _v0_lookup_leg_ok(v0_lookup_table) \

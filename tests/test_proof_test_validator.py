@@ -4142,6 +4142,432 @@ class TransactionShapeTest(unittest.TestCase):
                 {**leg_2022, "dst_amount_after": 567904},
                 behavior.TOKEN_2022_PROGRAM_ID))
 
+    def _multisig_mint_init_addresses(self):
+        roles = ("holder", "mallory", "member_a",
+                 "member_b", "member_c", "multisig",
+                 "multisig_late", "mint_legacy",
+                 "mint_mint2", "mint_nofreeze", "mint_dec0",
+                 "mint_dec255", "mint_late", "mint_excess",
+                 "acct_legacy", "acct_mint2",
+                 "acct_nofreeze", "acct_dec255",
+                 "acct_late", "mint_wrong_length",
+                 "mint_system_owned")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=101)}
+
+    def test_multisig_mint_init_case_shapes(self):
+        addresses = self._multisig_mint_init_addresses()
+        cases = test_validator.multisig_mint_init_cases(
+            addresses)
+        labels = [
+            "initialize-mint-legacy-wrong-rent",
+            "initialize-mint-legacy",
+            "reinitialize-mint-legacy",
+            "reinitialize-mint2-on-legacy",
+            "initialize-account-legacy",
+            "mint-legacy-one-member",
+            "mint-legacy-two-members",
+            "freeze-legacy-one-member",
+            "freeze-legacy-two-members",
+            "thaw-legacy-one-member",
+            "thaw-legacy-two-members",
+            "initialize-mint2",
+            "initialize-account-mint2",
+            "mint-mint2-two-members",
+            "initialize-mint2-no-freeze-authority",
+            "initialize-account-nofreeze",
+            "mint-nofreeze-two-members",
+            "freeze-nofreeze-two-members",
+            "initialize-mint2-decimals-zero",
+            "initialize-mint2-decimals-255",
+            "initialize-account-dec255",
+            "mint-checked-dec255-wrong-decimals",
+            "mint-checked-dec255-two-members",
+            "initialize-mint2-late-multisig-authority",
+            "initialize-account-late",
+            "mint-late-before-multisig-init",
+            "freeze-late-before-multisig-init",
+            "initialize-multisig-late",
+            "mint-late-two-members",
+            "initialize-mint-wrong-length",
+            "initialize-mint-system-owned",
+            "initialize-mint2-excess-lamports"]
+        self.assertEqual([label for label, *_ in cases],
+                         labels)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, True, False, False, True,
+             False, True, False, True, False,
+             True, True, True, True, True,
+             True, True, False, True, True,
+             True, False, True, True, True,
+             False, False, True, True, False,
+             False, True])
+        # No member signs any initialization; minting
+        # and freeze/thaw sign at threshold, and the
+        # one-member refusals sign below it.
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases],
+            [(), (), (), (), (),
+             ("member_a",), ("member_a", "member_b"),
+             ("member_a",), ("member_b", "member_c"),
+             ("member_a",), ("member_a", "member_c"),
+             (), (), ("member_b", "member_c"), (),
+             (), ("member_a", "member_b"),
+             ("member_a", "member_b"), (), (),
+             (), ("member_a", "member_b"),
+             ("member_a", "member_c"), (), (),
+             ("member_a", "member_b"),
+             ("member_a", "member_b"), (),
+             ("member_b", "member_c"), (), (),
+             ()])
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        rent_key = chain.b58decode(
+            test_validator.RENT_SYSVAR_ID)
+        multisig = addresses["multisig"]
+        # Legacy InitializeMint: data [0, decimals]
+        # plus both authorities, rent last; the
+        # wrong-rent refusal differs only in that slot.
+        pid, accounts, data = cases[1][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([0, behavior.DECIMALS]) + multisig
+            + b"\x01" + multisig)
+        self.assertEqual(accounts, [
+            (addresses["mint_legacy"], False, True),
+            (rent_key, False, False)])
+        self.assertEqual(cases[0][1][2], data)
+        self.assertEqual(cases[0][1][1][0], accounts[0])
+        self.assertEqual(cases[0][1][1][1],
+                         (addresses["mallory"], False, False))
+        # InitializeMint2: data [20, decimals] plus the
+        # authorities, the mint alone; re-initializing
+        # the legacy mint through it names that mint.
+        pid, accounts, data = cases[11][1]
+        self.assertEqual(
+            data, bytes([20, behavior.DECIMALS]) + multisig
+            + b"\x01" + multisig)
+        self.assertEqual(accounts, [
+            (addresses["mint_mint2"], False, True)])
+        self.assertEqual(cases[3][1][2], data)
+        self.assertEqual(cases[3][1][1], [
+            (addresses["mint_legacy"], False, True)])
+        # No freeze authority is a bare zero COption
+        # tag, 32 bytes shorter than a present one.
+        self.assertEqual(
+            cases[14][1][2],
+            bytes([20, behavior.DECIMALS]) + multisig
+            + b"\x00")
+        self.assertEqual(
+            cases[31][1][2],
+            bytes([20, behavior.DECIMALS]) + multisig
+            + b"\x00")
+        # The decimals edges ride in the data verbatim,
+        # and the checked mints claim decimals 6 and
+        # 255 respectively in their trailing byte.
+        self.assertEqual(cases[18][1][2][:2], bytes([20, 0]))
+        self.assertEqual(cases[19][1][2][:2],
+                         bytes([20, 255]))
+        self.assertEqual(cases[21][1][2][-1],
+                         behavior.DECIMALS)
+        self.assertEqual(cases[22][1][2][-1], 255)
+        self.assertEqual(cases[21][1][2][0], 14)
+        self.assertEqual(cases[22][1][2][0], 14)
+        self.assertEqual(
+            struct.unpack_from("<Q", cases[21][1][2], 1)[0],
+            test_validator.MULTISIG_MINT_INIT_REFUSAL_AMOUNT)
+        self.assertEqual(
+            struct.unpack_from("<Q", cases[22][1][2], 1)[0],
+            test_validator
+            .MULTISIG_MINT_INIT_MINT_AMOUNTS["dec255"])
+        # The late mint names the uninitialized
+        # multisig as both authorities before it
+        # initializes 2-of-3.
+        late = addresses["multisig_late"]
+        self.assertEqual(
+            cases[23][1][2],
+            bytes([20, behavior.DECIMALS]) + late
+            + b"\x01" + late)
+        self.assertEqual(cases[25][1][1][2],
+                         (late, False, False))
+        self.assertEqual(cases[27][1][2], bytes([19, 2]))
+        self.assertEqual(
+            [a[0] for a in cases[27][1][1][1:]],
+            [addresses[role] for role in
+             ("member_a", "member_b", "member_c")])
+        # The rejected mints are the wrong-length and
+        # system-owned accounts, nothing else changed.
+        self.assertEqual(cases[29][1][1], [
+            (addresses["mint_wrong_length"], False, True)])
+        self.assertEqual(cases[30][1][1], [
+            (addresses["mint_system_owned"], False, True)])
+        # Modeled state: supplies rise only on each
+        # shape's successful mint, the legacy account
+        # freezes and thaws, and the late multisig
+        # initializes only at its own case.
+        models = [model for *_x, model in cases]
+        self.assertEqual(
+            [m["supply_legacy"] for m in models],
+            [0] * 6 + [1000000] * 26)
+        self.assertEqual(
+            [m["acct_legacy_state"] for m in models],
+            [1] * 8 + [2, 2] + [1] * 22)
+        self.assertEqual(
+            [m["multisig_late_initialized"]
+             for m in models],
+            [False] * 27 + [True] * 5)
+        self.assertEqual(
+            {shape: models[-1][f"supply_{shape}"]
+             for shape in
+             test_validator.MULTISIG_MINT_INIT_MINT_AMOUNTS},
+            test_validator.MULTISIG_MINT_INIT_MINT_AMOUNTS)
+        self.assertTrue(models[-1]["mint_dec0_initialized"])
+        self.assertTrue(models[-1]["mint_excess_initialized"])
+
+    def test_multisig_mint_init_2022_agreement(self):
+        addresses = self._multisig_mint_init_addresses()
+        spl = test_validator.multisig_mint_init_cases(
+            addresses)
+        cases_2022 = \
+            test_validator.multisig_mint_init_cases(
+                addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        # Same labels, outcomes, signers, and models;
+        # the instructions differ only in the program
+        # they name. The one divergence between the
+        # pinned programs in this leg -- the
+        # system-owned refusal's error kind -- is a
+        # runtime outcome, stated in the gate, not in
+        # the pure cases.
+        self.assertEqual(
+            [label for label, *_ in cases_2022],
+            [label for label, *_ in spl])
+        for (_l, ix, ok, _r, signers, model), \
+                (_l2, ix_2022, ok_2022, _r2, signers_2022,
+                 model_2022) in zip(spl, cases_2022,
+                                    strict=True):
+            self.assertEqual(
+                ix_2022[0],
+                chain.b58decode(
+                    behavior.TOKEN_2022_PROGRAM_ID))
+            self.assertEqual(ix_2022[1:], ix[1:])
+            self.assertEqual(ok_2022, ok)
+            self.assertEqual(signers_2022, signers)
+            self.assertEqual(model_2022, model)
+
+    def _multisig_mint_init_leg(self, program_id):
+        is_2022 = program_id == \
+            behavior.TOKEN_2022_PROGRAM_ID
+        labels = [
+            "initialize-mint-legacy-wrong-rent",
+            "initialize-mint-legacy",
+            "reinitialize-mint-legacy",
+            "reinitialize-mint2-on-legacy",
+            "initialize-account-legacy",
+            "mint-legacy-one-member",
+            "mint-legacy-two-members",
+            "freeze-legacy-one-member",
+            "freeze-legacy-two-members",
+            "thaw-legacy-one-member",
+            "thaw-legacy-two-members",
+            "initialize-mint2",
+            "initialize-account-mint2",
+            "mint-mint2-two-members",
+            "initialize-mint2-no-freeze-authority",
+            "initialize-account-nofreeze",
+            "mint-nofreeze-two-members",
+            "freeze-nofreeze-two-members",
+            "initialize-mint2-decimals-zero",
+            "initialize-mint2-decimals-255",
+            "initialize-account-dec255",
+            "mint-checked-dec255-wrong-decimals",
+            "mint-checked-dec255-two-members",
+            "initialize-mint2-late-multisig-authority",
+            "initialize-account-late",
+            "mint-late-before-multisig-init",
+            "freeze-late-before-multisig-init",
+            "initialize-multisig-late",
+            "mint-late-two-members",
+            "initialize-mint-wrong-length",
+            "initialize-mint-system-owned",
+            "initialize-mint2-excess-lamports"]
+        oks = [False, True, False, False, True,
+               False, True, False, True, False,
+               True, True, True, True, True,
+               True, True, False, True, True,
+               True, False, True, True, True,
+               False, False, True, True, False,
+               False, True]
+        kinds = ["InvalidArgument", None, "Custom",
+                 "Custom", None,
+                 "MissingRequiredSignature", None,
+                 "MissingRequiredSignature", None,
+                 "MissingRequiredSignature", None, None,
+                 None, None, None,
+                 None, None, "Custom", None, None,
+                 None, "Custom", None, None, None,
+                 "UninitializedAccount",
+                 "UninitializedAccount", None, None,
+                 "InvalidAccountData",
+                 "IncorrectProgramId" if is_2022
+                 else "ExternalAccountDataModified",
+                 None]
+        signers = [[], [], [], [], [],
+                   ["member_a"], ["member_a", "member_b"],
+                   ["member_a"], ["member_b", "member_c"],
+                   ["member_a"], ["member_a", "member_c"],
+                   [], [], ["member_b", "member_c"], [],
+                   [], ["member_a", "member_b"],
+                   ["member_a", "member_b"], [], [],
+                   [], ["member_a", "member_b"],
+                   ["member_a", "member_c"], [], [],
+                   ["member_a", "member_b"],
+                   ["member_a", "member_b"], [],
+                   ["member_b", "member_c"], [], [],
+                   []]
+        members = ["member-a", "member-b", "member-c"]
+        amounts = test_validator \
+            .MULTISIG_MINT_INIT_MINT_AMOUNTS
+        decimals = test_validator \
+            .MULTISIG_MINT_INIT_DECIMALS
+
+        def authority(shape):
+            return "multisig-late" if shape == "late" \
+                else "multisig"
+
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": program_id,
+            "rent_sysvar": test_validator.RENT_SYSVAR_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "holder": "holder",
+            "multisig_account": "multisig",
+            "late_multisig_account": "multisig-late",
+            "decimals": dict(decimals),
+            "mint_amounts": dict(amounts),
+            "wrong_length": test_validator
+            .MULTISIG_MINT_INIT_WRONG_LENGTH,
+            "excess_lamports": test_validator
+            .MULTISIG_MINT_INIT_EXCESS_LAMPORTS,
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": case_signers,
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True}
+                for label, ok, kind, case_signers
+                in zip(labels, oks, kinds, signers,
+                       strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(16)},
+            "supplies_after": dict(amounts),
+            "acct_amounts_after": dict(amounts),
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "late_multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "mints_decoded": {
+                shape: {
+                    "initialized": True,
+                    "decimals": shape_decimals,
+                    "supply": amounts.get(shape, 0),
+                    "mint_authority": authority(shape),
+                    "freeze_authority": None
+                    if shape in ("nofreeze", "excess")
+                    else authority(shape)}
+                for shape, shape_decimals
+                in decimals.items()},
+            "accts_decoded": {
+                shape: {"amount": amount, "state": 1,
+                        "owner": "holder"}
+                for shape, amount in amounts.items()}}
+
+    def test_multisig_mint_init_leg_gate(self):
+        spl = self._multisig_mint_init_leg(
+            behavior.TOKEN_PROGRAM_ID)
+        self.assertTrue(
+            test_validator._multisig_mint_init_leg_ok(
+                spl))
+        leg_2022 = self._multisig_mint_init_leg(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertTrue(
+            test_validator._multisig_mint_init_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        # Each program's leg passes only under its own
+        # id, and the system-owned error kind is not
+        # interchangeable between them.
+        self.assertFalse(
+            test_validator._multisig_mint_init_leg_ok(
+                spl, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_mint_init_leg_ok(
+                leg_2022))
+        self.assertFalse(
+            test_validator._multisig_mint_init_leg_ok(
+                {**leg_2022, "cases": [
+                    {**case, "error_kind":
+                     "ExternalAccountDataModified"}
+                    if i == 30 else case
+                    for i, case in
+                    enumerate(leg_2022["cases"])]},
+                behavior.TOKEN_2022_PROGRAM_ID))
+
+    def test_multisig_mint_init_leg_gate_mutations(self):
+        spl = self._multisig_mint_init_leg(
+            behavior.TOKEN_PROGRAM_ID)
+        # A wrong-rent initialization landing, a
+        # re-initialization, a one-member mint or
+        # freeze, the no-freeze mint freezing, a
+        # wrong-decimals checked mint, a late mint or
+        # freeze before its multisig initializes, or
+        # a wrong-length / system-owned initialization
+        # each fail the gate.
+        for index in (0, 2, 3, 5, 7, 9, 17, 21, 25, 26,
+                      29, 30):
+            self.assertFalse(
+                test_validator
+                ._multisig_mint_init_leg_ok(
+                    {**spl, "cases": [
+                        {**spl["cases"][index],
+                         "actual_ok": True,
+                         "error_kind": None,
+                         "unchanged": False}
+                        if i == index else case
+                        for i, case in
+                        enumerate(spl["cases"])]}))
+        # A refusal that changed state, a decimals
+        # byte stored as 6 instead of 255, a freeze
+        # authority appearing on the no-freeze mint,
+        # or a supply off by one each fail the gate.
+        self.assertFalse(
+            test_validator._multisig_mint_init_leg_ok(
+                {**spl, "cases": [
+                    {**case, "unchanged": False}
+                    if i == 17 else case
+                    for i, case in enumerate(spl["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_mint_init_leg_ok(
+                {**spl, "mints_decoded": {
+                    **spl["mints_decoded"],
+                    "dec255": {
+                        **spl["mints_decoded"]["dec255"],
+                        "decimals": 6}}}))
+        self.assertFalse(
+            test_validator._multisig_mint_init_leg_ok(
+                {**spl, "mints_decoded": {
+                    **spl["mints_decoded"],
+                    "nofreeze": {
+                        **spl["mints_decoded"]["nofreeze"],
+                        "freeze_authority": "multisig"}}}))
+        self.assertFalse(
+            test_validator._multisig_mint_init_leg_ok(
+                {**spl, "supplies_after": {
+                    **spl["supplies_after"],
+                    "legacy": 999999}}))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32
