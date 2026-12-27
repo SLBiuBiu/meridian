@@ -67,7 +67,7 @@ jobs:
           - shard: multisig-c
             legs: "token_multisig_delegate_burn,token_2022_multisig_delegate_burn,token_multisig_native,token_2022_multisig_native,token_multisig_init_shapes,token_2022_multisig_init_shapes,token_multisig_account_init,token_2022_multisig_account_init"
           - shard: multisig-d
-            legs: "token_multisig_mint_init,token_2022_multisig_mint_init,token_multisig_query,token_2022_multisig_query,token_multisig_data_shapes,token_2022_multisig_data_shapes"
+            legs: "token_multisig_mint_init,token_2022_multisig_mint_init,token_multisig_query,token_2022_multisig_query,token_multisig_data_shapes,token_2022_multisig_data_shapes,token_2022_multisig_extensions"
           - shard: lookup
             legs: "address_lookup_table,address_lookup_table_close_cap,v0_lookup_table"
     steps:

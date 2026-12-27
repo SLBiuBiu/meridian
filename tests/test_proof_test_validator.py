@@ -5225,6 +5225,222 @@ class TransactionShapeTest(unittest.TestCase):
                 {**spl,
                  "rent_destination_lamports_delta": 0}))
 
+    def _multisig_extension_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "payer", "ata_owner",
+                 "multisig", "mint", "src", "dst", "fee_dst",
+                 "ata")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=201)}
+
+    def test_multisig_extension_case_shapes(self):
+        addresses = self._multisig_extension_addresses()
+        cases = test_validator.multisig_extension_cases(
+            addresses)
+        self.assertEqual(len(cases), 19)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, False, False, True, True,
+             False, False, False, False, True,
+             False, False, False, True, False,
+             True, True, True, False])
+        # Discriminants: [26, 0] fee config, [35] permanent
+        # delegate, [3] plain transfer, [12] transfer
+        # checked, [26, 3, 1] withdraw from one account,
+        # [15] burn checked, [0] ATA create.
+        self.assertEqual(cases[0][1][2][:2], bytes([26, 0]))
+        self.assertEqual(cases[1][1][2][0], 35)
+        self.assertEqual(cases[2][1][2][0], 3)
+        self.assertEqual(cases[3][1][2][0], 12)
+        self.assertEqual(cases[9][1][2], bytes([26, 3, 1]))
+        self.assertEqual(cases[15][1][2][0], 15)
+        self.assertEqual(cases[16][1][2], b"\x00")
+        # Withdraw account order: mint, fee destination,
+        # authority, the multisig signer accounts, then
+        # the source accounts.
+        self.assertEqual(
+            [account for account, _s, _w in cases[9][1][1]],
+            [addresses["mint"], addresses["fee_dst"],
+             addresses["multisig"], addresses["member_a"],
+             addresses["member_b"], addresses["dst"]])
+        # The fee is basis points rounded up, capped at
+        # the maximum: the first transfer hits the cap.
+        self.assertEqual(
+            [test_validator.extension_fee(amount)
+             for amount in (200000, 100000, 50000, 40000)],
+            [4000, 2500, 1250, 1000])
+        # Refusals leave the model untouched; the sequence
+        # ends with the delegate burn's supply and the
+        # ATA holding its transfer minus its fee.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        final = cases[-1][5]
+        self.assertEqual(final["supply"], 990007)
+        self.assertEqual(final["src_amount"], 610000)
+        self.assertEqual(final["dst_amount"], 332257)
+        self.assertEqual(final["dst_withheld"], 1250)
+        self.assertEqual(final["fee_dst_amount"], 6500)
+        self.assertEqual(final["ata_amount"], 39000)
+        self.assertEqual(final["ata_withheld"], 1000)
+
+    def test_multisig_extension_model_layout(self):
+        addresses = self._multisig_extension_addresses()
+        mint = test_validator.extension_mint_bytes(
+            addresses["payer"], addresses["multisig"],
+            1000007, 0)
+        self.assertEqual(len(mint),
+                         test_validator.EXT_MINT_LEN)
+        self.assertEqual(mint[82:165], bytes(83))
+        self.assertEqual(mint[165], 1)
+        # TransferFeeConfig TLV: type 1, 108 bytes, both
+        # authorities the multisig, nothing withheld, the
+        # older and newer fees identical.
+        self.assertEqual(
+            struct.unpack_from("<HH", mint, 166), (1, 108))
+        self.assertEqual(mint[170:202], addresses["multisig"])
+        self.assertEqual(mint[202:234], addresses["multisig"])
+        self.assertEqual(
+            struct.unpack_from("<Q", mint, 234), (0,))
+        self.assertEqual(mint[242:260], mint[260:278])
+        self.assertEqual(
+            struct.unpack_from("<QQH", mint, 242),
+            (0, test_validator.EXT_FEE_MAXIMUM,
+             test_validator.EXT_FEE_BASIS_POINTS))
+        # PermanentDelegate TLV: type 12, the multisig.
+        self.assertEqual(
+            struct.unpack_from("<HH", mint, 278), (12, 32))
+        self.assertEqual(mint[282:], addresses["multisig"])
+        account = test_validator.extension_account_bytes(
+            addresses["mint"], addresses["holder"], 5, 9)
+        self.assertEqual(len(account),
+                         test_validator.EXT_ACCOUNT_LEN)
+        self.assertEqual(account[165], 2)
+        self.assertEqual(
+            struct.unpack_from("<HH", account, 166), (2, 8))
+        self.assertEqual(
+            struct.unpack_from("<Q", account, 170), (9,))
+        ata = test_validator.extension_ata_bytes(
+            addresses["mint"], addresses["ata_owner"], 5, 9)
+        self.assertEqual(len(ata), test_validator.EXT_ATA_LEN)
+        self.assertEqual(ata[165], 2)
+        # ImmutableOwner first, then TransferFeeAmount:
+        # the order the ATA program initializes them.
+        self.assertEqual(
+            struct.unpack_from("<HH", ata, 166), (7, 0))
+        self.assertEqual(
+            struct.unpack_from("<HH", ata, 170), (2, 8))
+        self.assertEqual(
+            struct.unpack_from("<Q", ata, 174), (9,))
+
+    def _multisig_extension_leg(self):
+        cases = test_validator.multisig_extension_cases(
+            self._multisig_extension_addresses())
+        missing = "MissingRequiredSignature"
+        kinds = ["Custom", "Custom", "Custom", None, None,
+                 missing, missing, missing, "Custom", None,
+                 missing, missing, missing, None, missing,
+                 None, None, None, "IllegalOwner"]
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "multisig_account": "multisig",
+            "mint": "mint",
+            "mint_len": test_validator.EXT_MINT_LEN,
+            "account_len": test_validator.EXT_ACCOUNT_LEN,
+            "ata_len": test_validator.EXT_ATA_LEN,
+            "fee_basis_points":
+                test_validator.EXT_FEE_BASIS_POINTS,
+            "fee_maximum": test_validator.EXT_FEE_MAXIMUM,
+            "src_owner": "holder", "dst_owner": "dst-owner",
+            "ata_owner": "ata-owner",
+            "src_amount_before": 1000000,
+            "dst_amount_before": 7,
+            "supply_after": 990007,
+            "src_amount_after": 610000,
+            "dst_amount_after": 332257,
+            "dst_withheld_after": 1250,
+            "fee_dst_amount_after": 6500,
+            "ata_amount_after": 39000,
+            "ata_withheld_after": 1000,
+            "ata_tail_hex": "02070000",
+            "expected_ata_tail_hex": "02070000",
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": list(signers),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True}
+                for (label, _ix, ok, _r, signers, _m), kind
+                in zip(cases, kinds, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(6)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "mint_decoded": {
+                "supply": 990007, "decimals": 6,
+                "freeze_authority": None},
+            "src_decoded": {"amount": 610000,
+                            "owner": "holder"},
+            "dst_decoded": {"amount": 332257,
+                            "owner": "dst-owner"},
+            "fee_dst_decoded": {"amount": 6500,
+                                "owner": "multisig"},
+            "ata_decoded": {"amount": 39000,
+                            "owner": "ata-owner",
+                            "mint": "mint"}}
+
+    def test_multisig_extension_leg_gate(self):
+        leg = self._multisig_extension_leg()
+        self.assertTrue(
+            test_validator._multisig_extension_leg_ok(leg))
+        # The leg is Token-2022 only and the fee figures
+        # are pinned: claiming SPL Token or a different
+        # maximum fee fails.
+        self.assertFalse(
+            test_validator._multisig_extension_leg_ok(
+                {**leg, "token_program_id":
+                 behavior.TOKEN_PROGRAM_ID}))
+        self.assertFalse(
+            test_validator._multisig_extension_leg_ok(
+                {**leg, "fee_maximum": 4001}))
+
+    def test_multisig_extension_leg_gate_mutations(self):
+        leg = self._multisig_extension_leg()
+        # A below-threshold withdraw or delegate burn
+        # succeeding, or the second ATA create succeeding,
+        # each fail.
+        for index in (5, 14, 18):
+            self.assertFalse(
+                test_validator._multisig_extension_leg_ok(
+                    {**leg, "cases": [
+                        {**case, "actual_ok": True,
+                         "error_kind": None}
+                        if i == index else case
+                        for i, case in
+                        enumerate(leg["cases"])]}))
+        # A refusal that moved state, a withheld fee
+        # vanishing, or an ATA tail drift each fail.
+        self.assertFalse(
+            test_validator._multisig_extension_leg_ok(
+                {**leg, "cases": [
+                    {**case, "unchanged": False}
+                    if i == 0 else case
+                    for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_extension_leg_ok(
+                {**leg, "dst_withheld_after": 0}))
+        self.assertFalse(
+            test_validator._multisig_extension_leg_ok(
+                {**leg, "ata_tail_hex": "02020008"}))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32

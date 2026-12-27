@@ -480,6 +480,30 @@ sampled instruction and refused by the Token-2022 bytes
 only after the amount-carrying instructions, ignored
 after the tag-only and authority ones.
 
+Then the Token-2022 extension multisig leg: one 2-of-3
+multisig is a 314-byte mint's transfer-fee config
+authority, withdraw-withheld authority, and permanent
+delegate (TransferFeeConfig and PermanentDelegate
+initialized before the mint, re-initialization of either
+refused). TransferChecked withholds the fee in the
+destination's TransferFeeAmount tail -- the maximum fee
+caps the first sampled transfer, the basis points price
+the second -- plain Transfer is refused for naming no
+mint, withdrawing the withheld fee to a fee destination
+needs two distinct members (one member, a duplicate, a
+member plus a nonmember, and a wrong authority refused),
+and the permanent delegate transfers and burns out of
+accounts it does not own only at threshold, the burn
+leaving the withheld fee in place. The ATA created for
+the extension mint carries TransferFeeAmount and
+ImmutableOwner tails modeled byte for byte, withholds on
+transfer into it, and refuses a second plain Create.
+Every refusal leaves every watched account's bytes and
+lamports unchanged, exact modeled bytes after every
+case. SetTransferFee, harvesting to the mint,
+withdrawing from the mint, rotating either extension
+authority, and other extensions are not exercised.
+
 Then the lookup-table close/cap leg, against the same
 pinned Address Lookup Table bytes: a second table is
 extended in 30-address batches (the largest batch a
@@ -1341,6 +1365,7 @@ LEG_NAMES = (
     "token_2022_multisig_query",
     "token_multisig_data_shapes",
     "token_2022_multisig_data_shapes",
+    "token_2022_multisig_extensions",
     "address_lookup_table",
     "address_lookup_table_close_cap",
     "v0_lookup_table",
@@ -1399,6 +1424,8 @@ LEG_RESULT_VARS = {
     "token_multisig_data_shapes": "multisig_data_shapes",
     "token_2022_multisig_data_shapes":
         "multisig_data_shapes_2022",
+    "token_2022_multisig_extensions":
+        "multisig_extensions",
     "address_lookup_table": "lookup_table",
     "address_lookup_table_close_cap":
         "lookup_table_close_cap",
@@ -10323,6 +10350,638 @@ def _multisig_data_shapes_leg(
     return leg
 
 
+# --- pinned Token-2022 extension multisig leg -------------------
+# The first leg whose mint carries extensions beyond the
+# MintCloseAuthority sample in the token_2022 leg, and the
+# first where extension authorities are a multisig: one
+# 2-of-3 multisig is the mint's transfer-fee config
+# authority, withdraw-withheld authority, and permanent
+# delegate. Layouts and instruction shapes are the SPL
+# Token-2022 interface's (checked against its docs/source,
+# not guessed): extension types TransferFeeConfig 1 (108
+# bytes: two OptionalNonZeroPubkey authorities, withheld
+# u64, older and newer TransferFee of epoch u64, maximum
+# fee u64, basis points u16), TransferFeeAmount 2 (withheld
+# u64), ImmutableOwner 7 (empty), PermanentDelegate 12 (the
+# delegate pubkey); InitializeTransferFeeConfig is data
+# [26, 0] plus the two authority COptions, basis points
+# u16, and maximum fee u64, the mint alone writable;
+# WithdrawWithheldTokensFromAccounts is data [26, 3, n]
+# with accounts mint, destination, authority, the multisig
+# signer accounts, then the n source accounts;
+# InitializePermanentDelegate is data [35] plus the
+# delegate, the mint alone writable. Extensions initialize
+# before InitializeMint2, and re-initializing either after
+# is refused. The fee is min(ceil(amount * bps / 10000),
+# maximum fee), withheld in the destination's
+# TransferFeeAmount tail, not deducted from the source
+# beyond the transfer amount; plain Transfer is refused on
+# a fee mint because it names no mint to charge against.
+# Token accounts for the mint are 178 bytes (165 base, type
+# byte, the TransferFeeAmount TLV); the ATA the Associated
+# Token program creates for the same mint carries the
+# ImmutableOwner TLV as well. Exact bytes and lamports of
+# every watched account are compared after every case,
+# refusals included. SetTransferFee, harvesting to the
+# mint, withdrawing from the mint, rotating either
+# extension authority, and other extensions are not
+# exercised.
+EXT_FEE_BASIS_POINTS = 250
+EXT_FEE_MAXIMUM = 4_000
+EXT_MINT_LEN = 314
+EXT_ACCOUNT_LEN = 178
+EXT_ATA_LEN = 182
+EXT_SRC_AMOUNT = 1_000_000
+EXT_DST_AMOUNT_BEFORE = 7
+EXT_FIRST_TRANSFER = 200_000
+EXT_FIRST_FEE = 4_000
+EXT_SECOND_TRANSFER = 100_000
+EXT_SECOND_FEE = 2_500
+EXT_DELEGATE_TRANSFER = 50_000
+EXT_DELEGATE_FEE = 1_250
+EXT_DELEGATE_BURN = 10_000
+EXT_ATA_TRANSFER = 40_000
+EXT_ATA_FEE = 1_000
+
+
+def extension_fee(amount):
+    """Withheld fee for a transfer amount. Pure."""
+    return min(
+        -(-amount * EXT_FEE_BASIS_POINTS // 10_000),
+        EXT_FEE_MAXIMUM)
+
+
+def initialize_transfer_fee_config_instruction(
+        mint, config_authority, withdraw_authority):
+    """InitializeTransferFeeConfig instruction tuple. Pure.
+    Data [26, 0] plus both authority COptions (one-byte
+    tags), the basis points, and the maximum fee; the
+    mint alone, writable."""
+    def coption(pubkey):
+        return b"\x00" if pubkey is None else b"\x01" + pubkey
+
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True)],
+            bytes([26, 0]) + coption(config_authority)
+            + coption(withdraw_authority)
+            + struct.pack("<HQ", EXT_FEE_BASIS_POINTS,
+                          EXT_FEE_MAXIMUM))
+
+
+def initialize_permanent_delegate_instruction(mint, delegate):
+    """InitializePermanentDelegate instruction tuple. Pure.
+    Data [35] plus the delegate pubkey (not a COption);
+    the mint alone, writable."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True)],
+            bytes([35]) + delegate)
+
+
+def withdraw_withheld_instruction(
+        mint, destination, authority, sources,
+        signer_accounts, authority_signer=False):
+    """WithdrawWithheldTokensFromAccounts tuple. Pure.
+    Data [26, 3, n]; accounts are the mint, the fee
+    destination, the withdraw authority, the multisig
+    signer accounts, then the n source accounts writable.
+    authority_signer is the single-key form."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, False), (destination, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts]
+            + [(source, False, True) for source in sources],
+            bytes([26, 3, len(sources)]))
+
+
+def extension_transfer_checked_instruction(
+        src, mint, dst, authority, signer_accounts, amount,
+        authority_signer=False):
+    """TransferChecked tuple for the extension mint. Pure.
+    authority_signer is the single-key owner form; the
+    multisig form lists the authority unsigned and the
+    member accounts after it."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(src, False, True), (mint, False, False),
+             (dst, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([12]) + struct.pack("<Q", amount)
+            + bytes([behavior.DECIMALS]))
+
+
+def extension_mint_bytes(mint_authority, multisig, supply,
+                         epoch):
+    """Exact modeled bytes of the extension mint. Pure.
+    The 82-byte base mint, padding to 165, account type 1,
+    the TransferFeeConfig TLV (both authorities the
+    multisig, nothing withheld on the mint itself, older
+    and newer fees both stamped with the initialization
+    epoch), then the PermanentDelegate TLV, in the order
+    the leg initializes them."""
+    fee = struct.pack("<QQH", epoch, EXT_FEE_MAXIMUM,
+                      EXT_FEE_BASIS_POINTS)
+    return (behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": supply,
+                "mint_authority": mint_authority,
+                "freeze_authority": None})
+            + bytes(behavior.ACCOUNT_LEN - behavior.MINT_LEN)
+            + bytes([1])
+            + struct.pack("<HH", 1, 108)
+            + multisig + multisig + struct.pack("<Q", 0)
+            + fee + fee
+            + struct.pack("<HH", 12, 32) + multisig)
+
+
+def extension_account_bytes(mint, owner, amount, withheld):
+    """Exact modeled bytes of a plain token account for
+    the extension mint. Pure: the 165-byte base account,
+    account type 2, and the TransferFeeAmount TLV."""
+    return (behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": owner, "amount": amount,
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None})
+            + bytes([2]) + struct.pack("<HH", 2, 8)
+            + struct.pack("<Q", withheld))
+
+
+def extension_ata_bytes(mint, owner, amount, withheld):
+    """Exact modeled bytes of the ATA for the extension
+    mint. Pure: the 165-byte base account, account type
+    2, the ImmutableOwner TLV the Associated Token
+    program initializes first, then the TransferFeeAmount
+    TLV the mint requires."""
+    return (behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": owner, "amount": amount,
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None})
+            + bytes([2]) + struct.pack("<HH", 7, 0)
+            + struct.pack("<HH", 2, 8)
+            + struct.pack("<Q", withheld))
+
+
+def multisig_extension_cases(addresses):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries member_a..c,
+    mallory, holder, payer, ata_owner, multisig, mint,
+    src, dst, fee_dst, and ata. The multisig is already
+    initialized 2-of-3 and is the fee config authority,
+    withdraw authority, and permanent delegate; the
+    holder owns the funded source. Model is the exact
+    state after the case: supply, source/destination/
+    fee-destination amounts, the destination's withheld
+    fee, and whether the ATA exists with its amount and
+    withheld fee. Each refusal differs from a succeeding
+    instruction in one respect -- threshold, repetition,
+    signer set, authority account, instruction form, or
+    the extension already being initialized."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b, c = members
+    multisig, mint = addresses["multisig"], addresses["mint"]
+    src, dst = addresses["src"], addresses["dst"]
+    fee_dst, ata = addresses["fee_dst"], addresses["ata"]
+    holder, mallory = addresses["holder"], addresses["mallory"]
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    before = {"supply": EXT_SRC_AMOUNT + EXT_DST_AMOUNT_BEFORE,
+              "src_amount": EXT_SRC_AMOUNT,
+              "dst_amount": EXT_DST_AMOUNT_BEFORE,
+              "dst_withheld": 0, "fee_dst_amount": 0,
+              "ata_exists": False, "ata_amount": 0,
+              "ata_withheld": 0}
+    after_first = {
+        **before,
+        "src_amount": EXT_SRC_AMOUNT - EXT_FIRST_TRANSFER,
+        "dst_amount": EXT_DST_AMOUNT_BEFORE
+                      + EXT_FIRST_TRANSFER - EXT_FIRST_FEE,
+        "dst_withheld": EXT_FIRST_FEE}
+    after_second = {
+        **after_first,
+        "src_amount": after_first["src_amount"]
+                      - EXT_SECOND_TRANSFER,
+        "dst_amount": after_first["dst_amount"]
+                      + EXT_SECOND_TRANSFER - EXT_SECOND_FEE,
+        "dst_withheld": EXT_FIRST_FEE + EXT_SECOND_FEE}
+    after_withdraw = {
+        **after_second, "dst_withheld": 0,
+        "fee_dst_amount": EXT_FIRST_FEE + EXT_SECOND_FEE}
+    after_delegate_transfer = {
+        **after_withdraw,
+        "src_amount": after_withdraw["src_amount"]
+                      - EXT_DELEGATE_TRANSFER,
+        "dst_amount": after_withdraw["dst_amount"]
+                      + EXT_DELEGATE_TRANSFER - EXT_DELEGATE_FEE,
+        "dst_withheld": EXT_DELEGATE_FEE}
+    after_delegate_burn = {
+        **after_delegate_transfer,
+        "supply": after_delegate_transfer["supply"]
+                  - EXT_DELEGATE_BURN,
+        "dst_amount": after_delegate_transfer["dst_amount"]
+                      - EXT_DELEGATE_BURN}
+    after_ata = {**after_delegate_burn, "ata_exists": True}
+    after_ata_transfer = {
+        **after_ata,
+        "src_amount": after_ata["src_amount"]
+                      - EXT_ATA_TRANSFER,
+        "ata_amount": EXT_ATA_TRANSFER - EXT_ATA_FEE,
+        "ata_withheld": EXT_ATA_FEE}
+
+    def withdraw(authority, signer_accounts,
+                 authority_signer=False):
+        return withdraw_withheld_instruction(
+            mint, fee_dst, authority, [dst], signer_accounts,
+            authority_signer)
+
+    def delegate_transfer(signer_accounts):
+        return extension_transfer_checked_instruction(
+            src, mint, dst, multisig, signer_accounts,
+            EXT_DELEGATE_TRANSFER)
+
+    def create_ata():
+        return (chain.b58decode(ATA_PROGRAM_ID),
+                [(addresses["payer"], True, True),
+                 (ata, False, True),
+                 (addresses["ata_owner"], False, False),
+                 (mint, False, False),
+                 (system_key, False, False),
+                 (token_key, False, False)],
+                b"\x00")
+
+    return [
+        ("reinitialize-transfer-fee-config",
+         initialize_transfer_fee_config_instruction(
+             mint, multisig, multisig),
+         False, "the fee config cannot be initialized "
+                "after the mint", (), before),
+        ("reinitialize-permanent-delegate",
+         initialize_permanent_delegate_instruction(
+             mint, multisig),
+         False, "the permanent delegate cannot be "
+                "initialized after the mint", (), before),
+        ("plain-transfer-fee-mint",
+         (token_key,
+          [(src, False, True), (dst, False, True),
+           (holder, True, False)],
+          bytes([3]) + struct.pack("<Q", EXT_SECOND_TRANSFER)),
+         False, "plain Transfer names no mint, so the fee "
+                "cannot be charged", ("holder",), before),
+        ("transfer-checked-capped-fee",
+         extension_transfer_checked_instruction(
+             src, mint, dst, holder, [], EXT_FIRST_TRANSFER,
+             authority_signer=True),
+         True, None, ("holder",), after_first),
+        ("transfer-checked-bps-fee",
+         extension_transfer_checked_instruction(
+             src, mint, dst, holder, [], EXT_SECOND_TRANSFER,
+             authority_signer=True),
+         True, None, ("holder",), after_second),
+        ("withdraw-one-member",
+         withdraw(multisig, [(a, True)]),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), after_second),
+        ("withdraw-duplicate-member",
+         withdraw(multisig, [(a, True), (a, True)]),
+         False, "one member listed twice is still one "
+                "distinct member", ("member_a",), after_second),
+        ("withdraw-member-and-nonmember",
+         withdraw(multisig, [(a, True), (mallory, True)]),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), after_second),
+        ("withdraw-wrong-authority",
+         withdraw(mallory, [], authority_signer=True),
+         False, "the signer is not the withdraw-withheld "
+                "authority", ("mallory",), after_second),
+        ("withdraw-two-members",
+         withdraw(multisig, [(a, True), (b, True)]),
+         True, None, ("member_a", "member_b"),
+         after_withdraw),
+        ("permanent-delegate-transfer-one-member",
+         delegate_transfer([(a, True)]),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), after_withdraw),
+        ("permanent-delegate-transfer-duplicate-member",
+         delegate_transfer([(a, True), (a, True)]),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_a",), after_withdraw),
+        ("permanent-delegate-transfer-member-and-nonmember",
+         delegate_transfer([(a, True), (mallory, True)]),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), after_withdraw),
+        ("permanent-delegate-transfer-two-members",
+         delegate_transfer([(b, True), (c, True)]),
+         True, None, ("member_b", "member_c"),
+         after_delegate_transfer),
+        ("permanent-delegate-burn-one-member",
+         multisig_burn_instruction(
+             dst, mint, multisig, [(a, True)],
+             EXT_DELEGATE_BURN, behavior.TOKEN_2022_PROGRAM_ID,
+             checked=True),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), after_delegate_transfer),
+        ("permanent-delegate-burn-two-members",
+         multisig_burn_instruction(
+             dst, mint, multisig, [(a, True), (c, True)],
+             EXT_DELEGATE_BURN, behavior.TOKEN_2022_PROGRAM_ID,
+             checked=True),
+         True, None, ("member_a", "member_c"),
+         after_delegate_burn),
+        ("create-ata-extension-mint", create_ata(),
+         True, None, (), after_ata),
+        ("transfer-checked-to-ata",
+         extension_transfer_checked_instruction(
+             src, mint, ata, holder, [], EXT_ATA_TRANSFER,
+             authority_signer=True),
+         True, None, ("holder",), after_ata_transfer),
+        ("create-ata-extension-mint-again", create_ata(),
+         False, "the ATA already exists", (),
+         after_ata_transfer),
+    ]
+
+
+def _multisig_extension_leg(url, payer):
+    """Token-2022 extensions under a 2-of-3 multisig.
+
+    Setup creates and initializes the multisig, creates
+    the 314-byte mint, initializes TransferFeeConfig and
+    PermanentDelegate naming the multisig before
+    InitializeMint2 (the validator payer is mint
+    authority, no freeze authority), creates 178-byte
+    source, destination, and fee-destination accounts,
+    and funds the source and destination. The
+    multisig_extension_cases sequence then runs as signed
+    transactions with the validator payer as fee payer;
+    bytes and lamports of the multisig, mint, source,
+    destination, fee destination, and ATA are read back
+    after every case and compared to the exact modeled
+    state, refusals included. The fee fields are stamped
+    with the epoch read before the mint initializes, so
+    the mint byte comparison stays exact on either
+    backend. Genesis preload of the pinned Token-2022
+    bytes, as in the other legs; not an audit."""
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-extension-{name}".encode()
+        ).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    holder = throwaway("holder")
+    dst_owner = throwaway("destination-owner")
+    ata_owner = throwaway("ata-owner")
+    mallory = throwaway("mallory")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint", "src", "dst",
+                     "fee_dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN, "mint": EXT_MINT_LEN,
+              "src": EXT_ACCOUNT_LEN, "dst": EXT_ACCOUNT_LEN,
+              "fee_dst": EXT_ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    fee_dst = account_kps["fee_dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    epoch = _rpc(url, "getEpochInfo", [])["epoch"]
+    send_step("initialize-transfer-fee-config", [payer], [
+        initialize_transfer_fee_config_instruction(
+            mint, multisig, multisig)])
+    send_step("initialize-permanent-delegate", [payer], [
+        initialize_permanent_delegate_instruction(
+            mint, multisig)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, payer.pubkey, None,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account, owner in (
+            ("initialize-src", src, holder.pubkey),
+            ("initialize-dst", dst, dst_owner.pubkey),
+            ("initialize-fee-dst", fee_dst, multisig)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, owner,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, dest, amount in (
+            ("mint-src-amount", src, EXT_SRC_AMOUNT),
+            ("mint-dst-amount", dst, EXT_DST_AMOUNT_BEFORE)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+    ata, ata_bump = ata_address(
+        ata_owner.pubkey, mint, behavior.TOKEN_2022_PROGRAM_ID)
+    ata_rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [EXT_ATA_LEN])
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": extension_mint_bytes(
+                payer.pubkey, multisig, model["supply"],
+                epoch),
+            "src": extension_account_bytes(
+                mint, holder.pubkey, model["src_amount"], 0),
+            "dst": extension_account_bytes(
+                mint, dst_owner.pubkey, model["dst_amount"],
+                model["dst_withheld"]),
+            "fee_dst": extension_account_bytes(
+                mint, multisig, model["fee_dst_amount"], 0),
+            "ata": extension_ata_bytes(
+                mint, ata_owner.pubkey, model["ata_amount"],
+                model["ata_withheld"])
+                if model["ata_exists"] else None,
+        }
+
+    def modeled_lamports(model):
+        return {**rents,
+                "ata": ata_rent if model["ata_exists"] else 0}
+
+    watched = {"multisig": multisig, "mint": mint, "src": src,
+               "dst": dst, "fee_dst": fee_dst, "ata": ata}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "holder": holder.pubkey,
+        "mallory": mallory.pubkey, "payer": payer.pubkey,
+        "ata_owner": ata_owner.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "holder": holder,
+                  "mallory": mallory}
+    previous = snapshot()
+    pre_model = {"supply": EXT_SRC_AMOUNT
+                           + EXT_DST_AMOUNT_BEFORE,
+                 "src_amount": EXT_SRC_AMOUNT,
+                 "dst_amount": EXT_DST_AMOUNT_BEFORE,
+                 "dst_withheld": 0, "fee_dst_amount": 0,
+                 "ata_exists": False, "ata_amount": 0,
+                 "ata_withheld": 0}
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_extension_cases(addresses):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at its "
+                "canonical id, as in the token legs; one "
+                "2-of-3 multisig is the mint's transfer-fee "
+                "config authority, withdraw-withheld "
+                "authority, and permanent delegate. "
+                "TransferChecked withholds the fee in the "
+                "destination (the maximum fee caps the "
+                "first transfer, the basis points price "
+                "the second), plain Transfer is refused, "
+                "withdrawing the withheld fee needs two "
+                "distinct members, and the permanent "
+                "delegate transfers and burns out of "
+                "accounts it does not own only at "
+                "threshold, the burn leaving the withheld "
+                "fee in place. The ATA created for the "
+                "extension mint carries TransferFeeAmount "
+                "and ImmutableOwner tails modeled byte "
+                "for byte and withholds on transfer into "
+                "it. Exact bytes and lamports are "
+                "compared after every case. SetTransferFee, "
+                "harvesting, withdrawing from the mint, "
+                "rotating either extension authority, and "
+                "other extensions are not exercised; "
+                "not an audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "mint_len": EXT_MINT_LEN,
+        "account_len": EXT_ACCOUNT_LEN,
+        "ata_len": EXT_ATA_LEN,
+        "ata_address": chain.b58encode(ata),
+        "ata_bump": ata_bump,
+        "ata_owner": chain.b58encode(ata_owner.pubkey),
+        "fee_basis_points": EXT_FEE_BASIS_POINTS,
+        "fee_maximum": EXT_FEE_MAXIMUM,
+        "fee_epoch": epoch,
+        "src_owner": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(dst_owner.pubkey),
+        "src_amount_before": EXT_SRC_AMOUNT,
+        "dst_amount_before": EXT_DST_AMOUNT_BEFORE,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "dst_withheld_after": final_model["dst_withheld"],
+        "fee_dst_amount_after": final_model["fee_dst_amount"],
+        "ata_amount_after": final_model["ata_amount"],
+        "ata_withheld_after": final_model["ata_withheld"],
+        "ata_tail_hex": final["ata"][1][
+            behavior.ACCOUNT_LEN:].hex()
+            if final["ata"][1] else None,
+        "expected_ata_tail_hex": extension_ata_bytes(
+            mint, ata_owner.pubkey, final_model["ata_amount"],
+            final_model["ata_withheld"])[
+                behavior.ACCOUNT_LEN:].hex(),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1]),
+        "src_decoded": behavior.decode_account(final["src"][1]),
+        "dst_decoded": behavior.decode_account(final["dst"][1]),
+        "fee_dst_decoded":
+            behavior.decode_account(final["fee_dst"][1]),
+        "ata_decoded":
+            behavior.decode_account(final["ata"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
 # --- pinned real Address Lookup Table leg -------------------------
 # Model of the lookup-table program's sampled surface. Table
 # account layout, modeled byte for byte: a 56-byte meta
@@ -12752,6 +13411,10 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                         url, payer,
                         behavior.TOKEN_2022_PROGRAM_ID)
                 multisig_data_shapes_2022["preload"] = preload
+            if "token_2022_multisig_extensions" in selected:
+                multisig_extensions = \
+                    _multisig_extension_leg(url, payer)
+                multisig_extensions["preload"] = preload
             if "address_lookup_table" in selected:
                 lookup_table = _lookup_table_leg(url, payer)
                 lookup_table["preload"] = preload
@@ -14883,6 +15546,116 @@ def _multisig_data_shapes_leg_ok(
         and dst.get("owner") == leg.get("dst_owner"))
 
 
+def _multisig_extension_leg_ok(leg):
+    """Main-gate shape for the Token-2022 extension
+    multisig leg. Pure. The 314-byte mint names the
+    2-of-3 multisig as fee config authority, withdraw
+    authority, and permanent delegate; the capped and
+    basis-point fees withhold in the destination, the
+    withdraw and the permanent-delegate transfer/burn
+    move only at threshold, and the extension-mint ATA
+    ends holding its transfer minus its withheld fee,
+    tails byte-exact."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    mint = leg.get("mint_decoded") or {}
+    src = leg.get("src_decoded") or {}
+    dst = leg.get("dst_decoded") or {}
+    fee_dst = leg.get("fee_dst_decoded") or {}
+    ata = leg.get("ata_decoded") or {}
+    missing = "MissingRequiredSignature"
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len") == EXT_MINT_LEN
+        and leg.get("account_len") == EXT_ACCOUNT_LEN
+        and leg.get("ata_len") == EXT_ATA_LEN
+        and leg.get("fee_basis_points")
+            == EXT_FEE_BASIS_POINTS
+        and leg.get("fee_maximum") == EXT_FEE_MAXIMUM
+        and [c.get("label") for c in cases] == [
+            "reinitialize-transfer-fee-config",
+            "reinitialize-permanent-delegate",
+            "plain-transfer-fee-mint",
+            "transfer-checked-capped-fee",
+            "transfer-checked-bps-fee",
+            "withdraw-one-member",
+            "withdraw-duplicate-member",
+            "withdraw-member-and-nonmember",
+            "withdraw-wrong-authority",
+            "withdraw-two-members",
+            "permanent-delegate-transfer-one-member",
+            "permanent-delegate-transfer-duplicate-member",
+            "permanent-delegate-transfer-member-and-nonmember",
+            "permanent-delegate-transfer-two-members",
+            "permanent-delegate-burn-one-member",
+            "permanent-delegate-burn-two-members",
+            "create-ata-extension-mint",
+            "transfer-checked-to-ata",
+            "create-ata-extension-mint-again"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, True, True,
+            False, False, False, False, True,
+            False, False, False, True, False,
+            True, True, True, False]
+        and [c.get("error_kind") for c in cases] == [
+            "Custom", "Custom", "Custom", None, None,
+            missing, missing, missing, "Custom", None,
+            missing, missing, missing, None, missing,
+            None, None, None, "IllegalOwner"]
+        and [c.get("signers") for c in cases] == [
+            [], [], ["holder"], ["holder"], ["holder"],
+            ["member_a"], ["member_a"],
+            ["member_a", "mallory"], ["mallory"],
+            ["member_a", "member_b"], ["member_a"],
+            ["member_a"], ["member_a", "mallory"],
+            ["member_b", "member_c"], ["member_a"],
+            ["member_a", "member_c"], [], ["holder"], []]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 6
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and leg.get("src_amount_before") == EXT_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == EXT_DST_AMOUNT_BEFORE
+        and leg.get("supply_after") == 990_007
+        and leg.get("src_amount_after") == 610_000
+        and leg.get("dst_amount_after") == 332_257
+        and leg.get("dst_withheld_after") == EXT_DELEGATE_FEE
+        and leg.get("fee_dst_amount_after")
+            == EXT_FIRST_FEE + EXT_SECOND_FEE
+        and leg.get("ata_amount_after")
+            == EXT_ATA_TRANSFER - EXT_ATA_FEE
+        and leg.get("ata_withheld_after") == EXT_ATA_FEE
+        and leg.get("ata_tail_hex")
+            == leg.get("expected_ata_tail_hex")
+        and mint.get("supply") == leg.get("supply_after")
+        and mint.get("decimals") == behavior.DECIMALS
+        and mint.get("freeze_authority") is None
+        and src.get("amount") == leg.get("src_amount_after")
+        and src.get("owner") == leg.get("src_owner")
+        and dst.get("amount") == leg.get("dst_amount_after")
+        and dst.get("owner") == leg.get("dst_owner")
+        and fee_dst.get("amount")
+            == leg.get("fee_dst_amount_after")
+        and fee_dst.get("owner")
+            == leg.get("multisig_account")
+        and ata.get("amount") == leg.get("ata_amount_after")
+        and ata.get("owner") == leg.get("ata_owner")
+        and ata.get("mint") == leg.get("mint"))
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -15232,6 +16005,10 @@ def _run_ok(out):
             lambda: _multisig_data_shapes_leg_ok(
                 out.get("token_2022_multisig_data_shapes")
                 or {}, token_2022),
+        "token_2022_multisig_extensions":
+            lambda: _multisig_extension_leg_ok(
+                out.get("token_2022_multisig_extensions")
+                or {}),
         "address_lookup_table": lambda: _lookup_table_leg_ok(
             out.get("address_lookup_table") or {}),
         "address_lookup_table_close_cap": lambda:
