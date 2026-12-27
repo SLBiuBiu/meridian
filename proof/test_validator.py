@@ -334,6 +334,37 @@ multisig owner approving a different delegate
 over a set one, and mints carrying extensions
 are not exercised.
 
+Then the multisig native (wrapped SOL) legs, against
+each pinned token program in turn -- the one leg where
+the two programs do not agree, pinned as observed. A
+2-of-3 multisig owns a source account initialized
+against the native mint and the holder owns the native
+destination, each created holding rent plus a balance
+above it. The pinned SPL Token bytes set is_native to
+the rent reserve and the amount to the lamports above
+it; the holder's lamport top-up moves the amount only
+once SyncNative, listing no signer accounts, credits
+it; plain Transfer (the unchecked form, no mint
+account listed) needs two distinct members, refuses
+past the synced balance, and moves lamports with the
+amount; and CloseAccount under two members closes the
+source with its balance still in it, the whole lamport
+balance landing in the rent destination. The pinned
+Token-2022 bytes refuse InitializeAccount3 against
+the native mint with IncorrectProgramId, so its source
+and destination never initialize: the top-ups land as
+bare lamports and SyncNative, plain Transfer, and
+CloseAccount are refused UninitializedAccount however
+many members sign. SyncNative on a non-native account
+is refused by both. Every refusal leaves the multisig,
+mint, source, destination, non-native account, holder,
+and rent destination bytes and lamports unchanged,
+exact modeled bytes and lamports after every case.
+The native mint account is not preloaded locally; a
+close authority over a native account, TransferChecked
+of a native balance, and mints carrying extensions are
+not exercised.
+
 Then the versioned-transaction leg: a real Address Lookup
 Table (the runtime's native program at its canonical id,
 not a preloaded ELF) is created, extended, and frozen on
@@ -5990,6 +6021,712 @@ def _multisig_delegate_burn_leg(
     return leg
 
 
+
+# --- multisig native (wrapped SOL) leg ---------------------------
+# The native-account surface the earlier multisig legs
+# did not sample, against each pinned token program in
+# turn -- and the one leg where the two programs do not
+# agree, pinned as observed rather than smoothed over.
+# A 2-of-3 multisig is named owner of a source account
+# initialized against the native mint
+# (So11111111111111111111111111111111111111112) and a
+# holder owns the destination native account; both are
+# created holding rent plus a balance above it. The
+# pinned SPL Token bytes special-case the native mint
+# id: InitializeAccount3 sets is_native to the rent
+# reserve and the amount to the lamports above it, a
+# plain lamport top-up from the holder does not move
+# the amount until SyncNative (data [17], no signer
+# accounts at all) credits it, plain Transfer (data
+# [3, amount], no mint account listed -- the unchecked
+# form the earlier legs never sampled under a multisig)
+# needs two distinct members and moves lamports with
+# the amount, and CloseAccount under two members
+# closes the source with its balance still in it, the
+# whole lamport balance landing in the rent
+# destination -- the close-with-balance only a native
+# account allows. The pinned Token-2022 bytes refuse
+# the same InitializeAccount3 against the native mint
+# with IncorrectProgramId, so its source and
+# destination never initialize: the top-ups still land
+# as bare lamports, and SyncNative, plain Transfer,
+# and CloseAccount are then refused UninitializedAccount
+# however many members sign. SyncNative on a
+# non-native account is refused by both. The native
+# mint account itself is not preloaded locally; the
+# SPL leg initializes by mint id alone, and what the
+# Token-2022 bytes would do with a mainnet-shaped
+# native mint account present is not sampled here.
+# Refusals leave the multisig, mint, source,
+# destination, non-native account, holder, and rent
+# destination bytes and lamports unchanged; exact
+# modeled bytes and lamports are compared after every
+# case. A close authority over a native account,
+# TransferChecked of a native balance, and mints
+# carrying extensions are not exercised.
+NATIVE_MINT_ID = "So11111111111111111111111111111111111111112"
+MULTISIG_NATIVE_SRC_AMOUNT = 1_000_000
+MULTISIG_NATIVE_DST_AMOUNT_BEFORE = 7
+MULTISIG_NATIVE_OTHER_AMOUNT = 500
+MULTISIG_NATIVE_SRC_TOPUP = 250_000
+MULTISIG_NATIVE_DST_TOPUP = 50_001
+MULTISIG_NATIVE_TRANSFER_AMOUNT = 123_457
+MULTISIG_NATIVE_REFUSAL_AMOUNT = 111_111
+MULTISIG_NATIVE_HOLDER_LAMPORTS = 1_000_000
+
+
+def initialize_native_account_instruction(
+        account, owner,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """InitializeAccount3 against the native mint.
+    Pure. Data is [18] plus the owner pubkey; the
+    native mint account is listed readonly and need
+    not sign. Whether the pinned bytes accept it is
+    the leg's question, not this builder's."""
+    return (chain.b58decode(token_program_id),
+            [(account, False, True),
+             (chain.b58decode(NATIVE_MINT_ID), False, False)],
+            bytes([18]) + owner)
+
+
+def multisig_sync_native_instruction(
+        account,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """SyncNative instruction tuple. Pure. The account
+    alone, writable, data [17]: no authority or signer
+    accounts are listed, so whoever pays the fee can
+    sync anyone's native account."""
+    return (chain.b58decode(token_program_id),
+            [(account, False, True)],
+            bytes([17]))
+
+
+def multisig_plain_transfer_instruction(
+        src, dst, authority, signer_accounts, amount,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Plain Transfer instruction tuple. Pure. No mint
+    account and no decimals byte, unlike
+    multisig_transfer_instruction's TransferChecked;
+    signer_accounts is [(pubkey, signer)] listed after
+    the authority multisig account, unsigned itself."""
+    return (chain.b58decode(token_program_id),
+            [(src, False, True), (dst, False, True),
+             (authority, False, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([3]) + struct.pack("<Q", amount))
+
+
+def multisig_native_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. The multisig account exists
+    uninitialized; the source and destination accounts
+    exist holding rent plus the modeled lamports above
+    it, uninitialized; the non-native account is
+    initialized under the holder with its amount
+    minted in setup, and the holder holds the modeled
+    lamport balance. Model is the exact state after
+    the case: whether the multisig, source, and
+    destination are initialized, source and destination
+    amounts, lamports above rent in each (the rent
+    itself is read from the validator by the leg, so
+    the pure model carries only the excess), the
+    holder's lamports spent on top-ups, and whether
+    the source is closed. The two pinned programs
+    diverge at native initialization, so expect_ok and
+    the model are program-dependent from that case on:
+    under Token-2022 the source and destination stay
+    uninitialized and every token instruction on them
+    is refused, while the lamport top-ups still land.
+    Each refusal differs from a succeeding instruction
+    in one respect -- native against non-native,
+    signer set, repetition, balance, or the program's
+    native-mint handling -- so the refusal is
+    attributable to that one difference."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b, c = members
+    multisig = addresses["multisig"]
+    src, dst, other = (addresses["src"], addresses["dst"],
+                       addresses["other"])
+    holder = addresses["holder"]
+    mallory = addresses["mallory"]
+    rent_destination = addresses["rent_destination"]
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    before = {"multisig_initialized": False,
+              "src_initialized": False,
+              "dst_initialized": False,
+              "src_amount": 0, "dst_amount": 0,
+              "src_lamports_above_rent":
+                  MULTISIG_NATIVE_SRC_AMOUNT,
+              "dst_lamports_above_rent":
+                  MULTISIG_NATIVE_DST_AMOUNT_BEFORE,
+              "holder_lamports_spent": 0,
+              "src_closed": False}
+    live = {**before, "multisig_initialized": True}
+    if is_2022:
+        # Native initialization is refused, so the
+        # source and destination amounts stay zero and
+        # uninitialized whatever follows; only the
+        # lamport top-ups move modeled state.
+        src_live = dst_live = synced = transferred = live
+        dst_synced = {
+            **live,
+            "src_lamports_above_rent":
+                MULTISIG_NATIVE_SRC_AMOUNT
+                + MULTISIG_NATIVE_SRC_TOPUP,
+            "dst_lamports_above_rent":
+                MULTISIG_NATIVE_DST_AMOUNT_BEFORE
+                + MULTISIG_NATIVE_DST_TOPUP,
+            "holder_lamports_spent":
+                MULTISIG_NATIVE_SRC_TOPUP
+                + MULTISIG_NATIVE_DST_TOPUP}
+        topped = {
+            **live,
+            "src_lamports_above_rent":
+                MULTISIG_NATIVE_SRC_AMOUNT
+                + MULTISIG_NATIVE_SRC_TOPUP,
+            "holder_lamports_spent":
+                MULTISIG_NATIVE_SRC_TOPUP}
+        dst_topped = dst_synced
+        closed = dst_synced
+    else:
+        src_live = {**live, "src_initialized": True,
+                    "src_amount":
+                        MULTISIG_NATIVE_SRC_AMOUNT}
+        dst_live = {**src_live, "dst_initialized": True,
+                    "dst_amount":
+                        MULTISIG_NATIVE_DST_AMOUNT_BEFORE}
+        topped = {
+            **dst_live,
+            "src_lamports_above_rent":
+                MULTISIG_NATIVE_SRC_AMOUNT
+                + MULTISIG_NATIVE_SRC_TOPUP,
+            "holder_lamports_spent":
+                MULTISIG_NATIVE_SRC_TOPUP}
+        synced = {
+            **topped,
+            "src_amount": MULTISIG_NATIVE_SRC_AMOUNT
+            + MULTISIG_NATIVE_SRC_TOPUP}
+        transferred = {
+            **synced,
+            "src_amount": synced["src_amount"]
+            - MULTISIG_NATIVE_TRANSFER_AMOUNT,
+            "dst_amount": synced["dst_amount"]
+            + MULTISIG_NATIVE_TRANSFER_AMOUNT,
+            "src_lamports_above_rent":
+                synced["src_lamports_above_rent"]
+                - MULTISIG_NATIVE_TRANSFER_AMOUNT,
+            "dst_lamports_above_rent":
+                synced["dst_lamports_above_rent"]
+                + MULTISIG_NATIVE_TRANSFER_AMOUNT}
+        dst_topped = {
+            **transferred,
+            "dst_lamports_above_rent":
+                transferred["dst_lamports_above_rent"]
+                + MULTISIG_NATIVE_DST_TOPUP,
+            "holder_lamports_spent":
+                MULTISIG_NATIVE_SRC_TOPUP
+                + MULTISIG_NATIVE_DST_TOPUP}
+        dst_synced = {
+            **dst_topped,
+            "dst_amount": dst_topped["dst_amount"]
+            + MULTISIG_NATIVE_DST_TOPUP}
+        closed = {**dst_synced, "src_closed": True}
+
+    def topup(account, amount):
+        return (chain.b58decode(SYSTEM_PROGRAM),
+                [(holder, True, True), (account, False, True)],
+                struct.pack("<IQ", 2, amount))
+
+    def transfer(signer_accounts, amount):
+        return multisig_plain_transfer_instruction(
+            src, dst, multisig, signer_accounts, amount,
+            token_program_id)
+
+    def close(signer_accounts):
+        return multisig_close_instruction(
+            src, rent_destination, multisig,
+            signer_accounts, token_program_id)
+
+    refusal = MULTISIG_NATIVE_REFUSAL_AMOUNT
+    uninitialized = ("the account never initialized: "
+                     "the pinned Token-2022 bytes refuse "
+                     "the native mint")
+    return [
+        ("initialize-multisig",
+         initialize_multisig_instruction(
+             multisig, members, MULTISIG_M,
+             token_program_id),
+         True, None, (), live),
+        ("initialize-src-native-owner-multisig",
+         initialize_native_account_instruction(
+             src, multisig, token_program_id),
+         not is_2022,
+         "the pinned Token-2022 bytes refuse "
+         "InitializeAccount3 against the native mint"
+         if is_2022 else None,
+         (), src_live),
+        ("initialize-dst-native-owner-holder",
+         initialize_native_account_instruction(
+             dst, holder, token_program_id),
+         not is_2022,
+         "the pinned Token-2022 bytes refuse "
+         "InitializeAccount3 against the native mint"
+         if is_2022 else None,
+         (), dst_live),
+        ("sync-non-native-account",
+         multisig_sync_native_instruction(
+             other, token_program_id),
+         False, "SyncNative is refused on a non-native "
+                "account",
+         (), dst_live),
+        ("topup-src-lamports-by-holder",
+         topup(src, MULTISIG_NATIVE_SRC_TOPUP),
+         True, None, ("holder",), topped),
+        ("sync-src-without-member-signature",
+         multisig_sync_native_instruction(
+             src, token_program_id),
+         not is_2022,
+         uninitialized if is_2022 else None,
+         (), synced if not is_2022 else topped),
+        ("transfer-plain-one-member",
+         transfer([(a, True)], refusal),
+         False, uninitialized if is_2022 else
+         "one member is below the 2-of-3 threshold",
+         ("member_a",), synced if not is_2022 else topped),
+        ("transfer-plain-member-and-nonmember",
+         transfer([(a, True), (mallory, True)], refusal),
+         False, uninitialized if is_2022 else
+         "a nonmember signature does not count toward "
+         "the threshold",
+         ("member_a", "mallory"),
+         synced if not is_2022 else topped),
+        ("transfer-plain-duplicate-member",
+         transfer([(b, True), (b, True)], refusal),
+         False, uninitialized if is_2022 else
+         "one member listed twice is still one "
+         "distinct member",
+         ("member_b",), synced if not is_2022 else topped),
+        ("transfer-plain-over-balance-two-members",
+         transfer([(a, True), (b, True)],
+                  MULTISIG_NATIVE_SRC_AMOUNT
+                  + MULTISIG_NATIVE_SRC_TOPUP + 1),
+         False, uninitialized if is_2022 else
+         "amount exceeds the synced native balance, "
+         "though two members signed",
+         ("member_a", "member_b"),
+         synced if not is_2022 else topped),
+        ("transfer-plain-two-members",
+         transfer([(b, True), (c, True)],
+                  MULTISIG_NATIVE_TRANSFER_AMOUNT),
+         not is_2022,
+         uninitialized if is_2022 else None,
+         ("member_b", "member_c"),
+         transferred if not is_2022 else topped),
+        ("topup-dst-lamports-by-holder",
+         topup(dst, MULTISIG_NATIVE_DST_TOPUP),
+         True, None, ("holder",), dst_topped),
+        ("sync-dst-without-owner-signature",
+         multisig_sync_native_instruction(
+             dst, token_program_id),
+         not is_2022,
+         uninitialized if is_2022 else None,
+         (), dst_synced),
+        ("close-one-member",
+         close([(a, True)]),
+         False, uninitialized if is_2022 else
+         "one member is below the 2-of-3 threshold",
+         ("member_a",), dst_synced),
+        ("close-two-members-with-balance",
+         close([(a, True), (c, True)]),
+         not is_2022,
+         uninitialized if is_2022 else None,
+         ("member_a", "member_c"), closed),
+    ]
+
+
+def _multisig_native_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Native (wrapped SOL) account under a multisig
+    owner, on the validator.
+
+    Setup creates a 355-byte multisig account
+    (uninitialized; the cases initialize it), source
+    and destination accounts holding rent plus a
+    balance above it (uninitialized; the cases
+    initialize them against the native mint), an
+    extension-free mint and a non-native account under
+    the holder with its amount minted in setup, and
+    funds the holder with lamports for the top-ups.
+    The multisig_native_cases sequence then runs as
+    signed transactions with the validator payer as
+    fee payer only; bytes and lamports of the
+    multisig, mint, source, destination, non-native
+    account, holder, and rent destination are read
+    back after every case and compared to the exact
+    modeled state, refusals included. Run for both
+    pinned token programs; the modeled outcomes
+    diverge where the pinned bytes do, at native
+    initialization. The native mint account is not
+    preloaded locally. A close authority over a native
+    account, TransferChecked of a native balance, and
+    mints carrying extensions are not exercised here."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    native_key = chain.b58decode(NATIVE_MINT_ID)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-native{suffix}-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role) for role in
+                  ("member_a", "member_b", "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    rent_destination = throwaway("rent-destination")
+    account_kps = {
+        role: throwaway(role)
+        for role in ("multisig", "mint", "src", "dst",
+                     "other")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              "src": behavior.ACCOUNT_LEN,
+              "dst": behavior.ACCOUNT_LEN,
+              "other": behavior.ACCOUNT_LEN}
+    above_rent = {"multisig": 0, "mint": 0,
+                  "src": MULTISIG_NATIVE_SRC_AMOUNT,
+                  "dst": MULTISIG_NATIVE_DST_AMOUNT_BEFORE,
+                  "other": 0}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0,
+                        rent + above_rent[role],
+                        spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    other = account_kps["other"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("fund-holder", [payer], [(
+        system_key,
+        [(payer.pubkey, True, True),
+         (holder.pubkey, False, True)],
+        struct.pack("<IQ", 2,
+                    MULTISIG_NATIVE_HOLDER_LAMPORTS))])
+    send_step("initialize-mint", [payer], [(
+        token_key, [(mint, False, True)],
+        bytes([20, behavior.DECIMALS]) + holder.pubkey
+        + b"\x00")])
+    send_step("initialize-other", [payer], [(
+        token_key,
+        [(other, False, True), (mint, False, False)],
+        bytes([18]) + holder.pubkey)])
+    send_step("mint-other-amount", [payer, holder], [
+        multisig_mint_instruction(
+            mint, other, holder.pubkey, [],
+            MULTISIG_NATIVE_OTHER_AMOUNT,
+            token_program_id, authority_signer=True)])
+
+    def native_account(owner, amount, initialized):
+        if not initialized:
+            return bytes(behavior.ACCOUNT_LEN)
+        return behavior.encode_account({
+            "initialized": True, "mint": native_key,
+            "owner": owner, "amount": amount,
+            "delegate": None, "state": 1,
+            "is_native": rents["src"],
+            "delegated_amount": 0,
+            "close_authority": None})
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(
+                MULTISIG_M, members,
+                initialized=model["multisig_initialized"]),
+            "mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": MULTISIG_NATIVE_OTHER_AMOUNT,
+                "mint_authority": holder.pubkey,
+                "freeze_authority": None}),
+            "src": None if model["src_closed"] else
+                native_account(
+                    multisig, model["src_amount"],
+                    model["src_initialized"]),
+            "dst": native_account(
+                holder.pubkey, model["dst_amount"],
+                model["dst_initialized"]),
+            "other": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": holder.pubkey,
+                "amount": MULTISIG_NATIVE_OTHER_AMOUNT,
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None}),
+            "holder": b"",
+            "rent_destination":
+                b"" if model["src_closed"] else None,
+        }
+
+    def modeled_lamports(model):
+        return {
+            "multisig": rents["multisig"],
+            "mint": rents["mint"],
+            "src": 0 if model["src_closed"] else
+                rents["src"]
+                + model["src_lamports_above_rent"],
+            "dst": rents["dst"]
+                + model["dst_lamports_above_rent"],
+            "other": rents["other"],
+            "holder": MULTISIG_NATIVE_HOLDER_LAMPORTS
+                - model["holder_lamports_spent"],
+            "rent_destination":
+                rents["src"]
+                + model["src_lamports_above_rent"]
+                if model["src_closed"] else 0,
+        }
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst, "other": other,
+               "holder": holder.pubkey,
+               "rent_destination": rent_destination.pubkey}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        "multisig": multisig, "mint": mint, "src": src,
+        "dst": dst, "other": other,
+        "rent_destination": rent_destination.pubkey,
+        "mallory": mallory.pubkey,
+        "holder": holder.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder}
+    previous = snapshot()
+    pre_model = {"multisig_initialized": False,
+                 "src_initialized": False,
+                 "dst_initialized": False,
+                 "src_amount": 0, "dst_amount": 0,
+                 "src_lamports_above_rent":
+                     MULTISIG_NATIVE_SRC_AMOUNT,
+                 "dst_lamports_above_rent":
+                     MULTISIG_NATIVE_DST_AMOUNT_BEFORE,
+                 "holder_lamports_spent": 0,
+                 "src_closed": False}
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    src_decoded_before_close = None
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_native_cases(
+                addresses, token_program_id):
+        if label == "close-two-members-with-balance" \
+                and previous["src"][1]:
+            src_decoded_before_close = \
+                behavior.decode_account(previous["src"][1])
+            native_tag, native_reserve = \
+                struct.unpack_from(
+                    "<IQ", previous["src"][1], 109)
+            src_decoded_before_close["is_native_tag"] = \
+                native_tag
+            src_decoded_before_close[
+                "is_native_reserve"] = native_reserve
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+    final = previous
+    final_model = rows[-1]["model"]
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; a 2-of-3 multisig "
+                "owns a native (wrapped SOL) source and "
+                "the holder the native destination, each "
+                "created holding rent plus a balance "
+                "above it. "
+                + ("The pinned Token-2022 bytes refuse "
+                   "InitializeAccount3 against the native "
+                   "mint with IncorrectProgramId, so the "
+                   "source and destination never "
+                   "initialize: the holder's lamport "
+                   "top-ups land as bare lamports, and "
+                   "SyncNative, plain Transfer, and "
+                   "CloseAccount are refused "
+                   "UninitializedAccount however many "
+                   "members sign. "
+                   if is_2022 else
+                   "InitializeAccount3 sets is_native to "
+                   "the rent reserve and the amount to "
+                   "the lamports above it; the holder's "
+                   "lamport top-up moves the amount only "
+                   "once SyncNative, listing no signer "
+                   "accounts, credits it; plain Transfer "
+                   "under two distinct members moves "
+                   "lamports with the amount; and "
+                   "CloseAccount under two members "
+                   "closes the source with its balance "
+                   "still in it, the whole lamport "
+                   "balance landing in the rent "
+                   "destination. ")
+                + "SyncNative on the non-native account "
+                "is refused. The fee payer is a separate "
+                "key and signs no case as a member. The "
+                "native mint account is not preloaded "
+                "locally; a close authority over a "
+                "native account, TransferChecked of a "
+                "native balance, and mints carrying "
+                "extensions are not exercised; not an "
+                "audit",
+        "token_program_id": token_program_id,
+        "native_mint": NATIVE_MINT_ID,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "other": chain.b58encode(other),
+        "src_owner": chain.b58encode(multisig),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "holder_account": chain.b58encode(holder.pubkey),
+        "rent_destination":
+            chain.b58encode(rent_destination.pubkey),
+        "src_amount_before": MULTISIG_NATIVE_SRC_AMOUNT,
+        "dst_amount_before":
+            MULTISIG_NATIVE_DST_AMOUNT_BEFORE,
+        "other_amount": MULTISIG_NATIVE_OTHER_AMOUNT,
+        "src_topup": MULTISIG_NATIVE_SRC_TOPUP,
+        "dst_topup": MULTISIG_NATIVE_DST_TOPUP,
+        "transfer_amount": MULTISIG_NATIVE_TRANSFER_AMOUNT,
+        "holder_lamports_before":
+            MULTISIG_NATIVE_HOLDER_LAMPORTS,
+        "holder_lamports_after": final["holder"][0],
+        "src_rent_lamports": rents["src"],
+        "src_initialized_after":
+            final_model["src_initialized"],
+        "dst_initialized_after":
+            final_model["dst_initialized"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "src_lamports_above_rent_after":
+            final_model["src_lamports_above_rent"],
+        "dst_lamports_above_rent_after":
+            final_model["dst_lamports_above_rent"],
+        "src_closed": final["src"] == (0, None),
+        "rent_destination_lamports_before": 0,
+        "rent_destination_lamports_after":
+            final["rent_destination"][0],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "multisig_bytes_match":
+            final["multisig"][1]
+            == multisig_bytes(MULTISIG_M, members),
+        "mint_bytes_match":
+            final["mint"][1]
+            == modeled_state(final_model)["mint"],
+        "src_bytes_match":
+            final["src"][1]
+            == modeled_state(final_model)["src"],
+        "dst_bytes_match":
+            final["dst"][1]
+            == modeled_state(final_model)["dst"],
+        "other_bytes_match":
+            final["other"][1]
+            == modeled_state(final_model)["other"],
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "src_decoded_before_close":
+            src_decoded_before_close,
+        "dst_decoded": behavior.decode_account(final["dst"][1])
+                       if final["dst"][1]
+                       and final_model["dst_initialized"]
+                       else None,
+        "other_decoded":
+            behavior.decode_account(final["other"][1])
+            if final["other"][1] else None,
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"])
+        and leg["multisig_bytes_match"]
+        and leg["mint_bytes_match"]
+        and leg["src_bytes_match"]
+        and leg["dst_bytes_match"]
+        and leg["other_bytes_match"]
+        and leg["src_closed"] == (not is_2022)
+        and final_model["src_initialized"]
+            == (not is_2022)
+        and final_model["dst_initialized"]
+            == (not is_2022))
+    return leg
+
 # --- pinned real Address Lookup Table leg -------------------------
 # Model of the lookup-table program's sampled surface. Table
 # account layout, modeled byte for byte: a 56-byte meta
@@ -7587,6 +8324,11 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     url, payer,
                     behavior.TOKEN_2022_PROGRAM_ID)
             multisig_delegate_burn_2022["preload"] = preload
+            multisig_native = _multisig_native_leg(url, payer)
+            multisig_native["preload"] = preload
+            multisig_native_2022 = _multisig_native_leg(
+                url, payer, behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_native_2022["preload"] = preload
             lookup_table = _lookup_table_leg(url, payer)
             lookup_table["preload"] = preload
             v0_lookup_table = _v0_lookup_leg(url, payer)
@@ -7732,6 +8474,9 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     multisig_delegate_burn,
                 "token_2022_multisig_delegate_burn":
                     multisig_delegate_burn_2022,
+                "token_multisig_native": multisig_native,
+                "token_2022_multisig_native":
+                    multisig_native_2022,
                 "address_lookup_table": lookup_table,
                 "v0_lookup_table": v0_lookup_table,
             }
@@ -8738,6 +9483,175 @@ def _multisig_delegate_burn_leg_ok(
             == MULTISIG_DELEGATE_BURN_DST_AMOUNT_BEFORE)
 
 
+def _multisig_native_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig native leg
+    against one token program. Pure. The labels and
+    signers are the same for both pinned programs;
+    the outcomes are not, and the gate states each
+    program's own: SPL Token initializes the native
+    source and destination, SyncNative credits the
+    top-ups with no signer listed, plain Transfer
+    needs two distinct members and the synced
+    balance, and CloseAccount under two members
+    closes the source with its balance in it, the
+    rent destination receiving rent plus the balance
+    above it; Token-2022 refuses native
+    initialization with IncorrectProgramId and then
+    every token instruction on the uninitialized
+    accounts, while the lamport top-ups still land.
+    SyncNative on the non-native account is refused
+    by both, and every refusal leaves every watched
+    account unchanged and state- and
+    lamports-matched."""
+    cases = leg.get("cases") or []
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    if is_2022:
+        oks = [True, False, False, False, True, False,
+               False, False, False, False, False, True,
+               False, False, False]
+        kinds = [None, "IncorrectProgramId",
+                 "IncorrectProgramId", "Custom", None,
+                 "UninitializedAccount",
+                 "UninitializedAccount",
+                 "UninitializedAccount",
+                 "UninitializedAccount",
+                 "UninitializedAccount",
+                 "UninitializedAccount", None,
+                 "UninitializedAccount",
+                 "UninitializedAccount",
+                 "UninitializedAccount"]
+        src_amount_after = 0
+        dst_amount_after = 0
+        src_above_after = (MULTISIG_NATIVE_SRC_AMOUNT
+                           + MULTISIG_NATIVE_SRC_TOPUP)
+        dst_above_after = (
+            MULTISIG_NATIVE_DST_AMOUNT_BEFORE
+            + MULTISIG_NATIVE_DST_TOPUP)
+        rent_destination_after = 0
+    else:
+        oks = [True, True, True, False, True, True,
+               False, False, False, False, True, True,
+               True, False, True]
+        kinds = [None, None, None, "Custom", None, None,
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", "Custom",
+                 None, None, None,
+                 "MissingRequiredSignature", None]
+        src_amount_after = (
+            MULTISIG_NATIVE_SRC_AMOUNT
+            + MULTISIG_NATIVE_SRC_TOPUP
+            - MULTISIG_NATIVE_TRANSFER_AMOUNT)
+        dst_amount_after = (
+            MULTISIG_NATIVE_DST_AMOUNT_BEFORE
+            + MULTISIG_NATIVE_TRANSFER_AMOUNT
+            + MULTISIG_NATIVE_DST_TOPUP)
+        src_above_after = src_amount_after
+        dst_above_after = dst_amount_after
+        rent_destination_after = (
+            (leg.get("src_rent_lamports") or 0)
+            + src_above_after)
+    holder_after = (MULTISIG_NATIVE_HOLDER_LAMPORTS
+                    - MULTISIG_NATIVE_SRC_TOPUP
+                    - MULTISIG_NATIVE_DST_TOPUP)
+    src_before_close = leg.get("src_decoded_before_close") \
+        or {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("native_mint") == NATIVE_MINT_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(leg.get("members") or []) == 3
+        and len(set(leg.get("members") or [])) == 3
+        and leg.get("src_owner") == leg.get("multisig_account")
+        and leg.get("dst_owner") == leg.get("holder_account")
+        and leg.get("dst_owner") != leg.get("multisig_account")
+        and [c.get("label") for c in cases] == [
+            "initialize-multisig",
+            "initialize-src-native-owner-multisig",
+            "initialize-dst-native-owner-holder",
+            "sync-non-native-account",
+            "topup-src-lamports-by-holder",
+            "sync-src-without-member-signature",
+            "transfer-plain-one-member",
+            "transfer-plain-member-and-nonmember",
+            "transfer-plain-duplicate-member",
+            "transfer-plain-over-balance-two-members",
+            "transfer-plain-two-members",
+            "topup-dst-lamports-by-holder",
+            "sync-dst-without-owner-signature",
+            "close-one-member",
+            "close-two-members-with-balance"]
+        and [c.get("actual_ok") for c in cases] == oks
+        and [c.get("error_kind") for c in cases] == kinds
+        and [c.get("signers") for c in cases] == [
+            [], [], [], [], ["holder"], [],
+            ["member_a"], ["member_a", "mallory"],
+            ["member_b"], ["member_a", "member_b"],
+            ["member_b", "member_c"], ["holder"], [],
+            ["member_a"], ["member_a", "member_c"]]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and leg.get("multisig_bytes_match")
+        and leg.get("mint_bytes_match")
+        and leg.get("src_bytes_match")
+        and leg.get("dst_bytes_match")
+        and leg.get("other_bytes_match")
+        and leg.get("src_amount_before")
+            == MULTISIG_NATIVE_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == MULTISIG_NATIVE_DST_AMOUNT_BEFORE
+        and leg.get("other_amount")
+            == MULTISIG_NATIVE_OTHER_AMOUNT
+        and leg.get("src_topup") == MULTISIG_NATIVE_SRC_TOPUP
+        and leg.get("dst_topup") == MULTISIG_NATIVE_DST_TOPUP
+        and leg.get("transfer_amount")
+            == MULTISIG_NATIVE_TRANSFER_AMOUNT
+        and leg.get("holder_lamports_before")
+            == MULTISIG_NATIVE_HOLDER_LAMPORTS
+        and leg.get("holder_lamports_after") == holder_after
+        and leg.get("src_initialized_after")
+            == (not is_2022)
+        and leg.get("dst_initialized_after")
+            == (not is_2022)
+        and leg.get("src_amount_after") == src_amount_after
+        and leg.get("dst_amount_after") == dst_amount_after
+        and leg.get("src_lamports_above_rent_after")
+            == src_above_after
+        and leg.get("dst_lamports_above_rent_after")
+            == dst_above_after
+        and leg.get("src_closed") == (not is_2022)
+        and leg.get("rent_destination_lamports_before") == 0
+        and leg.get("rent_destination_lamports_after")
+            == rent_destination_after
+        and (leg.get("other_decoded") or {}).get("amount")
+            == MULTISIG_NATIVE_OTHER_AMOUNT
+        and (is_2022
+             or (src_before_close.get("amount")
+                 == src_amount_after
+                 and src_before_close.get("owner")
+                 == leg.get("multisig_account")
+                 and src_before_close.get("mint")
+                 == NATIVE_MINT_ID
+                 and src_before_close.get("is_native_tag")
+                 == 1
+                 and src_before_close.get(
+                     "is_native_reserve")
+                 == leg.get("src_rent_lamports")
+                 and (leg.get("dst_decoded") or {}).get(
+                     "amount") == dst_amount_after
+                 and (leg.get("dst_decoded") or {}).get(
+                     "owner")
+                 == leg.get("holder_account"))))
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -8843,6 +9757,9 @@ def main():
         "token_multisig_delegate_burn") or {}
     multisig_delegate_burn_2022 = out.get(
         "token_2022_multisig_delegate_burn") or {}
+    multisig_native = out.get("token_multisig_native") or {}
+    multisig_native_2022 = out.get(
+        "token_2022_multisig_native") or {}
     lookup_table = out.get("address_lookup_table") or {}
     v0_lookup_table = out.get("v0_lookup_table") or {}
     ok = out.get("level") == "test-validator" \
@@ -8927,6 +9844,10 @@ def main():
             multisig_delegate_burn) \
         and _multisig_delegate_burn_leg_ok(
             multisig_delegate_burn_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_native_leg_ok(multisig_native) \
+        and _multisig_native_leg_ok(
+            multisig_native_2022,
             behavior.TOKEN_2022_PROGRAM_ID) \
         and _lookup_table_leg_ok(lookup_table) \
         and _v0_lookup_leg_ok(v0_lookup_table) \
