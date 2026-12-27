@@ -53,11 +53,10 @@ class DeployPayloadTests(unittest.TestCase):
             sorted(files),
             ["src/assets/a.js", "src/index.html",
              "src/vercel.json"])
-        self.assertEqual(
-            base64.b64decode(files["src/assets/a.js"]["data"]),
-            b"1")
-        self.assertEqual(files["src/index.html"]["encoding"],
-                         "base64")
+        # Text files ride as plain UTF-8 (base64 would push the
+        # connector CLI argv payload past the exec limit).
+        self.assertEqual(files["src/assets/a.js"]["data"], "1")
+        self.assertNotIn("encoding", files["src/index.html"])
 
     def test_expected_strings_from_stamp(self):
         self.assertEqual(

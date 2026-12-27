@@ -50,11 +50,19 @@ def collect_files(live_dir=LIVE_DIR):
         if not path.is_file():
             continue
         rel = path.relative_to(live_dir).as_posix()
-        entries.append({
-            "file": f"src/{rel}",
-            "data": base64.b64encode(path.read_bytes()).decode(),
-            "encoding": "base64",
-        })
+        raw = path.read_bytes()
+        try:
+            # Plain text keeps the connector CLI argv payload
+            # under the per-argument limit; base64 inflates it
+            # past 128K and exec fails with E2BIG.
+            entries.append({"file": f"src/{rel}",
+                            "data": raw.decode("utf-8")})
+        except UnicodeDecodeError:
+            entries.append({
+                "file": f"src/{rel}",
+                "data": base64.b64encode(raw).decode(),
+                "encoding": "base64",
+            })
     if not any(e["file"] == "src/index.html" for e in entries):
         raise RuntimeError(f"no index.html under {live_dir}")
     return entries
@@ -126,6 +134,8 @@ def deploy(cli, project="meridian", team_id=None,
     payload = build_payload(project, live_dir)
     payload["teamId"] = resolve_team_id(cli, team_id)
     result = _cli(cli, "create_deployment", payload)
+    if isinstance(result, dict) and "result" in result:
+        result = result["result"]
     deployment_id = result.get("id") or result.get("deploymentId")
     url = result.get("url")
     print(f"deployment created: id={deployment_id} url={url}")
