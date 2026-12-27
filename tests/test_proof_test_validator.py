@@ -595,6 +595,22 @@ class TransactionShapeTest(unittest.TestCase):
             test_validator.lookup_table_recent_slot(
                 [14], exclude=14)
 
+    def test_slot_hashes_membership_pending(self):
+        # A deactivation slot newer than the sysvar's
+        # newest entry has not entered it yet: absent from
+        # the pre-send read, present at execution, so a
+        # close model driven with that read predicts
+        # success for a refused immediate close (Agave CI
+        # run 52164896034). The runner waits those out.
+        pending = \
+            test_validator.slot_hashes_membership_pending
+        self.assertTrue(pending([15, 14, 13], 16))
+        self.assertTrue(pending([], 16))
+        # Already present, aged out, or skipped: stable.
+        self.assertFalse(pending([15, 14, 13], 14))
+        self.assertFalse(pending([15, 14, 13], 10))
+        self.assertFalse(pending([15, 13], 14))
+
     def test_token_role_seeds_derive_model_keys(self):
         # The validator leg signs for the behavior model's
         # roles itself; the seeds must derive exactly the

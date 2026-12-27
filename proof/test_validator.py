@@ -10846,6 +10846,48 @@ def _slot_hashes(url):
         base64.b64decode(value["data"][0]))
 
 
+def slot_hashes_membership_pending(slot_hashes, slot):
+    """True when slot is absent from a SlotHashes read
+    only because it has not entered the sysvar yet (newer
+    than its newest entry, or the sysvar is still empty),
+    so membership will flip to present before a
+    transaction sent now executes. A slot older than the
+    newest entry and absent has aged out (or was skipped)
+    and stays absent. Pure."""
+    return slot not in slot_hashes and (
+        not slot_hashes or slot > slot_hashes[0])
+
+
+def _slot_hashes_stable_for_close(url, deactivation_slot,
+                                  timeout=120):
+    """SlotHashes read whose membership for
+    deactivation_slot cannot flip before a close sent now
+    executes, plus the polls waited. The mirror of the
+    create recent-slot race: a table deactivated in the
+    current slot is absent from a pre-send read on Agave
+    (the sysvar holds the parent and earlier) and present
+    at execution, so the model predicted an immediate
+    close would succeed and the program refused it
+    InvalidArgument (Agave CI run 52164896034:
+    deactivation slot 16, absent from the pre-send read,
+    close executed slot 18). Wait for the slot to enter
+    the sysvar; once in, it stays for 512 blocks. An
+    aged-out slot returns at once."""
+    started = time.time()
+    polls = 0
+    hashes = _slot_hashes(url)
+    while slot_hashes_membership_pending(
+            hashes, deactivation_slot):
+        if time.time() - started > timeout:
+            raise RuntimeError(
+                f"deactivation slot {deactivation_slot} "
+                f"never entered slot hashes")
+        time.sleep(0.25)
+        polls += 1
+        hashes = _slot_hashes(url)
+    return hashes, polls
+
+
 def _lookup_table_leg(url, payer):
     """Execute the preloaded pinned Address Lookup Table ELF
     through the 27-case model, exact table bytes, owner, and
@@ -10903,17 +10945,29 @@ def _lookup_table_leg(url, payer):
                            [{"commitment": "processed"}])
         # Create/close outcomes turn on SlotHashes
         # membership; read it before the transaction
-        # lands. Membership cannot flip for these cases
-        # in the slot or two before execution: the create
-        # recent slot is the sysvar's newest entry at
-        # selection (512 blocks from expiry, and already
-        # present -- a current-slot recent slot would
-        # flip from absent to present), the future slot
-        # stays future, and no close here turns on the
-        # cooldown boundary.
-        slot_hashes = _slot_hashes(url) \
-            if case["model"]["op"] in ("create", "close") \
-            else None
+        # lands, with membership that cannot flip in the
+        # slot or two before execution: the create recent
+        # slot is the sysvar's newest entry at selection
+        # (512 blocks from expiry, and already present --
+        # a current-slot recent slot would flip from
+        # absent to present), the future slot stays
+        # future, and a close of a deactivated table waits
+        # for its deactivation slot to enter the sysvar
+        # if it has not yet (the same flip, mirrored).
+        slot_hashes = None
+        slot_hashes_wait_polls = 0
+        if case["model"]["op"] in ("create", "close"):
+            state_before = states[case["table"]]
+            if case["model"]["op"] == "close" \
+                    and state_before["exists"] \
+                    and state_before["deactivation_slot"] \
+                        != LOOKUP_TABLE_NEVER_DEACTIVATED:
+                slot_hashes, slot_hashes_wait_polls = \
+                    _slot_hashes_stable_for_close(
+                        url,
+                        state_before["deactivation_slot"])
+            else:
+                slot_hashes = _slot_hashes(url)
         sig, status = _send(url, payer, signers,
                             [(alt_key, resolved,
                               case["data"])])
@@ -10954,6 +11008,8 @@ def _lookup_table_leg(url, payer):
             "lamports_match": lamports_match,
             "owner_match": owner_match,
             "cpi_match": cpi_match,
+            "slot_hashes_wait_polls":
+                slot_hashes_wait_polls,
             "model_sha256": None if model_bytes is None
                             else hashlib.sha256(
                                 model_bytes).hexdigest(),
@@ -11246,9 +11302,29 @@ def _run_alt_close_cap_rows(url, payer, keypairs, roles,
                              for role in case["signers"]]
         slot_before = _rpc(url, "getSlot",
                            [{"commitment": "processed"}])
-        slot_hashes = _slot_hashes(url) \
-            if case["model"]["op"] in ("create", "close") \
-            else None
+        # Membership in the model read must not flip
+        # before execution. Creates take their recent
+        # slot from the sysvar (already present); a close
+        # of a deactivated table waits for the
+        # deactivation slot to enter the sysvar if it is
+        # still the current slot -- absent from the read,
+        # present at execution, the model would predict
+        # the immediate close succeeds (see
+        # _slot_hashes_stable_for_close).
+        slot_hashes = None
+        slot_hashes_wait_polls = 0
+        if case["model"]["op"] in ("create", "close"):
+            state_before = states[case["table"]]
+            if case["model"]["op"] == "close" \
+                    and state_before["exists"] \
+                    and state_before["deactivation_slot"] \
+                        != LOOKUP_TABLE_NEVER_DEACTIVATED:
+                slot_hashes, slot_hashes_wait_polls = \
+                    _slot_hashes_stable_for_close(
+                        url,
+                        state_before["deactivation_slot"])
+            else:
+                slot_hashes = _slot_hashes(url)
         recipient_before = _read_account_full(
             url, roles["recipient"])[0]
         sig, status = _send(url, payer, signers,
@@ -11296,6 +11372,8 @@ def _run_alt_close_cap_rows(url, payer, keypairs, roles,
             "slot_hashes_count": None
                 if slot_hashes is None
                 else len(slot_hashes),
+            "slot_hashes_wait_polls":
+                slot_hashes_wait_polls,
             "recent_slot_in_slot_hashes": (
                 case["model"]["recent_slot"] in slot_hashes
                 if slot_hashes is not None
@@ -11498,7 +11576,9 @@ def _lookup_table_close_cap_leg(url, payer, setup=None,
                 "newest entry at selection, never the "
                 "current slot, which is absent from a "
                 "pre-send sysvar read on Agave and enters "
-                "it before execution. "
+                "it before execution; the immediate close "
+                "likewise waits for its deactivation slot "
+                "to enter the sysvar before sending. "
                 "The cooldown counts blocks in "
                 "SlotHashes, not slot distance, and no "
                 "time-travel shortcut is used on either "
