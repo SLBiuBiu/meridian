@@ -66,6 +66,8 @@ class GenerateTest(unittest.TestCase):
             self.assertEqual(payload["message"], "unknown")
 
     def test_checked_in_receipts_exist(self):
+        self.assertEqual(len(badge.RECEIPTS), 27)
+        self.assertIn("save-solend", badge.RECEIPTS)
         for slug, path in badge.RECEIPTS.items():
             self.assertTrue((ROOT / path).exists(), slug)
 
