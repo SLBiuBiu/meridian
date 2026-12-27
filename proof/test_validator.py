@@ -470,6 +470,24 @@ every case. A mint created below rent exemption
 backend) and mints carrying extensions are not
 exercised.
 
+Then the multisig instruction-data-shape legs, against
+each pinned token program in turn: empty data, unknown
+tags, truncated amounts and authority pubkeys, an
+invalid authority type and COption tag are refused by
+both programs with every watched account unchanged,
+while a trailing byte after exact instruction data is
+ignored and executed by the SPL Token bytes on every
+sampled instruction and refused by the Token-2022 bytes
+only after the amount-carrying instructions, ignored
+after the tag-only and authority ones.
+
+Leg filter: MERIDIAN_VALIDATOR_LEGS takes a comma list
+of leg names (the run() result keys, plus "lifecycle"
+for the settlement core) and runs only those legs, for
+local iteration; unset runs every leg, and that full
+cumulative run remains the ship gate in Agave CI. An
+unknown leg name errors before a validator boots.
+
 Then the versioned-transaction leg: a real Address Lookup
 Table (the runtime's native program at its canonical id,
 not a preloaded ELF) is created, extended, and frozen on
@@ -1245,6 +1263,154 @@ PRELOADED_PROGRAMS = [
     ("address-lookup-table", LOOKUP_TABLE_PROGRAM_ID,
      LOOKUP_TABLE_FIXTURE, LOOKUP_TABLE_ELF_SHA256),
 ]
+
+
+
+# Leg registry for the MERIDIAN_VALIDATOR_LEGS filter.
+# Names are the run() result keys, in execution order;
+# "lifecycle" is the settlement deploy/upgrade/receipt
+# core. Unset filter runs every leg (the full cumulative
+# run stays the ship gate in Agave CI); a comma list runs
+# only those legs, so one leg can be iterated locally
+# without re-executing all the others. The ATA legs read
+# the mint their token leg initialized, so selecting one
+# also runs that token leg (reported in legs_run).
+LEG_NAMES = (
+    "lifecycle",
+    "memo",
+    "token",
+    "token_2022",
+    "associated_token",
+    "associated_token_2022",
+    "associated_token_recover_nested",
+    "associated_token_recover_nested_2022",
+    "token_multisig",
+    "token_2022_multisig",
+    "token_multisig_authority",
+    "token_2022_multisig_authority",
+    "token_multisig_delegate_close",
+    "token_2022_multisig_delegate_close",
+    "token_multisig_owner_delegate",
+    "token_2022_multisig_owner_delegate",
+    "token_multisig_set_authority",
+    "token_2022_multisig_set_authority",
+    "token_multisig_checked_burn",
+    "token_2022_multisig_checked_burn",
+    "token_multisig_delegate_burn",
+    "token_2022_multisig_delegate_burn",
+    "token_multisig_native",
+    "token_2022_multisig_native",
+    "token_multisig_init_shapes",
+    "token_2022_multisig_init_shapes",
+    "token_multisig_account_init",
+    "token_2022_multisig_account_init",
+    "token_multisig_mint_init",
+    "token_2022_multisig_mint_init",
+    "token_multisig_query",
+    "token_2022_multisig_query",
+    "token_multisig_data_shapes",
+    "token_2022_multisig_data_shapes",
+    "address_lookup_table",
+    "v0_lookup_table",
+)
+LEG_DEPENDENCIES = {
+    "associated_token": ("token",),
+    "associated_token_2022": ("token_2022",),
+}
+# Result key -> run() local holding that leg.
+LEG_RESULT_VARS = {
+    "memo": "memo",
+    "token": "token",
+    "token_2022": "token_2022",
+    "associated_token": "associated_token",
+    "associated_token_2022": "ata_2022",
+    "associated_token_recover_nested": "recover_nested",
+    "associated_token_recover_nested_2022":
+        "recover_nested_2022",
+    "token_multisig": "multisig",
+    "token_2022_multisig": "multisig_2022",
+    "token_multisig_authority": "multisig_authority",
+    "token_2022_multisig_authority":
+        "multisig_authority_2022",
+    "token_multisig_delegate_close":
+        "multisig_delegate_close",
+    "token_2022_multisig_delegate_close":
+        "multisig_delegate_close_2022",
+    "token_multisig_owner_delegate":
+        "multisig_owner_delegate",
+    "token_2022_multisig_owner_delegate":
+        "multisig_owner_delegate_2022",
+    "token_multisig_set_authority":
+        "multisig_set_authority",
+    "token_2022_multisig_set_authority":
+        "multisig_set_authority_2022",
+    "token_multisig_checked_burn": "multisig_checked_burn",
+    "token_2022_multisig_checked_burn":
+        "multisig_checked_burn_2022",
+    "token_multisig_delegate_burn":
+        "multisig_delegate_burn",
+    "token_2022_multisig_delegate_burn":
+        "multisig_delegate_burn_2022",
+    "token_multisig_native": "multisig_native",
+    "token_2022_multisig_native": "multisig_native_2022",
+    "token_multisig_init_shapes": "multisig_init_shapes",
+    "token_2022_multisig_init_shapes":
+        "multisig_init_shapes_2022",
+    "token_multisig_account_init": "multisig_account_init",
+    "token_2022_multisig_account_init":
+        "multisig_account_init_2022",
+    "token_multisig_mint_init": "multisig_mint_init",
+    "token_2022_multisig_mint_init":
+        "multisig_mint_init_2022",
+    "token_multisig_query": "multisig_query",
+    "token_2022_multisig_query": "multisig_query_2022",
+    "token_multisig_data_shapes": "multisig_data_shapes",
+    "token_2022_multisig_data_shapes":
+        "multisig_data_shapes_2022",
+    "address_lookup_table": "lookup_table",
+    "v0_lookup_table": "v0_lookup_table",
+}
+
+
+def parse_leg_filter(value=None):
+    """Selected leg names in execution order. Pure.
+
+    value None reads MERIDIAN_VALIDATOR_LEGS; unset means
+    every leg. Otherwise value is a comma-separated
+    string (or an iterable of names): whitespace is
+    stripped, duplicates collapse, dependencies are
+    added, and the result is in LEG_NAMES order whatever
+    order was asked for. An empty filter or an unknown
+    leg name raises ValueError naming the problem and
+    the valid legs, so a typo fails before a validator
+    boots instead of silently running everything (or
+    nothing)."""
+    if value is None:
+        value = os.environ.get("MERIDIAN_VALIDATOR_LEGS")
+        if value is None:
+            return LEG_NAMES
+    if not isinstance(value, str):
+        value = ",".join(value)
+    asked = [name.strip() for name in value.split(",")]
+    asked = [name for name in asked if name]
+    if not asked:
+        raise ValueError(
+            "MERIDIAN_VALIDATOR_LEGS names no legs; unset "
+            "it to run all legs, or name legs from: "
+            + ", ".join(LEG_NAMES))
+    unknown = [name for name in asked
+               if name not in LEG_NAMES]
+    if unknown:
+        raise ValueError(
+            "unknown validator leg(s): "
+            + ", ".join(sorted(set(unknown)))
+            + "; valid legs: " + ", ".join(LEG_NAMES))
+    selected = set(asked)
+    for name in asked:
+        selected.update(LEG_DEPENDENCIES.get(name, ()))
+    return tuple(name for name in LEG_NAMES
+                 if name in selected)
+
 
 
 def fixture_pin_mismatches():
@@ -9436,6 +9602,693 @@ def _multisig_query_leg(
     return leg
 
 
+# --- pinned token multisig instruction-data-shape legs ----------
+# Same pinned SPL Token / Token-2022 bytes, same 2-of-3
+# multisig, but the sampled surface is the instruction
+# data itself: empty data, unknown tags, truncated
+# amounts and authority pubkeys, an invalid authority
+# type and COption tag, and trailing bytes after
+# otherwise exact instructions. Every case differs from
+# a succeeding instruction in the data bytes alone --
+# the account list and signer set are the succeeding
+# form's -- so each outcome is attributable to the data
+# shape. The query leg already showed the programs
+# diverge on trailing bytes for the return-data
+# instructions; this leg asks whether that divergence
+# is general across the state-changing instructions,
+# with follow-up cases (delegate spend, thaw, mint by
+# the former and the new authority, a normal close)
+# reading back whichever state the trailing-byte cases
+# actually left. Exact bytes and lamports of every
+# watched account are compared after every case.
+MULTISIG_DATA_SHAPES_SRC_AMOUNT = 1_000_000
+MULTISIG_DATA_SHAPES_DST_AMOUNT_BEFORE = 7
+MULTISIG_DATA_SHAPES_APPROVED_AMOUNT = 400_000
+MULTISIG_DATA_SHAPES_OVERWRITE_AMOUNT = 123_456
+MULTISIG_DATA_SHAPES_DELEGATE_SPENT = 23_456
+
+
+def with_instruction_data(instruction, data):
+    """Same instruction tuple with its data replaced.
+    Pure. The account list is untouched, so a reshaped
+    case differs from the base instruction in the data
+    bytes alone."""
+    program, accounts, _data = instruction
+    return (program, accounts, data)
+
+
+def multisig_data_shapes_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. The multisig is already
+    initialized 2-of-3 and is mint and freeze authority
+    and the source and close-account owner; the holder
+    owns the destination. Model is the exact state
+    after the case: supply, source and destination
+    amounts, delegate presence and delegated amount
+    (with the stale delegate slot the SPL bytes leave
+    after Revoke), source state, mint authority, and
+    whether the close account is closed. Trailing-byte
+    cases split by instruction shape: the SPL bytes
+    ignore extra bytes everywhere, while the Token-2022
+    bytes refuse them after the amount-carrying
+    instructions (transfer, mint, approve, burn, in
+    plain and checked forms) yet ignore them after the
+    tag-only and authority instructions (revoke, freeze,
+    set and clear mint authority, close), so the
+    delegate follow-ups branch on the program while the
+    freeze, rotation, clear, and close follow-ups land
+    the same under both. Empty, unknown-tag, and
+    truncated data are refused by both."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b = members[0], members[1]
+    multisig = addresses["multisig"]
+    mint, src, dst = (addresses["mint"], addresses["src"],
+                      addresses["dst"])
+    close_acct = addresses["close_acct"]
+    rent_destination = addresses["rent_destination"]
+    delegate = addresses["delegate"]
+    new_authority = addresses["new_authority"]
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    trailing_ok = not is_2022
+    trailing_reason = (
+        "a trailing byte after the instruction data"
+        if is_2022 else None)
+    state = {
+        "supply": MULTISIG_DATA_SHAPES_SRC_AMOUNT
+        + MULTISIG_DATA_SHAPES_DST_AMOUNT_BEFORE,
+        "src_amount": MULTISIG_DATA_SHAPES_SRC_AMOUNT,
+        "dst_amount": MULTISIG_DATA_SHAPES_DST_AMOUNT_BEFORE,
+        "delegate": False, "delegated_amount": 0,
+        "delegate_stale": False, "src_state": 1,
+        "mint_authority": "multisig",
+        "mint_authority_stale": False,
+        "close_closed": False}
+    rows = []
+
+    def add(label, instruction, expect_ok, reason, signers,
+            **updates):
+        state.update(updates)
+        rows.append((label, instruction, expect_ok, reason,
+                     signers, dict(state)))
+
+    def tc(amount):
+        return multisig_transfer_instruction(
+            src, mint, dst, multisig, [(a, True), (b, True)],
+            amount, token_program_id)
+
+    def plain(amount, authority=multisig,
+              signer_accounts=None):
+        if signer_accounts is None:
+            signer_accounts = [(a, True), (b, True)]
+        return multisig_plain_transfer_instruction(
+            src, dst, authority, signer_accounts, amount,
+            token_program_id)
+
+    def mint_to(dest, amount, authority=multisig,
+                signer_accounts=None, checked=False):
+        if signer_accounts is None:
+            signer_accounts = [(a, True), (b, True)]
+        if checked:
+            return multisig_mint_checked_instruction(
+                mint, dest, authority, signer_accounts,
+                amount, token_program_id)
+        return multisig_mint_instruction(
+            mint, dest, authority, signer_accounts, amount,
+            token_program_id)
+
+    def approve(amount, checked=False):
+        if checked:
+            return multisig_approve_checked_instruction(
+                src, mint, delegate, multisig,
+                [(a, True), (b, True)], amount,
+                token_program_id)
+        return multisig_approve_instruction(
+            src, delegate, multisig, amount,
+            token_program_id,
+            signer_accounts=[(a, True), (b, True)],
+            owner_signer=False)
+
+    def burn(amount, checked=False):
+        return multisig_burn_instruction(
+            src, mint, multisig, [(a, True), (b, True)],
+            amount, token_program_id, checked=checked)
+
+    def freeze(thaw=False):
+        return multisig_freeze_instruction(
+            src, mint, multisig, [(a, True), (b, True)],
+            token_program_id, thaw=thaw)
+
+    def revoke():
+        return multisig_revoke_instruction(
+            src, multisig, token_program_id,
+            signer_accounts=[(a, True), (b, True)],
+            owner_signer=False)
+
+    def close():
+        return multisig_close_instruction(
+            close_acct, rent_destination, multisig,
+            [(a, True), (b, True)], token_program_id)
+
+    def set_mint_authority(new):
+        return multisig_set_authority_instruction(
+            mint, multisig, [(a, True), (b, True)], 0, new,
+            token_program_id)
+
+    def reshaped(instruction, data):
+        return with_instruction_data(instruction, data)
+
+    def trailing(instruction, extra=b"\x00"):
+        return reshaped(instruction,
+                        instruction[2] + extra)
+
+    two = ("member_a", "member_b")
+    # Refused by both programs: no tag, an unknown tag,
+    # or data truncated inside a field the instruction
+    # needs. State never moves.
+    add("empty-data-transfer-checked",
+        reshaped(tc(1_000), b""), False,
+        "the instruction data is empty", two)
+    add("unknown-tag-99-transfer-checked",
+        reshaped(tc(1_000), bytes([99])
+                 + tc(1_000)[2][1:]), False,
+        "tag 99 is not a token instruction", two)
+    add("unknown-tag-255-transfer-checked",
+        reshaped(tc(1_000), bytes([255])
+                 + tc(1_000)[2][1:]), False,
+        "tag 255 is not a token instruction", two)
+    add("transfer-checked-tag-only",
+        reshaped(tc(1_000), bytes([12])), False,
+        "the amount and decimals bytes are missing", two)
+    add("transfer-checked-truncated-amount",
+        reshaped(tc(1_000), tc(1_000)[2][:5]), False,
+        "the amount is truncated to four bytes", two)
+    add("transfer-checked-missing-decimals",
+        reshaped(tc(1_000), tc(1_000)[2][:-1]), False,
+        "the decimals byte is missing", two)
+    add("transfer-plain-truncated-amount",
+        reshaped(plain(1_000), plain(1_000)[2][:5]), False,
+        "the amount is truncated to four bytes", two)
+    add("mint-to-truncated-amount",
+        reshaped(mint_to(dst, 1_000),
+                 mint_to(dst, 1_000)[2][:5]), False,
+        "the amount is truncated to four bytes", two)
+    add("approve-truncated-amount",
+        reshaped(approve(1_000), approve(1_000)[2][:5]),
+        False, "the amount is truncated to four bytes", two)
+    add("approve-checked-missing-decimals",
+        reshaped(approve(1_000, checked=True),
+                 approve(1_000, checked=True)[2][:-1]),
+        False, "the decimals byte is missing", two)
+    add("burn-truncated-amount",
+        reshaped(burn(1_000), burn(1_000)[2][:5]), False,
+        "the amount is truncated to four bytes", two)
+    add("set-authority-truncated-new-authority",
+        reshaped(set_mint_authority(new_authority),
+                 set_mint_authority(new_authority)[2][:13]),
+        False, "the new authority pubkey is truncated",
+        two)
+    add("set-authority-invalid-type",
+        reshaped(set_mint_authority(None),
+                 bytes([6, 99, 0])), False,
+        "authority type 99 does not exist", two)
+    add("set-authority-invalid-coption-tag",
+        reshaped(set_mint_authority(new_authority),
+                 bytes([6, 0, 2]) + new_authority), False,
+        "the COption tag is 2, neither none nor some",
+        two)
+    add("freeze-empty-data", reshaped(freeze(), b""),
+        False, "the instruction data is empty", two)
+    add("revoke-empty-data", reshaped(revoke(), b""),
+        False, "the instruction data is empty", two)
+    add("close-empty-data", reshaped(close(), b""),
+        False, "the instruction data is empty", two)
+    # Trailing bytes after exact data. Modeled: SPL
+    # executes, Token-2022 refuses; the state updates
+    # below apply only where trailing_ok.
+    def trail(label, instruction, signers, **updates):
+        add(label, trailing(instruction), trailing_ok,
+            trailing_reason, signers,
+            **(updates if trailing_ok else {}))
+
+    trail("transfer-checked-trailing-byte", tc(1_000), two,
+          src_amount=state["src_amount"] - 1_000,
+          dst_amount=state["dst_amount"] + 1_000)
+    add("transfer-checked-trailing-32-bytes",
+        trailing(tc(2_000), bytes(32)), trailing_ok,
+        trailing_reason, two,
+        **({"src_amount": state["src_amount"] - 2_000,
+            "dst_amount": state["dst_amount"] + 2_000}
+           if trailing_ok else {}))
+    trail("transfer-plain-trailing-byte", plain(4_000), two,
+          src_amount=state["src_amount"] - 4_000,
+          dst_amount=state["dst_amount"] + 4_000)
+    trail("mint-to-trailing-byte", mint_to(dst, 5_000), two,
+          supply=state["supply"] + 5_000,
+          dst_amount=state["dst_amount"] + 5_000)
+    trail("mint-to-checked-trailing-byte",
+          mint_to(src, 6_000, checked=True), two,
+          supply=state["supply"] + 6_000,
+          src_amount=state["src_amount"] + 6_000)
+    trail("approve-trailing-byte",
+          approve(MULTISIG_DATA_SHAPES_APPROVED_AMOUNT), two,
+          delegate=True,
+          delegated_amount=
+          MULTISIG_DATA_SHAPES_APPROVED_AMOUNT)
+    trail("approve-checked-trailing-byte",
+          approve(MULTISIG_DATA_SHAPES_OVERWRITE_AMOUNT,
+                  checked=True), two,
+          delegate=True,
+          delegated_amount=
+          MULTISIG_DATA_SHAPES_OVERWRITE_AMOUNT)
+    # Follow-up: the delegate the trailing approves left
+    # (or did not) spends in exact form.
+    add("delegate-transfer-after-trailing-approves",
+        plain(MULTISIG_DATA_SHAPES_DELEGATE_SPENT,
+              authority=delegate,
+              signer_accounts=[(delegate, True)]),
+        trailing_ok,
+        None if trailing_ok else
+        "no delegate was ever approved: both trailing "
+        "approves were refused",
+        ("delegate",),
+        **({"src_amount": state["src_amount"]
+            - MULTISIG_DATA_SHAPES_DELEGATE_SPENT,
+            "dst_amount": state["dst_amount"]
+            + MULTISIG_DATA_SHAPES_DELEGATE_SPENT,
+            "delegated_amount": state["delegated_amount"]
+            - MULTISIG_DATA_SHAPES_DELEGATE_SPENT}
+           if trailing_ok else {}))
+    # Tag-only trailing bytes are ignored by both
+    # programs: the revoke executes (clearing the
+    # delegate the SPL trailing approves left, a no-op
+    # under Token-2022 where none was approved).
+    add("revoke-trailing-byte", trailing(revoke()), True,
+        None, two,
+        **({} if is_2022 else
+           {"delegate": False, "delegated_amount": 0,
+            "delegate_stale": True}))
+    add("delegate-transfer-after-trailing-revoke",
+        plain(1, authority=delegate,
+              signer_accounts=[(delegate, True)]),
+        False,
+        "the trailing revoke cleared the delegate"
+        if trailing_ok else
+        "no delegate was ever approved",
+        ("delegate",))
+    add("freeze-trailing-byte", trailing(freeze()), True,
+        None, two, src_state=2)
+    add("thaw-after-trailing-freeze", freeze(thaw=True),
+        True, None, two, src_state=1)
+    trail("burn-trailing-byte", burn(3_000), two,
+          supply=state["supply"] - 3_000,
+          src_amount=state["src_amount"] - 3_000)
+    trail("burn-checked-trailing-byte",
+          burn(7_000, checked=True), two,
+          supply=state["supply"] - 7_000,
+          src_amount=state["src_amount"] - 7_000)
+    # SetAuthority trailing bytes are likewise ignored
+    # by both programs, rotation and clear alike; the
+    # SPL bytes leave the cleared authority's pubkey in
+    # the mint slot, the Token-2022 bytes zero it.
+    add("set-mint-authority-trailing-byte",
+        trailing(set_mint_authority(new_authority)), True,
+        None, two, mint_authority="new_authority")
+    add("mint-by-former-multisig-after-trailing-rotation",
+        mint_to(src, 111), False,
+        "the trailing rotation moved the mint authority",
+        two)
+    add("mint-by-new-authority-after-trailing-rotation",
+        multisig_mint_instruction(
+            mint, src, new_authority, [], 222,
+            token_program_id, authority_signer=True),
+        True, None, ("new_authority",),
+        supply=state["supply"] + 222,
+        src_amount=state["src_amount"] + 222)
+    add("clear-mint-authority-trailing-byte",
+        trailing(multisig_set_authority_instruction(
+            mint, new_authority, [], 0, None,
+            token_program_id, authority_signer=True)),
+        True, None, ("new_authority",),
+        mint_authority=None,
+        mint_authority_stale=not is_2022)
+    add("mint-after-trailing-clear",
+        multisig_mint_instruction(
+            mint, src, new_authority, [], 333,
+            token_program_id, authority_signer=True),
+        False,
+        "the trailing clear removed the mint authority",
+        ("new_authority",))
+    add("close-trailing-byte", trailing(close()), True,
+        None, two, close_closed=True)
+    add("close-after-trailing-close", close(), False,
+        "the trailing close already closed the account",
+        two)
+    return rows
+
+
+def _multisig_data_shapes_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Instruction-data shapes under a 2-of-3 multisig
+    on the validator.
+
+    Setup creates the multisig, an extension-free mint
+    naming it as mint and freeze authority, its
+    multisig-owned source funded at threshold, the
+    holder's destination with a pre-existing balance,
+    and an empty multisig-owned close account; the rent
+    destination starts nonexistent. The
+    multisig_data_shapes_cases sequence then runs as
+    signed transactions with the validator payer as fee
+    payer only; bytes and lamports of every watched
+    account are read back after every case and compared
+    to the exact modeled state. Run for both pinned
+    token programs. Mints carrying extensions are not
+    exercised; not an audit."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-data-shapes{suffix}-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    holder = throwaway("holder")
+    delegate = throwaway("delegate")
+    new_authority = throwaway("new-authority")
+    rent_destination = throwaway("rent-destination")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint", "src", "dst",
+                     "close_acct")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              "src": behavior.ACCOUNT_LEN,
+              "dst": behavior.ACCOUNT_LEN,
+              "close_acct": behavior.ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    close_acct = account_kps["close_acct"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            token_program_id)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, multisig, multisig,
+            token_program_id)])
+    for step, account, owner in (
+            ("initialize-src", src, multisig),
+            ("initialize-dst", dst, holder.pubkey),
+            ("initialize-close-acct", close_acct, multisig)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, owner, token_program_id)])
+    threshold = [(members[0], True), (members[1], True)]
+    for step, dest, amount in (
+            ("mint-src-amount", src,
+             MULTISIG_DATA_SHAPES_SRC_AMOUNT),
+            ("mint-dst-amount", dst,
+             MULTISIG_DATA_SHAPES_DST_AMOUNT_BEFORE)):
+        send_step(
+            step,
+            [payer, member_kps["member_a"],
+             member_kps["member_b"]],
+            [multisig_mint_instruction(
+                mint, dest, multisig, threshold, amount,
+                token_program_id)])
+
+    def modeled_state(model):
+        mint_authority = {
+            None: None, "multisig": multisig,
+            "new_authority": new_authority.pubkey}[
+                model["mint_authority"]]
+        mint_bytes = behavior.encode_mint({
+            "initialized": True,
+            "decimals": behavior.DECIMALS,
+            "supply": model["supply"],
+            "mint_authority": mint_authority,
+            "freeze_authority": multisig})
+        if model["mint_authority_stale"]:
+            mint_bytes = (mint_bytes[:4]
+                          + new_authority.pubkey
+                          + mint_bytes[36:])
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": mint_bytes,
+            "src": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": multisig,
+                "amount": model["src_amount"],
+                "delegate": delegate.pubkey
+                    if model["delegate"] else None,
+                "delegate_stale": delegate.pubkey
+                    if model["delegate_stale"] else None,
+                "state": model["src_state"],
+                "is_native": None,
+                "delegated_amount":
+                    model["delegated_amount"],
+                "close_authority": None}),
+            "dst": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": holder.pubkey,
+                "amount": model["dst_amount"],
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None}),
+            "close_acct": None if model["close_closed"]
+                else behavior.encode_account({
+                    "initialized": True, "mint": mint,
+                    "owner": multisig, "amount": 0,
+                    "delegate": None, "state": 1,
+                    "is_native": None,
+                    "delegated_amount": 0,
+                    "close_authority": None}),
+            "rent_destination":
+                b"" if model["close_closed"] else None,
+        }
+
+    def modeled_lamports(model):
+        return {
+            "multisig": rents["multisig"],
+            "mint": rents["mint"],
+            "src": rents["src"],
+            "dst": rents["dst"],
+            "close_acct": 0 if model["close_closed"]
+                else rents["close_acct"],
+            "rent_destination": rents["close_acct"]
+                if model["close_closed"] else 0,
+        }
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst,
+               "close_acct": close_acct,
+               "rent_destination": rent_destination.pubkey}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "holder": holder.pubkey,
+        "delegate": delegate.pubkey,
+        "new_authority": new_authority.pubkey,
+        **{role: kp.pubkey
+           for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "holder": holder,
+                  "delegate": delegate,
+                  "new_authority": new_authority}
+    previous = snapshot()
+    pre_model = {
+        "supply": MULTISIG_DATA_SHAPES_SRC_AMOUNT
+        + MULTISIG_DATA_SHAPES_DST_AMOUNT_BEFORE,
+        "src_amount": MULTISIG_DATA_SHAPES_SRC_AMOUNT,
+        "dst_amount": MULTISIG_DATA_SHAPES_DST_AMOUNT_BEFORE,
+        "delegate": False, "delegated_amount": 0,
+        "delegate_stale": False, "src_state": 1,
+        "mint_authority": "multisig",
+        "mint_authority_stale": False,
+        "close_closed": False}
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_data_shapes_cases(
+                addresses, token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "data_len": len(instruction[2]),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; instruction-data "
+                "shapes under a 2-of-3 multisig that is "
+                "mint and freeze authority and source "
+                "owner. Empty data, unknown tags 99 and "
+                "255, truncated amounts, a missing "
+                "decimals byte, a truncated new-authority "
+                "pubkey, an invalid authority type, and "
+                "an invalid COption tag are refused with "
+                "every watched account unchanged. "
+                + ("A trailing byte after exact data is "
+                   "refused on the amount-carrying "
+                   "instructions (transfer checked and "
+                   "plain, mint and mint checked, approve "
+                   "and approve checked, burn and burn "
+                   "checked), so no delegate is ever "
+                   "approved and the balances never move "
+                   "by a trailing form, but it is ignored "
+                   "after the tag-only and authority "
+                   "instructions (revoke, freeze, set and "
+                   "clear mint authority, close), so the "
+                   "account freezes and thaws, the mint "
+                   "authority rotates and clears, and "
+                   "the close account closes; the SPL "
+                   "Token bytes ignore trailing bytes on "
+                   "every sampled instruction. "
+                   if is_2022 else
+                   "A trailing byte after exact data is "
+                   "ignored on every sampled instruction "
+                   "(transfer checked and plain, including "
+                   "32 trailing bytes, mint and mint "
+                   "checked, approve and approve checked, "
+                   "revoke, freeze, burn and burn "
+                   "checked, set and clear mint "
+                   "authority, close), so the delegate "
+                   "spends and is revoked, the account "
+                   "freezes and thaws, the mint authority "
+                   "rotates and clears, and the close "
+                   "account closes; the Token-2022 bytes "
+                   "refuse trailing bytes after the "
+                   "amount-carrying instructions but "
+                   "ignore them after the tag-only and "
+                   "authority ones. ")
+                + "Exact bytes and lamports are compared "
+                "after every case, and both programs end "
+                "with the mint authority cleared, the "
+                "close account closed, and its rent at "
+                "the destination. The fee payer is a "
+                "separate key. Mints carrying extensions "
+                "are not exercised; not an audit",
+        "token_program_id": token_program_id,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "src_owner": chain.b58encode(multisig),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "delegate_account": chain.b58encode(delegate.pubkey),
+        "new_authority":
+            chain.b58encode(new_authority.pubkey),
+        "src_amount_before": MULTISIG_DATA_SHAPES_SRC_AMOUNT,
+        "dst_amount_before":
+            MULTISIG_DATA_SHAPES_DST_AMOUNT_BEFORE,
+        "approved_amount":
+            MULTISIG_DATA_SHAPES_APPROVED_AMOUNT,
+        "overwrite_amount":
+            MULTISIG_DATA_SHAPES_OVERWRITE_AMOUNT,
+        "delegate_spent": MULTISIG_DATA_SHAPES_DELEGATE_SPENT,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "mint_authority_after": None,
+        "close_closed": final_model["close_closed"],
+        "rent_destination_lamports_delta":
+            final["rent_destination"][0],
+        "close_lamports_before_close": rents["close_acct"],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(
+            final["mint"][1]),
+        "src_decoded": behavior.decode_account(
+            final["src"][1]),
+        "dst_decoded": behavior.decode_account(
+            final["dst"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
 # --- pinned real Address Lookup Table leg -------------------------
 # Model of the lookup-table program's sampled surface. Table
 # account layout, modeled byte for byte: a 56-byte meta
@@ -10496,14 +11349,27 @@ def _receipt_verdict(url, receipt, expected, tries=30):
 
 
 def run(elf_path=None, cap=1_000_000, settle_to=400_000,
-        keep_ledger=False, backend=None):
-    """Full local run. Returns a JSON-able receipt leg dict.
+        keep_ledger=False, backend=None, legs=None):
+    """Local run. Returns a JSON-able receipt leg dict.
+
+    legs (or MERIDIAN_VALIDATOR_LEGS) selects which legs
+    run; unset runs every leg, the full cumulative run
+    that stays the ship gate in Agave CI. A filtered run
+    boots the same validator and preloads the same
+    pinned fixtures, then executes only the selected
+    legs (plus ATA dependencies); legs_run in the result
+    names what actually ran, and only those legs are
+    gated. Filtered results are for local iteration and
+    must not be quoted as the full run.
 
     Backend: "surfpool" (offline, LiteSVM-based local validator
     replacement; RPC txs processed in-process) or "agave"
     (solana-test-validator; needs UDP for TPU forwarding and, on
     Agave >= 3.1, io_uring -- both blocked in some VMs, which is
     why surfpool is the default when present)."""
+    # Leg filter first: an unknown leg name errors
+    # before any validator boots.
+    selected = parse_leg_filter(legs)
     backend = backend or os.environ.get(
         "MERIDIAN_VALIDATOR_BACKEND") or (
             "surfpool" if find_surfpool() else "agave")
@@ -10626,525 +11492,571 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 raise RuntimeError(
                     f"genesis payer balance too low: {balance}")
 
-            deploy_steps = deploy_program(
-                url, payer, program_kp, elf)
-            if any(step["err"] is not None
-                   for step in deploy_steps):
-                return {"level": "deploy-failed",
-                        "steps": deploy_steps}
-            program_id = program_kp.address
-            program_bytes = program_kp.pubkey
+            if "lifecycle" in selected:
+                deploy_steps = deploy_program(
+                    url, payer, program_kp, elf)
+                if any(step["err"] is not None
+                       for step in deploy_steps):
+                    return {"level": "deploy-failed",
+                            "steps": deploy_steps}
+                program_id = program_kp.address
+                program_bytes = program_kp.pubkey
 
-            rent = _rpc(url, "getMinimumBalanceForRentExemption",
-                        [compiled_program.CHANNEL_LEN])
-            steps = []
-            create = (struct.pack("<IQQ", 0, rent,
-                                  compiled_program.CHANNEL_LEN)
-                      + program_bytes)
-            sig, status = _send(url, payer, [payer, channel_kp], [(
-                chain.b58decode(SYSTEM_PROGRAM),
-                [(payer.pubkey, True, True),
-                 (channel_kp.pubkey, True, True)], create)])
-            steps.append({"step": "createAccount", "sig": sig,
-                          "err": status.get("err")})
-            sig, status = _send(url, payer, [payer], [(
-                program_bytes,
-                [(payer.pubkey, True, True),
-                 (provider, False, False),
-                 (channel_kp.pubkey, False, True)],
-                b"\x00" + struct.pack("<Q", cap))])
-            steps.append({"step": "open", "sig": sig,
-                          "err": status.get("err")})
-            sig, status = _send(url, payer, [payer], [(
-                program_bytes,
-                [(channel_kp.pubkey, False, True),
-                 (provider, False, False)],
-                b"\x01" + struct.pack("<QQ", settle_to, 1))])
-            steps.append({"step": "settle", "sig": sig,
-                          "err": status.get("err")})
-            sig, status = _send(url, payer, [payer], [(
-                program_bytes,
-                [(channel_kp.pubkey, False, True),
-                 (provider, False, False)],
-                b"\x01" + struct.pack("<QQ", cap + 1, 2))])
-            steps.append({"step": "settle-over-cap", "sig": sig,
-                          "err": status.get("err")})
+                rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                            [compiled_program.CHANNEL_LEN])
+                steps = []
+                create = (struct.pack("<IQQ", 0, rent,
+                                      compiled_program.CHANNEL_LEN)
+                          + program_bytes)
+                sig, status = _send(url, payer, [payer, channel_kp], [(
+                    chain.b58decode(SYSTEM_PROGRAM),
+                    [(payer.pubkey, True, True),
+                     (channel_kp.pubkey, True, True)], create)])
+                steps.append({"step": "createAccount", "sig": sig,
+                              "err": status.get("err")})
+                sig, status = _send(url, payer, [payer], [(
+                    program_bytes,
+                    [(payer.pubkey, True, True),
+                     (provider, False, False),
+                     (channel_kp.pubkey, False, True)],
+                    b"\x00" + struct.pack("<Q", cap))])
+                steps.append({"step": "open", "sig": sig,
+                              "err": status.get("err")})
+                sig, status = _send(url, payer, [payer], [(
+                    program_bytes,
+                    [(channel_kp.pubkey, False, True),
+                     (provider, False, False)],
+                    b"\x01" + struct.pack("<QQ", settle_to, 1))])
+                steps.append({"step": "settle", "sig": sig,
+                              "err": status.get("err")})
+                sig, status = _send(url, payer, [payer], [(
+                    program_bytes,
+                    [(channel_kp.pubkey, False, True),
+                     (provider, False, False)],
+                    b"\x01" + struct.pack("<QQ", cap + 1, 2))])
+                steps.append({"step": "settle-over-cap", "sig": sig,
+                              "err": status.get("err")})
 
-            acct = _rpc(url, "getAccountInfo",
-                        [channel_kp.address,
-                         {"encoding": "base64",
-                          "commitment": "confirmed"}])["value"]
-            channel = compiled_program.parse_channel(
-                base64.b64decode(acct["data"][0]))
+                acct = _rpc(url, "getAccountInfo",
+                            [channel_kp.address,
+                             {"encoding": "base64",
+                              "commitment": "confirmed"}])["value"]
+                channel = compiled_program.parse_channel(
+                    base64.b64decode(acct["data"][0]))
 
-            # Receipt read: deployed bytes + authority from RPC,
-            # tied against the checked-in ELF hash.
-            # Default RPC commitment is finalized, which lags a
-            # fresh test validator by ~32 slots; the program
-            # account reads not-found there. Read confirmed and
-            # poll briefly.
-            info = {"found": False}
-            for _ in range(60):
-                info = chain.program_bytes(
-                    program_id, url, commitment="confirmed")
-                if info.get("found"):
-                    break
-                time.sleep(1)
-            tie = chain.tie(program_id, elf_sha, url, fetched=info)
-            slot = _rpc(url, "getSlot",
-                        [{"commitment": "confirmed"}])
-            # Real receipt verdicts, produced by receipt.py
-            # itself against validator state at confirmed
-            # commitment, not hand-compared hash/authority.
-            # The receipt's rpc_url is this local validator;
-            # it is a lifecycle artifact, never a mainnet
-            # receipt.
-            receipt1 = receipt_mod.build_receipt(
-                program_id, url, label="local validator "
-                "settlement (lifecycle)", commitment="confirmed")
-            receipt_verdicts = [_receipt_verdict(
-                url, receipt1, "fresh")]
+                # Receipt read: deployed bytes + authority from RPC,
+                # tied against the checked-in ELF hash.
+                # Default RPC commitment is finalized, which lags a
+                # fresh test validator by ~32 slots; the program
+                # account reads not-found there. Read confirmed and
+                # poll briefly.
+                info = {"found": False}
+                for _ in range(60):
+                    info = chain.program_bytes(
+                        program_id, url, commitment="confirmed")
+                    if info.get("found"):
+                        break
+                    time.sleep(1)
+                tie = chain.tie(program_id, elf_sha, url, fetched=info)
+                slot = _rpc(url, "getSlot",
+                            [{"commitment": "confirmed"}])
+                # Real receipt verdicts, produced by receipt.py
+                # itself against validator state at confirmed
+                # commitment, not hand-compared hash/authority.
+                # The receipt's rpc_url is this local validator;
+                # it is a lifecycle artifact, never a mainnet
+                # receipt.
+                receipt1 = receipt_mod.build_receipt(
+                    program_id, url, label="local validator "
+                    "settlement (lifecycle)", commitment="confirmed")
+                receipt_verdicts = [_receipt_verdict(
+                    url, receipt1, "fresh")]
 
-            # Lifecycle: upgrade to a variant ELF, execute the
-            # upgraded bytes, rotate the upgrade authority, then
-            # set it to none. Each transition is read back over
-            # RPC; the first receipt's pins must mismatch after
-            # the upgrade and after the rotation.
-            variant = upgraded_variant(elf)
-            variant_sha = hashlib.sha256(variant).hexdigest()
-            buffer_kp, buffer_steps = write_buffer(
-                url, payer, variant)
-            life_steps = [{"step": "upgradeBuffer",
-                           "err": next(
-                               (s["err"] for s in buffer_steps
-                                if s["err"] is not None), None)}]
-            # Refusals before the happy path: wrong authority
-            # cannot upgrade or rotate, a checked rotation
-            # without the new authority signing fails, and a
-            # buffer written under another authority cannot be
-            # upgraded from even by the real authority. After
-            # all four, deployed bytes and authority must be
-            # unchanged and the first receipt still fresh:
-            # "only the authority can upgrade" shown, not
-            # assumed.
-            mallory = Keypair()
-            new_authority = Keypair()
-            refusal_steps = []
-            sig, status = _send(url, payer, [payer, mallory], [
-                upgrade_instruction(program_kp, buffer_kp,
-                                    payer.pubkey, mallory.pubkey)])
-            refusal_steps.append({
-                "step": "upgradeWrongAuthority", "sig": sig,
-                "err": status.get("err")})
-            sig, status = _send(url, payer, [payer, mallory], [
-                set_authority_instruction(
-                    program_kp, mallory.pubkey,
-                    new_authority.pubkey)])
-            refusal_steps.append({
-                "step": "setAuthorityWrongAuthority", "sig": sig,
-                "err": status.get("err")})
-            sig, status = _send(url, payer, [payer], [
-                set_authority_checked_instruction(
-                    program_kp, payer.pubkey,
-                    new_authority.pubkey, new_signer=False)])
-            refusal_steps.append({
-                "step": "setAuthorityCheckedUnsignedNew",
-                "sig": sig, "err": status.get("err")})
-            mallory_buffer_kp, mallory_buffer_steps = \
-                write_buffer(url, payer, variant,
-                             authority=mallory)
-            refusal_steps.append({
-                "step": "malloryBuffer",
-                "err": next(
-                    (s["err"] for s in mallory_buffer_steps
-                     if s["err"] is not None), None)})
-            sig, status = _send(url, payer, [payer], [
-                upgrade_instruction(program_kp,
-                                    mallory_buffer_kp,
-                                    payer.pubkey, payer.pubkey)])
-            refusal_steps.append({
-                "step": "upgradeBufferAuthorityMismatch",
-                "sig": sig, "err": status.get("err")})
-            unchanged = _read_program(
-                url, program_id,
-                lambda i: i.get("bytecode_sha256") == elf_sha
-                and i.get("upgrade_authority") == payer.address)
-            refusal_receipt = _receipt_verdict(
-                url, receipt1, "fresh")
-            sig, status = _send(url, payer, [payer], [
-                upgrade_instruction(program_kp, buffer_kp,
-                                    payer.pubkey, payer.pubkey)])
-            life_steps.append({"step": "upgrade", "sig": sig,
-                               "err": status.get("err")})
-            upgraded = _read_program(
-                url, program_id,
-                lambda i: i.get("bytecode_sha256") == variant_sha)
-            receipt_verdicts.append(_receipt_verdict(
-                url, receipt1, "stale"))
-            receipt2 = receipt_mod.build_receipt(
-                program_id, url, label="local validator "
-                "settlement (lifecycle)", commitment="confirmed")
-            receipt_verdicts.append(_receipt_verdict(
-                url, receipt2, "fresh"))
-            # Execute the upgraded bytes: fresh channel, open.
-            channel2_kp = Keypair()
-            sig, status = _send(url, payer, [payer, channel2_kp], [(
-                chain.b58decode(SYSTEM_PROGRAM),
-                [(payer.pubkey, True, True),
-                 (channel2_kp.pubkey, True, True)], create)])
-            life_steps.append({"step": "createAccount2",
-                               "sig": sig,
-                               "err": status.get("err")})
-            sig, status = _send(url, payer, [payer], [(
-                program_bytes,
-                [(payer.pubkey, True, True),
-                 (provider, False, False),
-                 (channel2_kp.pubkey, False, True)],
-                b"\x00" + struct.pack("<Q", cap))])
-            life_steps.append({"step": "openAfterUpgrade",
-                               "sig": sig,
-                               "err": status.get("err")})
-            sig, status = _send(
-                url, payer, [payer, new_authority], [
+                # Lifecycle: upgrade to a variant ELF, execute the
+                # upgraded bytes, rotate the upgrade authority, then
+                # set it to none. Each transition is read back over
+                # RPC; the first receipt's pins must mismatch after
+                # the upgrade and after the rotation.
+                variant = upgraded_variant(elf)
+                variant_sha = hashlib.sha256(variant).hexdigest()
+                buffer_kp, buffer_steps = write_buffer(
+                    url, payer, variant)
+                life_steps = [{"step": "upgradeBuffer",
+                               "err": next(
+                                   (s["err"] for s in buffer_steps
+                                    if s["err"] is not None), None)}]
+                # Refusals before the happy path: wrong authority
+                # cannot upgrade or rotate, a checked rotation
+                # without the new authority signing fails, and a
+                # buffer written under another authority cannot be
+                # upgraded from even by the real authority. After
+                # all four, deployed bytes and authority must be
+                # unchanged and the first receipt still fresh:
+                # "only the authority can upgrade" shown, not
+                # assumed.
+                mallory = Keypair()
+                new_authority = Keypair()
+                refusal_steps = []
+                sig, status = _send(url, payer, [payer, mallory], [
+                    upgrade_instruction(program_kp, buffer_kp,
+                                        payer.pubkey, mallory.pubkey)])
+                refusal_steps.append({
+                    "step": "upgradeWrongAuthority", "sig": sig,
+                    "err": status.get("err")})
+                sig, status = _send(url, payer, [payer, mallory], [
+                    set_authority_instruction(
+                        program_kp, mallory.pubkey,
+                        new_authority.pubkey)])
+                refusal_steps.append({
+                    "step": "setAuthorityWrongAuthority", "sig": sig,
+                    "err": status.get("err")})
+                sig, status = _send(url, payer, [payer], [
                     set_authority_checked_instruction(
                         program_kp, payer.pubkey,
-                        new_authority.pubkey)])
-            life_steps.append({"step": "rotateAuthorityChecked",
-                               "sig": sig,
-                               "err": status.get("err")})
-            rotated = _read_program(
-                url, program_id,
-                lambda i: i.get("upgrade_authority")
-                == new_authority.address)
-            receipt_verdicts.append(_receipt_verdict(
-                url, receipt2, "stale"))
-            sig, status = _send(
-                url, payer, [payer, new_authority], [
-                    set_authority_instruction(
-                        program_kp, new_authority.pubkey, None)])
-            life_steps.append({"step": "setAuthorityNone",
-                               "sig": sig,
-                               "err": status.get("err")})
-            final = _read_program(
-                url, program_id,
-                lambda i: i.get("upgrade_authority") is None)
-            receipt3 = receipt_mod.build_receipt(
-                program_id, url, label="local validator "
-                "settlement (lifecycle)", commitment="confirmed")
-            receipt_verdicts.append(_receipt_verdict(
-                url, receipt3, "fresh"))
-            # Enforcement, not just a null read: with the
-            # authority set to none, a fresh buffer holding the
-            # original ELF is offered as an upgrade signed by
-            # the original deployer. The loader must refuse it
-            # and the deployed bytes must stay the variant.
-            buffer2_kp, buffer2_steps = write_buffer(
-                url, payer, elf)
-            enforcement_steps = [{
-                "step": "upgradeBufferAfterImmutable",
-                "err": next(
-                    (s["err"] for s in buffer2_steps
-                     if s["err"] is not None), None)}]
-            sig, status = _send(url, payer, [payer], [
-                upgrade_instruction(program_kp, buffer2_kp,
-                                    payer.pubkey, payer.pubkey)])
-            enforcement_steps.append({
-                "step": "upgradeAfterImmutable", "sig": sig,
-                "err": status.get("err")})
-            after_rejected = _read_program(
-                url, program_id,
-                lambda i: i.get("upgrade_authority") is None
-                and i.get("bytecode_sha256") == variant_sha)
-            # Loader completion on a throwaway program: the
-            # main program ends immutable and has no authority
-            # left to sign a close, so ExtendProgram and Close
-            # run here. Extend grows ProgramData space; close
-            # returns its lamports and removes the account; a
-            # buffer closes the same way, after a wrong-
-            # authority close refusal.
-            throwaway_kp = Keypair()
-            throwaway_steps = deploy_program(
-                url, payer, throwaway_kp, elf)
-            loader = chain.b58decode(LOADER)
-            throwaway_pd, _bump = find_program_address(
-                [throwaway_kp.pubkey], loader)
-            throwaway_pd_addr = chain.b58encode(throwaway_pd)
-            _lamports, space_before = _account_state(
-                url, throwaway_pd_addr)
-            sig, status = _send(url, payer, [payer], [
-                extend_program_instruction(
-                    throwaway_kp, payer.pubkey, 10240)])
-            extend_step = {"step": "extendProgram", "sig": sig,
-                           "err": status.get("err")}
-            _lamports, space_after = _account_state(
-                url, throwaway_pd_addr)
-            payer_before, _space = _account_state(
-                url, payer.address)
-            sig, status = _send(url, payer, [payer], [
-                close_instruction(throwaway_pd, payer.pubkey,
-                                  payer.pubkey,
-                                  program_kp=throwaway_kp)])
-            close_step = {"step": "closeProgramData",
-                          "sig": sig, "err": status.get("err")}
-            pd_lamports_after, pd_space_after = _account_state(
-                url, throwaway_pd_addr)
-            payer_after, _space = _account_state(
-                url, payer.address)
-            close_buffer_kp, _close_buffer_steps = write_buffer(
-                url, payer, b"\x7fELF")
-            sig, status = _send(url, payer, [payer, mallory], [
-                close_instruction(close_buffer_kp.pubkey,
-                                  payer.pubkey, mallory.pubkey)])
-            close_refusal_step = {
-                "step": "closeBufferWrongAuthority", "sig": sig,
-                "err": status.get("err")}
-            sig, status = _send(url, payer, [payer], [
-                close_instruction(close_buffer_kp.pubkey,
-                                  payer.pubkey, payer.pubkey)])
-            close_buffer_step = {"step": "closeBuffer",
-                                 "sig": sig,
-                                 "err": status.get("err")}
-            buffer_lamports_after, _space = _account_state(
-                url, close_buffer_kp.address)
-            loader_completion = {
-                "throwaway_program_id": throwaway_kp.address,
-                "deploy_err": next(
-                    (s["err"] for s in throwaway_steps
-                     if s["err"] is not None), None),
-                "extend": extend_step,
-                "programdata_space_before": space_before,
-                "programdata_space_after_extend": space_after,
-                "extend_grew_space": space_after
-                    == space_before + 10240,
-                "close_programdata": close_step,
-                "programdata_lamports_after_close":
-                    pd_lamports_after,
-                "programdata_space_after_close": pd_space_after,
-                "recipient_lamports_delta":
-                    payer_after - payer_before,
-                "close_buffer_wrong_authority":
-                    close_refusal_step,
-                "close_buffer": close_buffer_step,
-                "buffer_lamports_after_close":
-                    buffer_lamports_after,
-                "note": "extend and close exercised on a "
-                        "throwaway program; the main lifecycle "
-                        "program ends immutable. ExtendProgram "
-                        "is current loader behavior; a future "
-                        "gate removes it and Upgrade "
-                        "auto-resizes, so the claim is "
-                        "observed behavior on this backend, "
-                        "not a permanent interface promise",
-            }
-            # Pinned real Memo, SPL Token, SPL Token-2022,
-            # Associated Token, and Address Lookup Table
-            # ELFs, preloaded at their canonical ids at
-            # validator start, executed and tied back. Each
-            # ATA leg creates the associated account for the
-            # mint its token leg initialized, so its CPI into
-            # that token program runs against live token
-            # state.
-            # Per-transaction evidence where the backend
-            # provides it: slot, fee, compute units, log tail
-            # from getTransaction at confirmed commitment.
-            # Fetched before the token legs run: a long run
-            # outlives the validator's transaction history
-            # window, and the earliest lifecycle signatures
-            # stop resolving by the end.
-            evidence_sigs = {}
-            for step_list in (steps, life_steps, refusal_steps,
-                              enforcement_steps):
-                for entry in step_list:
-                    if entry.get("sig"):
-                        evidence_sigs[entry["step"]] = \
-                            entry["sig"]
-            evidence_sigs["extendProgram"] = extend_step["sig"]
-            evidence_sigs["closeProgramData"] = \
-                close_step["sig"]
-            tx_evidence = {
-                name: _tx_evidence(url, sig)
-                for name, sig in evidence_sigs.items()}
+                        new_authority.pubkey, new_signer=False)])
+                refusal_steps.append({
+                    "step": "setAuthorityCheckedUnsignedNew",
+                    "sig": sig, "err": status.get("err")})
+                mallory_buffer_kp, mallory_buffer_steps = \
+                    write_buffer(url, payer, variant,
+                                 authority=mallory)
+                refusal_steps.append({
+                    "step": "malloryBuffer",
+                    "err": next(
+                        (s["err"] for s in mallory_buffer_steps
+                         if s["err"] is not None), None)})
+                sig, status = _send(url, payer, [payer], [
+                    upgrade_instruction(program_kp,
+                                        mallory_buffer_kp,
+                                        payer.pubkey, payer.pubkey)])
+                refusal_steps.append({
+                    "step": "upgradeBufferAuthorityMismatch",
+                    "sig": sig, "err": status.get("err")})
+                unchanged = _read_program(
+                    url, program_id,
+                    lambda i: i.get("bytecode_sha256") == elf_sha
+                    and i.get("upgrade_authority") == payer.address)
+                refusal_receipt = _receipt_verdict(
+                    url, receipt1, "fresh")
+                sig, status = _send(url, payer, [payer], [
+                    upgrade_instruction(program_kp, buffer_kp,
+                                        payer.pubkey, payer.pubkey)])
+                life_steps.append({"step": "upgrade", "sig": sig,
+                                   "err": status.get("err")})
+                upgraded = _read_program(
+                    url, program_id,
+                    lambda i: i.get("bytecode_sha256") == variant_sha)
+                receipt_verdicts.append(_receipt_verdict(
+                    url, receipt1, "stale"))
+                receipt2 = receipt_mod.build_receipt(
+                    program_id, url, label="local validator "
+                    "settlement (lifecycle)", commitment="confirmed")
+                receipt_verdicts.append(_receipt_verdict(
+                    url, receipt2, "fresh"))
+                # Execute the upgraded bytes: fresh channel, open.
+                channel2_kp = Keypair()
+                sig, status = _send(url, payer, [payer, channel2_kp], [(
+                    chain.b58decode(SYSTEM_PROGRAM),
+                    [(payer.pubkey, True, True),
+                     (channel2_kp.pubkey, True, True)], create)])
+                life_steps.append({"step": "createAccount2",
+                                   "sig": sig,
+                                   "err": status.get("err")})
+                sig, status = _send(url, payer, [payer], [(
+                    program_bytes,
+                    [(payer.pubkey, True, True),
+                     (provider, False, False),
+                     (channel2_kp.pubkey, False, True)],
+                    b"\x00" + struct.pack("<Q", cap))])
+                life_steps.append({"step": "openAfterUpgrade",
+                                   "sig": sig,
+                                   "err": status.get("err")})
+                sig, status = _send(
+                    url, payer, [payer, new_authority], [
+                        set_authority_checked_instruction(
+                            program_kp, payer.pubkey,
+                            new_authority.pubkey)])
+                life_steps.append({"step": "rotateAuthorityChecked",
+                                   "sig": sig,
+                                   "err": status.get("err")})
+                rotated = _read_program(
+                    url, program_id,
+                    lambda i: i.get("upgrade_authority")
+                    == new_authority.address)
+                receipt_verdicts.append(_receipt_verdict(
+                    url, receipt2, "stale"))
+                sig, status = _send(
+                    url, payer, [payer, new_authority], [
+                        set_authority_instruction(
+                            program_kp, new_authority.pubkey, None)])
+                life_steps.append({"step": "setAuthorityNone",
+                                   "sig": sig,
+                                   "err": status.get("err")})
+                final = _read_program(
+                    url, program_id,
+                    lambda i: i.get("upgrade_authority") is None)
+                receipt3 = receipt_mod.build_receipt(
+                    program_id, url, label="local validator "
+                    "settlement (lifecycle)", commitment="confirmed")
+                receipt_verdicts.append(_receipt_verdict(
+                    url, receipt3, "fresh"))
+                # Enforcement, not just a null read: with the
+                # authority set to none, a fresh buffer holding the
+                # original ELF is offered as an upgrade signed by
+                # the original deployer. The loader must refuse it
+                # and the deployed bytes must stay the variant.
+                buffer2_kp, buffer2_steps = write_buffer(
+                    url, payer, elf)
+                enforcement_steps = [{
+                    "step": "upgradeBufferAfterImmutable",
+                    "err": next(
+                        (s["err"] for s in buffer2_steps
+                         if s["err"] is not None), None)}]
+                sig, status = _send(url, payer, [payer], [
+                    upgrade_instruction(program_kp, buffer2_kp,
+                                        payer.pubkey, payer.pubkey)])
+                enforcement_steps.append({
+                    "step": "upgradeAfterImmutable", "sig": sig,
+                    "err": status.get("err")})
+                after_rejected = _read_program(
+                    url, program_id,
+                    lambda i: i.get("upgrade_authority") is None
+                    and i.get("bytecode_sha256") == variant_sha)
+                # Loader completion on a throwaway program: the
+                # main program ends immutable and has no authority
+                # left to sign a close, so ExtendProgram and Close
+                # run here. Extend grows ProgramData space; close
+                # returns its lamports and removes the account; a
+                # buffer closes the same way, after a wrong-
+                # authority close refusal.
+                throwaway_kp = Keypair()
+                throwaway_steps = deploy_program(
+                    url, payer, throwaway_kp, elf)
+                loader = chain.b58decode(LOADER)
+                throwaway_pd, _bump = find_program_address(
+                    [throwaway_kp.pubkey], loader)
+                throwaway_pd_addr = chain.b58encode(throwaway_pd)
+                _lamports, space_before = _account_state(
+                    url, throwaway_pd_addr)
+                sig, status = _send(url, payer, [payer], [
+                    extend_program_instruction(
+                        throwaway_kp, payer.pubkey, 10240)])
+                extend_step = {"step": "extendProgram", "sig": sig,
+                               "err": status.get("err")}
+                _lamports, space_after = _account_state(
+                    url, throwaway_pd_addr)
+                payer_before, _space = _account_state(
+                    url, payer.address)
+                sig, status = _send(url, payer, [payer], [
+                    close_instruction(throwaway_pd, payer.pubkey,
+                                      payer.pubkey,
+                                      program_kp=throwaway_kp)])
+                close_step = {"step": "closeProgramData",
+                              "sig": sig, "err": status.get("err")}
+                pd_lamports_after, pd_space_after = _account_state(
+                    url, throwaway_pd_addr)
+                payer_after, _space = _account_state(
+                    url, payer.address)
+                close_buffer_kp, _close_buffer_steps = write_buffer(
+                    url, payer, b"\x7fELF")
+                sig, status = _send(url, payer, [payer, mallory], [
+                    close_instruction(close_buffer_kp.pubkey,
+                                      payer.pubkey, mallory.pubkey)])
+                close_refusal_step = {
+                    "step": "closeBufferWrongAuthority", "sig": sig,
+                    "err": status.get("err")}
+                sig, status = _send(url, payer, [payer], [
+                    close_instruction(close_buffer_kp.pubkey,
+                                      payer.pubkey, payer.pubkey)])
+                close_buffer_step = {"step": "closeBuffer",
+                                     "sig": sig,
+                                     "err": status.get("err")}
+                buffer_lamports_after, _space = _account_state(
+                    url, close_buffer_kp.address)
+                loader_completion = {
+                    "throwaway_program_id": throwaway_kp.address,
+                    "deploy_err": next(
+                        (s["err"] for s in throwaway_steps
+                         if s["err"] is not None), None),
+                    "extend": extend_step,
+                    "programdata_space_before": space_before,
+                    "programdata_space_after_extend": space_after,
+                    "extend_grew_space": space_after
+                        == space_before + 10240,
+                    "close_programdata": close_step,
+                    "programdata_lamports_after_close":
+                        pd_lamports_after,
+                    "programdata_space_after_close": pd_space_after,
+                    "recipient_lamports_delta":
+                        payer_after - payer_before,
+                    "close_buffer_wrong_authority":
+                        close_refusal_step,
+                    "close_buffer": close_buffer_step,
+                    "buffer_lamports_after_close":
+                        buffer_lamports_after,
+                    "note": "extend and close exercised on a "
+                            "throwaway program; the main lifecycle "
+                            "program ends immutable. ExtendProgram "
+                            "is current loader behavior; a future "
+                            "gate removes it and Upgrade "
+                            "auto-resizes, so the claim is "
+                            "observed behavior on this backend, "
+                            "not a permanent interface promise",
+                }
+                # Pinned real Memo, SPL Token, SPL Token-2022,
+                # Associated Token, and Address Lookup Table
+                # ELFs, preloaded at their canonical ids at
+                # validator start, executed and tied back. Each
+                # ATA leg creates the associated account for the
+                # mint its token leg initialized, so its CPI into
+                # that token program runs against live token
+                # state.
+                # Per-transaction evidence where the backend
+                # provides it: slot, fee, compute units, log tail
+                # from getTransaction at confirmed commitment.
+                # Fetched before the token legs run: a long run
+                # outlives the validator's transaction history
+                # window, and the earliest lifecycle signatures
+                # stop resolving by the end.
+                evidence_sigs = {}
+                for step_list in (steps, life_steps, refusal_steps,
+                                  enforcement_steps):
+                    for entry in step_list:
+                        if entry.get("sig"):
+                            evidence_sigs[entry["step"]] = \
+                                entry["sig"]
+                evidence_sigs["extendProgram"] = extend_step["sig"]
+                evidence_sigs["closeProgramData"] = \
+                    close_step["sig"]
+                tx_evidence = {
+                    name: _tx_evidence(url, sig)
+                    for name, sig in evidence_sigs.items()}
             preload = (
                 "surfpool surfnet_setAccount cheatcode"
                 if backend == "surfpool" else
                 "agave genesis --bpf-program")
-            memo = _memo_leg(url, payer)
-            memo["preload"] = preload
-            token, mint_pubkey = _token_leg(url, payer)
-            token["preload"] = preload
-            token_2022, mint_2022_pubkey = _token_leg(
-                url, payer,
-                program_id=behavior.TOKEN_2022_PROGRAM_ID,
-                fixture=TOKEN_2022_FIXTURE,
-                pin=TOKEN_2022_ELF_SHA256,
-                label="SPL Token-2022",
-                receipt_label="local validator pinned SPL "
-                              "Token-2022 (preload)",
-                mainnet_note="on mainnet the program sits "
-                             "under the upgradeable loader "
-                             "with a live upgrade authority "
-                             "(receipt spl-token-2022-2026-"
-                             "12-26-behavior), so the local "
-                             "no-authority read is the "
-                             "preload wrapping, not mainnet "
-                             "immutability")
-            token_2022["preload"] = preload
-            associated_token = _ata_leg(url, payer, mint_pubkey)
-            associated_token["preload"] = preload
-            ata_2022 = _ata_leg(
-                url, payer, mint_2022_pubkey,
-                behavior.TOKEN_2022_PROGRAM_ID)
-            ata_2022["preload"] = preload
-            recover_nested = _recover_nested_leg(url, payer)
-            recover_nested["preload"] = preload
-            recover_nested_2022 = _recover_nested_leg(
-                url, payer, behavior.TOKEN_2022_PROGRAM_ID)
-            recover_nested_2022["preload"] = preload
-            multisig = _multisig_leg(url, payer)
-            multisig["preload"] = preload
-            multisig_2022 = _multisig_leg(
-                url, payer, behavior.TOKEN_2022_PROGRAM_ID)
-            multisig_2022["preload"] = preload
-            multisig_authority = _multisig_authority_leg(
-                url, payer)
-            multisig_authority["preload"] = preload
-            multisig_authority_2022 = \
-                _multisig_authority_leg(
+            if "memo" in selected:
+                memo = _memo_leg(url, payer)
+                memo["preload"] = preload
+            if "token" in selected:
+                token, mint_pubkey = _token_leg(url, payer)
+                token["preload"] = preload
+            if "token_2022" in selected:
+                token_2022, mint_2022_pubkey = _token_leg(
                     url, payer,
+                    program_id=behavior.TOKEN_2022_PROGRAM_ID,
+                    fixture=TOKEN_2022_FIXTURE,
+                    pin=TOKEN_2022_ELF_SHA256,
+                    label="SPL Token-2022",
+                    receipt_label="local validator pinned SPL "
+                                  "Token-2022 (preload)",
+                    mainnet_note="on mainnet the program sits "
+                                 "under the upgradeable loader "
+                                 "with a live upgrade authority "
+                                 "(receipt spl-token-2022-2026-"
+                                 "12-26-behavior), so the local "
+                                 "no-authority read is the "
+                                 "preload wrapping, not mainnet "
+                                 "immutability")
+                token_2022["preload"] = preload
+            if "associated_token" in selected:
+                associated_token = _ata_leg(url, payer, mint_pubkey)
+                associated_token["preload"] = preload
+            if "associated_token_2022" in selected:
+                ata_2022 = _ata_leg(
+                    url, payer, mint_2022_pubkey,
                     behavior.TOKEN_2022_PROGRAM_ID)
-            multisig_authority_2022["preload"] = preload
-            multisig_delegate_close = \
-                _multisig_delegate_close_leg(url, payer)
-            multisig_delegate_close["preload"] = preload
-            multisig_delegate_close_2022 = \
-                _multisig_delegate_close_leg(
-                    url, payer,
-                    behavior.TOKEN_2022_PROGRAM_ID)
-            multisig_delegate_close_2022["preload"] = preload
-            multisig_owner_delegate = \
-                _multisig_owner_delegate_leg(url, payer)
-            multisig_owner_delegate["preload"] = preload
-            multisig_owner_delegate_2022 = \
-                _multisig_owner_delegate_leg(
-                    url, payer,
-                    behavior.TOKEN_2022_PROGRAM_ID)
-            multisig_owner_delegate_2022["preload"] = preload
-            multisig_set_authority = \
-                _multisig_set_authority_leg(url, payer)
-            multisig_set_authority["preload"] = preload
-            multisig_set_authority_2022 = \
-                _multisig_set_authority_leg(
-                    url, payer,
-                    behavior.TOKEN_2022_PROGRAM_ID)
-            multisig_set_authority_2022["preload"] = preload
-            multisig_checked_burn = \
-                _multisig_checked_burn_leg(url, payer)
-            multisig_checked_burn["preload"] = preload
-            multisig_checked_burn_2022 = \
-                _multisig_checked_burn_leg(
-                    url, payer,
-                    behavior.TOKEN_2022_PROGRAM_ID)
-            multisig_checked_burn_2022["preload"] = preload
-            multisig_delegate_burn = \
-                _multisig_delegate_burn_leg(url, payer)
-            multisig_delegate_burn["preload"] = preload
-            multisig_delegate_burn_2022 = \
-                _multisig_delegate_burn_leg(
-                    url, payer,
-                    behavior.TOKEN_2022_PROGRAM_ID)
-            multisig_delegate_burn_2022["preload"] = preload
-            multisig_native = _multisig_native_leg(url, payer)
-            multisig_native["preload"] = preload
-            multisig_native_2022 = _multisig_native_leg(
-                url, payer, behavior.TOKEN_2022_PROGRAM_ID)
-            multisig_native_2022["preload"] = preload
-            multisig_init_shapes = \
-                _multisig_init_shapes_leg(url, payer)
-            multisig_init_shapes["preload"] = preload
-            multisig_init_shapes_2022 = \
-                _multisig_init_shapes_leg(
-                    url, payer,
-                    behavior.TOKEN_2022_PROGRAM_ID)
-            multisig_init_shapes_2022["preload"] = preload
-            multisig_account_init = \
-                _multisig_account_init_leg(url, payer)
-            multisig_account_init["preload"] = preload
-            multisig_account_init_2022 = \
-                _multisig_account_init_leg(
-                    url, payer,
-                    behavior.TOKEN_2022_PROGRAM_ID)
-            multisig_account_init_2022["preload"] = preload
-            multisig_mint_init = \
-                _multisig_mint_init_leg(url, payer)
-            multisig_mint_init["preload"] = preload
-            multisig_mint_init_2022 = \
-                _multisig_mint_init_leg(
-                    url, payer,
-                    behavior.TOKEN_2022_PROGRAM_ID)
-            multisig_mint_init_2022["preload"] = preload
-            multisig_query = _multisig_query_leg(url, payer)
-            multisig_query["preload"] = preload
-            multisig_query_2022 = _multisig_query_leg(
-                url, payer, behavior.TOKEN_2022_PROGRAM_ID)
-            multisig_query_2022["preload"] = preload
-            lookup_table = _lookup_table_leg(url, payer)
-            lookup_table["preload"] = preload
-            v0_lookup_table = _v0_lookup_leg(url, payer)
-            lifecycle = {
-                "variant_note": "same-length variant ELF, one "
-                                "log-string byte changed; stands "
-                                "in for a new build",
-                "variant_elf_sha256": variant_sha,
-                "steps": life_steps,
-                "upgraded_elf_sha256":
-                    upgraded.get("bytecode_sha256"),
-                "receipt_stale_after_upgrade":
-                    upgraded.get("bytecode_sha256") != elf_sha
-                    and upgraded.get("bytecode_sha256")
-                    == variant_sha,
-                "authority_after_rotation":
-                    rotated.get("upgrade_authority"),
-                "receipt_stale_after_rotation":
-                    rotated.get("upgrade_authority")
-                    not in (None, payer.address),
-                "final_upgrade_authority":
-                    final.get("upgrade_authority"),
-                "immutable_at_end":
-                    final.get("upgrade_authority") is None
-                    and final.get("bytecode_sha256")
-                    == variant_sha,
-                "receipt_verdicts": receipt_verdicts,
-                "receipt_verdict_sequence": [
-                    v["verdict"] for v in receipt_verdicts],
-                "final_receipt_authority":
-                    receipt3["program"]["upgrade_authority"],
-                "enforcement_steps": enforcement_steps,
-                "upgrade_after_immutable_rejected":
-                    enforcement_steps[0]["err"] is None
-                    and enforcement_steps[1]["err"] is not None,
-                "elf_unchanged_after_rejected_upgrade":
-                    after_rejected.get("upgrade_authority")
-                    is None
-                    and after_rejected.get("bytecode_sha256")
-                    == variant_sha,
-                "refusal_steps": refusal_steps,
-                "refusals_all_rejected": all(
-                    s["err"] is not None
-                    for s in refusal_steps
-                    if s["step"] != "malloryBuffer")
-                    and refusal_steps[3]["err"] is None,
-                "unchanged_after_refusals":
-                    unchanged.get("bytecode_sha256") == elf_sha
-                    and unchanged.get("upgrade_authority")
-                    == payer.address,
-                "receipt_fresh_after_refusals":
-                    refusal_receipt["verdict"] == "fresh",
-                "loader_completion": loader_completion,
-                "tx_evidence": tx_evidence,
-            }
-            return {
+                ata_2022["preload"] = preload
+            if "associated_token_recover_nested" in selected:
+                recover_nested = _recover_nested_leg(url, payer)
+                recover_nested["preload"] = preload
+            if "associated_token_recover_nested_2022" in selected:
+                recover_nested_2022 = _recover_nested_leg(
+                    url, payer, behavior.TOKEN_2022_PROGRAM_ID)
+                recover_nested_2022["preload"] = preload
+            if "token_multisig" in selected:
+                multisig = _multisig_leg(url, payer)
+                multisig["preload"] = preload
+            if "token_2022_multisig" in selected:
+                multisig_2022 = _multisig_leg(
+                    url, payer, behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_2022["preload"] = preload
+            if "token_multisig_authority" in selected:
+                multisig_authority = _multisig_authority_leg(
+                    url, payer)
+                multisig_authority["preload"] = preload
+            if "token_2022_multisig_authority" in selected:
+                multisig_authority_2022 = \
+                    _multisig_authority_leg(
+                        url, payer,
+                        behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_authority_2022["preload"] = preload
+            if "token_multisig_delegate_close" in selected:
+                multisig_delegate_close = \
+                    _multisig_delegate_close_leg(url, payer)
+                multisig_delegate_close["preload"] = preload
+            if "token_2022_multisig_delegate_close" in selected:
+                multisig_delegate_close_2022 = \
+                    _multisig_delegate_close_leg(
+                        url, payer,
+                        behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_delegate_close_2022["preload"] = preload
+            if "token_multisig_owner_delegate" in selected:
+                multisig_owner_delegate = \
+                    _multisig_owner_delegate_leg(url, payer)
+                multisig_owner_delegate["preload"] = preload
+            if "token_2022_multisig_owner_delegate" in selected:
+                multisig_owner_delegate_2022 = \
+                    _multisig_owner_delegate_leg(
+                        url, payer,
+                        behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_owner_delegate_2022["preload"] = preload
+            if "token_multisig_set_authority" in selected:
+                multisig_set_authority = \
+                    _multisig_set_authority_leg(url, payer)
+                multisig_set_authority["preload"] = preload
+            if "token_2022_multisig_set_authority" in selected:
+                multisig_set_authority_2022 = \
+                    _multisig_set_authority_leg(
+                        url, payer,
+                        behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_set_authority_2022["preload"] = preload
+            if "token_multisig_checked_burn" in selected:
+                multisig_checked_burn = \
+                    _multisig_checked_burn_leg(url, payer)
+                multisig_checked_burn["preload"] = preload
+            if "token_2022_multisig_checked_burn" in selected:
+                multisig_checked_burn_2022 = \
+                    _multisig_checked_burn_leg(
+                        url, payer,
+                        behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_checked_burn_2022["preload"] = preload
+            if "token_multisig_delegate_burn" in selected:
+                multisig_delegate_burn = \
+                    _multisig_delegate_burn_leg(url, payer)
+                multisig_delegate_burn["preload"] = preload
+            if "token_2022_multisig_delegate_burn" in selected:
+                multisig_delegate_burn_2022 = \
+                    _multisig_delegate_burn_leg(
+                        url, payer,
+                        behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_delegate_burn_2022["preload"] = preload
+            if "token_multisig_native" in selected:
+                multisig_native = _multisig_native_leg(url, payer)
+                multisig_native["preload"] = preload
+            if "token_2022_multisig_native" in selected:
+                multisig_native_2022 = _multisig_native_leg(
+                    url, payer, behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_native_2022["preload"] = preload
+            if "token_multisig_init_shapes" in selected:
+                multisig_init_shapes = \
+                    _multisig_init_shapes_leg(url, payer)
+                multisig_init_shapes["preload"] = preload
+            if "token_2022_multisig_init_shapes" in selected:
+                multisig_init_shapes_2022 = \
+                    _multisig_init_shapes_leg(
+                        url, payer,
+                        behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_init_shapes_2022["preload"] = preload
+            if "token_multisig_account_init" in selected:
+                multisig_account_init = \
+                    _multisig_account_init_leg(url, payer)
+                multisig_account_init["preload"] = preload
+            if "token_2022_multisig_account_init" in selected:
+                multisig_account_init_2022 = \
+                    _multisig_account_init_leg(
+                        url, payer,
+                        behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_account_init_2022["preload"] = preload
+            if "token_multisig_mint_init" in selected:
+                multisig_mint_init = \
+                    _multisig_mint_init_leg(url, payer)
+                multisig_mint_init["preload"] = preload
+            if "token_2022_multisig_mint_init" in selected:
+                multisig_mint_init_2022 = \
+                    _multisig_mint_init_leg(
+                        url, payer,
+                        behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_mint_init_2022["preload"] = preload
+            if "token_multisig_query" in selected:
+                multisig_query = _multisig_query_leg(url, payer)
+                multisig_query["preload"] = preload
+            if "token_2022_multisig_query" in selected:
+                multisig_query_2022 = _multisig_query_leg(
+                    url, payer, behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_query_2022["preload"] = preload
+            if "token_multisig_data_shapes" in selected:
+                multisig_data_shapes = \
+                    _multisig_data_shapes_leg(url, payer)
+                multisig_data_shapes["preload"] = preload
+            if "token_2022_multisig_data_shapes" in selected:
+                multisig_data_shapes_2022 = \
+                    _multisig_data_shapes_leg(
+                        url, payer,
+                        behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_data_shapes_2022["preload"] = preload
+            if "address_lookup_table" in selected:
+                lookup_table = _lookup_table_leg(url, payer)
+                lookup_table["preload"] = preload
+            if "v0_lookup_table" in selected:
+                v0_lookup_table = _v0_lookup_leg(url, payer)
+            if "lifecycle" in selected:
+                lifecycle = {
+                    "variant_note": "same-length variant ELF, one "
+                                    "log-string byte changed; stands "
+                                    "in for a new build",
+                    "variant_elf_sha256": variant_sha,
+                    "steps": life_steps,
+                    "upgraded_elf_sha256":
+                        upgraded.get("bytecode_sha256"),
+                    "receipt_stale_after_upgrade":
+                        upgraded.get("bytecode_sha256") != elf_sha
+                        and upgraded.get("bytecode_sha256")
+                        == variant_sha,
+                    "authority_after_rotation":
+                        rotated.get("upgrade_authority"),
+                    "receipt_stale_after_rotation":
+                        rotated.get("upgrade_authority")
+                        not in (None, payer.address),
+                    "final_upgrade_authority":
+                        final.get("upgrade_authority"),
+                    "immutable_at_end":
+                        final.get("upgrade_authority") is None
+                        and final.get("bytecode_sha256")
+                        == variant_sha,
+                    "receipt_verdicts": receipt_verdicts,
+                    "receipt_verdict_sequence": [
+                        v["verdict"] for v in receipt_verdicts],
+                    "final_receipt_authority":
+                        receipt3["program"]["upgrade_authority"],
+                    "enforcement_steps": enforcement_steps,
+                    "upgrade_after_immutable_rejected":
+                        enforcement_steps[0]["err"] is None
+                        and enforcement_steps[1]["err"] is not None,
+                    "elf_unchanged_after_rejected_upgrade":
+                        after_rejected.get("upgrade_authority")
+                        is None
+                        and after_rejected.get("bytecode_sha256")
+                        == variant_sha,
+                    "refusal_steps": refusal_steps,
+                    "refusals_all_rejected": all(
+                        s["err"] is not None
+                        for s in refusal_steps
+                        if s["step"] != "malloryBuffer")
+                        and refusal_steps[3]["err"] is None,
+                    "unchanged_after_refusals":
+                        unchanged.get("bytecode_sha256") == elf_sha
+                        and unchanged.get("upgrade_authority")
+                        == payer.address,
+                    "receipt_fresh_after_refusals":
+                        refusal_receipt["verdict"] == "fresh",
+                    "loader_completion": loader_completion,
+                    "tx_evidence": tx_evidence,
+                }
+            result = {
                 "level": "test-validator",
                 "backend": backend,
+                "legs_run": list(selected),
                 "labels": [
                     ("local Surfpool offline only, LiteSVM-based; "
                      "not Agave validator consensus"
@@ -11156,87 +12068,42 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 ],
                 "validator_version": version,
                 "rpc_url": url,
-                "slot": slot,
-                "program_id": program_id,
                 "deployer": payer.address,
                 "elf_sha256_checked_in": elf_sha,
                 "elf_bytes": len(elf),
                 "sbpf_version": sbpf_version,
-                "deploy_steps": deploy_steps,
-                "steps": steps,
-                "channel": channel,
-                "channel_owner": acct["owner"],
-                "receipt": {
-                    "tie": tie,
-                    "programdata": info.get("programdata"),
-                    "deployed_slot": info.get("deployed_slot"),
-                    "upgrade_authority":
-                        info.get("upgrade_authority"),
-                    "authority_is_deployer":
-                        info.get("upgrade_authority")
-                        == payer.address,
-                    "deployed_elf_sha256":
-                        info.get("bytecode_sha256"),
-                    "deployed_elf_len": info.get("bytecode_len"),
-                    "elf_hash_matches": tie["verdict"] == "match",
-                },
-                "lifecycle": lifecycle,
-                "memo": memo,
-                "token": token,
-                "token_2022": token_2022,
-                "associated_token": associated_token,
-                "associated_token_2022": ata_2022,
-                "associated_token_recover_nested":
-                    recover_nested,
-                "associated_token_recover_nested_2022":
-                    recover_nested_2022,
-                "token_multisig": multisig,
-                "token_2022_multisig": multisig_2022,
-                "token_multisig_authority":
-                    multisig_authority,
-                "token_2022_multisig_authority":
-                    multisig_authority_2022,
-                "token_multisig_delegate_close":
-                    multisig_delegate_close,
-                "token_2022_multisig_delegate_close":
-                    multisig_delegate_close_2022,
-                "token_multisig_owner_delegate":
-                    multisig_owner_delegate,
-                "token_2022_multisig_owner_delegate":
-                    multisig_owner_delegate_2022,
-                "token_multisig_set_authority":
-                    multisig_set_authority,
-                "token_2022_multisig_set_authority":
-                    multisig_set_authority_2022,
-                "token_multisig_checked_burn":
-                    multisig_checked_burn,
-                "token_2022_multisig_checked_burn":
-                    multisig_checked_burn_2022,
-                "token_multisig_delegate_burn":
-                    multisig_delegate_burn,
-                "token_2022_multisig_delegate_burn":
-                    multisig_delegate_burn_2022,
-                "token_multisig_native": multisig_native,
-                "token_2022_multisig_native":
-                    multisig_native_2022,
-                "token_multisig_init_shapes":
-                    multisig_init_shapes,
-                "token_2022_multisig_init_shapes":
-                    multisig_init_shapes_2022,
-                "token_multisig_account_init":
-                    multisig_account_init,
-                "token_2022_multisig_account_init":
-                    multisig_account_init_2022,
-                "token_multisig_mint_init":
-                    multisig_mint_init,
-                "token_2022_multisig_mint_init":
-                    multisig_mint_init_2022,
-                "token_multisig_query": multisig_query,
-                "token_2022_multisig_query":
-                    multisig_query_2022,
-                "address_lookup_table": lookup_table,
-                "v0_lookup_table": v0_lookup_table,
             }
+            if "lifecycle" in selected:
+                result.update({
+                    "slot": slot,
+                    "program_id": program_id,
+                    "deploy_steps": deploy_steps,
+                    "steps": steps,
+                    "channel": channel,
+                    "channel_owner": acct["owner"],
+                    "receipt": {
+                        "tie": tie,
+                        "programdata": info.get("programdata"),
+                        "deployed_slot":
+                            info.get("deployed_slot"),
+                        "upgrade_authority":
+                            info.get("upgrade_authority"),
+                        "authority_is_deployer":
+                            info.get("upgrade_authority")
+                            == payer.address,
+                        "deployed_elf_sha256":
+                            info.get("bytecode_sha256"),
+                        "deployed_elf_len":
+                            info.get("bytecode_len"),
+                        "elf_hash_matches":
+                            tie["verdict"] == "match",
+                    },
+                    "lifecycle": lifecycle,
+                })
+            for name, var in LEG_RESULT_VARS.items():
+                if name in selected:
+                    result[name] = locals()[var]
+            return result
         finally:
             proc.terminate()
             try:
@@ -13087,6 +13954,171 @@ def _multisig_query_leg_ok(
         and acct.get("owner") == leg.get("multisig_account"))
 
 
+def _multisig_data_shapes_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig data-shapes leg
+    against one token program. Pure. Both programs
+    refuse empty data, unknown tags, and truncated
+    fields with every watched account unchanged; they
+    diverge on trailing bytes after exact data, which
+    the SPL bytes ignore on every sampled instruction
+    while the Token-2022 bytes refuse after the
+    amount-carrying instructions yet ignore after the
+    tag-only and authority ones, so the delegate
+    follow-ups land on opposite sides and the final
+    supply and balances differ, while both end with
+    the mint authority cleared, the close account
+    closed, and its rent moved."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    trail = not is_2022
+    mint = leg.get("mint_decoded") or {}
+    src = leg.get("src_decoded") or {}
+    dst = leg.get("dst_decoded") or {}
+    two = ["member_a", "member_b"]
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("src_owner")
+            == leg.get("multisig_account")
+        and leg.get("src_amount_before")
+            == MULTISIG_DATA_SHAPES_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == MULTISIG_DATA_SHAPES_DST_AMOUNT_BEFORE
+        and [c.get("label") for c in cases] == [
+            "empty-data-transfer-checked",
+            "unknown-tag-99-transfer-checked",
+            "unknown-tag-255-transfer-checked",
+            "transfer-checked-tag-only",
+            "transfer-checked-truncated-amount",
+            "transfer-checked-missing-decimals",
+            "transfer-plain-truncated-amount",
+            "mint-to-truncated-amount",
+            "approve-truncated-amount",
+            "approve-checked-missing-decimals",
+            "burn-truncated-amount",
+            "set-authority-truncated-new-authority",
+            "set-authority-invalid-type",
+            "set-authority-invalid-coption-tag",
+            "freeze-empty-data",
+            "revoke-empty-data",
+            "close-empty-data",
+            "transfer-checked-trailing-byte",
+            "transfer-checked-trailing-32-bytes",
+            "transfer-plain-trailing-byte",
+            "mint-to-trailing-byte",
+            "mint-to-checked-trailing-byte",
+            "approve-trailing-byte",
+            "approve-checked-trailing-byte",
+            "delegate-transfer-after-trailing-approves",
+            "revoke-trailing-byte",
+            "delegate-transfer-after-trailing-revoke",
+            "freeze-trailing-byte",
+            "thaw-after-trailing-freeze",
+            "burn-trailing-byte",
+            "burn-checked-trailing-byte",
+            "set-mint-authority-trailing-byte",
+            "mint-by-former-multisig-after-trailing-rotation",
+            "mint-by-new-authority-after-trailing-rotation",
+            "clear-mint-authority-trailing-byte",
+            "mint-after-trailing-clear",
+            "close-trailing-byte",
+            "close-after-trailing-close"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, False, False,
+            False, False, False, False, False,
+            False, False, False, False, False,
+            False, False, trail, trail, trail,
+            trail, trail, trail, trail, trail,
+            True, False, True, True, trail,
+            trail, True, False, True, True,
+            False, True, False]
+        and [c.get("error_kind") for c in cases] == [
+            "Custom", "Custom", "NotEnoughAccountKeys",
+            "InvalidInstructionData" if is_2022
+            else "Custom",
+            "InvalidInstructionData" if is_2022
+            else "Custom",
+            "InvalidInstructionData" if is_2022
+            else "Custom",
+            "InvalidInstructionData" if is_2022
+            else "Custom",
+            "InvalidInstructionData" if is_2022
+            else "Custom",
+            "InvalidInstructionData" if is_2022
+            else "Custom",
+            "InvalidInstructionData" if is_2022
+            else "Custom",
+            "InvalidInstructionData" if is_2022
+            else "Custom",
+            "InvalidInstructionData" if is_2022
+            else "Custom",
+            "Custom",
+            "InvalidInstructionData" if is_2022
+            else "Custom",
+            "Custom", "Custom", "Custom",
+            "InvalidInstructionData" if is_2022 else None,
+            "InvalidInstructionData" if is_2022 else None,
+            "InvalidInstructionData" if is_2022 else None,
+            "InvalidInstructionData" if is_2022 else None,
+            "InvalidInstructionData" if is_2022 else None,
+            "InvalidInstructionData" if is_2022 else None,
+            "InvalidInstructionData" if is_2022 else None,
+            "Custom" if is_2022 else None,
+            None, "Custom", None, None,
+            "InvalidInstructionData" if is_2022 else None,
+            "InvalidInstructionData" if is_2022 else None,
+            None, "Custom", None, None, "Custom", None,
+            "IncorrectProgramId" if is_2022
+            else "InvalidAccountData"]
+        and [c.get("signers") for c in cases] == (
+            [two] * 24 + [["delegate"], two, ["delegate"],
+                          two, two, two, two, two, two,
+                          ["new_authority"],
+                          ["new_authority"],
+                          ["new_authority"],
+                          two, two])
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 6
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and leg.get("supply_after")
+            == (1_000_229 if is_2022 else 1_001_229)
+        and leg.get("src_amount_after")
+            == (1_000_222 if is_2022 else 965_766)
+        and leg.get("dst_amount_after")
+            == (MULTISIG_DATA_SHAPES_DST_AMOUNT_BEFORE
+                if is_2022 else 35_463)
+        and leg.get("mint_authority_after") is None
+        and leg.get("close_closed") is True
+        and leg.get("rent_destination_lamports_delta")
+            == leg.get("close_lamports_before_close") > 0
+        and mint.get("supply") == leg.get("supply_after")
+        and mint.get("mint_authority")
+            == leg.get("mint_authority_after")
+        and mint.get("freeze_authority")
+            == leg.get("multisig_account")
+        and src.get("amount") == leg.get("src_amount_after")
+        and src.get("state") == 1
+        and src.get("owner") == leg.get("multisig_account")
+        and src.get("delegate") is None
+        and src.get("delegated_amount") == 0
+        and dst.get("amount") == leg.get("dst_amount_after")
+        and dst.get("owner") == leg.get("dst_owner"))
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -13153,178 +14185,208 @@ def _v0_lookup_leg_ok(leg):
         and leg.get("unchanged_after_out_of_range"))
 
 
-def main():
-    out = run()
-    print(json.dumps(out, indent=2))
+
+def _lifecycle_ok(out):
+    """Main-gate shape for the lifecycle core. Pure."""
     life = out.get("lifecycle") or {}
-    memo = out.get("memo") or {}
-    token = out.get("token") or {}
-    ata = out.get("associated_token") or {}
-    token_2022 = out.get("token_2022") or {}
-    ata_2022 = out.get("associated_token_2022") or {}
-    recover_nested = out.get(
-        "associated_token_recover_nested") or {}
-    recover_nested_2022 = out.get(
-        "associated_token_recover_nested_2022") or {}
-    multisig = out.get("token_multisig") or {}
-    multisig_2022 = out.get("token_2022_multisig") or {}
-    multisig_authority = out.get(
-        "token_multisig_authority") or {}
-    multisig_authority_2022 = out.get(
-        "token_2022_multisig_authority") or {}
-    multisig_delegate_close = out.get(
-        "token_multisig_delegate_close") or {}
-    multisig_delegate_close_2022 = out.get(
-        "token_2022_multisig_delegate_close") or {}
-    multisig_owner_delegate = out.get(
-        "token_multisig_owner_delegate") or {}
-    multisig_owner_delegate_2022 = out.get(
-        "token_2022_multisig_owner_delegate") or {}
-    multisig_set_authority = out.get(
-        "token_multisig_set_authority") or {}
-    multisig_set_authority_2022 = out.get(
-        "token_2022_multisig_set_authority") or {}
-    multisig_checked_burn = out.get(
-        "token_multisig_checked_burn") or {}
-    multisig_checked_burn_2022 = out.get(
-        "token_2022_multisig_checked_burn") or {}
-    multisig_delegate_burn = out.get(
-        "token_multisig_delegate_burn") or {}
-    multisig_delegate_burn_2022 = out.get(
-        "token_2022_multisig_delegate_burn") or {}
-    multisig_native = out.get("token_multisig_native") or {}
-    multisig_native_2022 = out.get(
-        "token_2022_multisig_native") or {}
-    multisig_init_shapes = out.get(
-        "token_multisig_init_shapes") or {}
-    multisig_init_shapes_2022 = out.get(
-        "token_2022_multisig_init_shapes") or {}
-    multisig_account_init = out.get(
-        "token_multisig_account_init") or {}
-    multisig_account_init_2022 = out.get(
-        "token_2022_multisig_account_init") or {}
-    multisig_mint_init = out.get(
-        "token_multisig_mint_init") or {}
-    multisig_mint_init_2022 = out.get(
-        "token_2022_multisig_mint_init") or {}
-    multisig_query = out.get("token_multisig_query") or {}
-    multisig_query_2022 = out.get(
-        "token_2022_multisig_query") or {}
-    lookup_table = out.get("address_lookup_table") or {}
-    v0_lookup_table = out.get("v0_lookup_table") or {}
-    ok = out.get("level") == "test-validator" \
-        and out["receipt"]["elf_hash_matches"] \
-        and out["receipt"]["authority_is_deployer"] \
-        and all(s["err"] is None for s in out["steps"][:3]) \
-        and out["steps"][3]["err"] is not None \
-        and all(s["err"] is None for s in life.get("steps", [])) \
-        and life.get("receipt_stale_after_upgrade") \
-        and life.get("receipt_stale_after_rotation") \
-        and life.get("immutable_at_end") \
-        and life.get("upgrade_after_immutable_rejected") \
-        and life.get("elf_unchanged_after_rejected_upgrade") \
+    receipt = out.get("receipt") or {}
+    steps = out.get("steps") or []
+    loader = life.get("loader_completion") or {}
+    return bool(
+        receipt.get("elf_hash_matches")
+        and receipt.get("authority_is_deployer")
+        and len(steps) >= 4
+        and all(s["err"] is None for s in steps[:3])
+        and steps[3]["err"] is not None
+        and all(s["err"] is None
+                for s in life.get("steps", []))
+        and life.get("receipt_stale_after_upgrade")
+        and life.get("receipt_stale_after_rotation")
+        and life.get("immutable_at_end")
+        and life.get("upgrade_after_immutable_rejected")
+        and life.get("elf_unchanged_after_rejected_upgrade")
         and life.get("receipt_verdict_sequence") == [
-            "fresh", "stale", "fresh", "stale", "fresh"] \
-        and life.get("final_receipt_authority") is None \
-        and life.get("refusals_all_rejected") \
-        and life.get("unchanged_after_refusals") \
-        and life.get("receipt_fresh_after_refusals") \
-        and (life.get("loader_completion") or {}).get(
-            "extend_grew_space") \
-        and (life.get("loader_completion") or {}).get(
-            "close_programdata", {}).get("err") is None \
-        and (life.get("loader_completion") or {}).get(
-            "programdata_lamports_after_close") == 0 \
-        and (life.get("loader_completion") or {}).get(
-            "close_buffer", {}).get("err") is None \
-        and (life.get("loader_completion") or {}).get(
-            "buffer_lamports_after_close") == 0 \
-        and (life.get("loader_completion") or {}).get(
-            "close_buffer_wrong_authority", {}).get(
-                "err") is not None \
-        and memo.get("fixture_matches_pin") \
-        and memo.get("all_agree") \
-        and len(memo.get("cases", [])) == 8 \
-        and memo.get("tie_verdict") == "match" \
-        and memo.get("receipt_verdict") == "fresh" \
-        and (memo.get("readback") or {}).get(
-            "bytecode_sha256") == memo.get("pin_sha256") \
-        and (memo.get("readback") or {}).get(
-            "upgrade_authority") is None \
-        and _token_leg_ok(token) \
-        and _token_leg_ok(token_2022) \
-        and (token_2022.get("extension") or {}) \
-        and _ata_leg_ok(ata, behavior.TOKEN_PROGRAM_ID) \
-        and _ata_leg_ok(ata_2022,
-                        behavior.TOKEN_2022_PROGRAM_ID) \
-        and _recover_nested_leg_ok(recover_nested) \
-        and _recover_nested_leg_ok(
-            recover_nested_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _multisig_leg_ok(multisig) \
-        and _multisig_leg_ok(
-            multisig_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _multisig_authority_leg_ok(
-            multisig_authority) \
-        and _multisig_authority_leg_ok(
-            multisig_authority_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _multisig_delegate_close_leg_ok(
-            multisig_delegate_close) \
-        and _multisig_delegate_close_leg_ok(
-            multisig_delegate_close_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _multisig_owner_delegate_leg_ok(
-            multisig_owner_delegate) \
-        and _multisig_owner_delegate_leg_ok(
-            multisig_owner_delegate_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _multisig_set_authority_leg_ok(
-            multisig_set_authority) \
-        and _multisig_set_authority_leg_ok(
-            multisig_set_authority_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _multisig_checked_burn_leg_ok(
-            multisig_checked_burn) \
-        and _multisig_checked_burn_leg_ok(
-            multisig_checked_burn_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _multisig_delegate_burn_leg_ok(
-            multisig_delegate_burn) \
-        and _multisig_delegate_burn_leg_ok(
-            multisig_delegate_burn_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _multisig_native_leg_ok(multisig_native) \
-        and _multisig_native_leg_ok(
-            multisig_native_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _multisig_init_shapes_leg_ok(
-            multisig_init_shapes) \
-        and _multisig_init_shapes_leg_ok(
-            multisig_init_shapes_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _multisig_account_init_leg_ok(
-            multisig_account_init) \
-        and _multisig_account_init_leg_ok(
-            multisig_account_init_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _multisig_mint_init_leg_ok(
-            multisig_mint_init) \
-        and _multisig_mint_init_leg_ok(
-            multisig_mint_init_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _multisig_query_leg_ok(multisig_query) \
-        and _multisig_query_leg_ok(
-            multisig_query_2022,
-            behavior.TOKEN_2022_PROGRAM_ID) \
-        and _lookup_table_leg_ok(lookup_table) \
-        and _v0_lookup_leg_ok(v0_lookup_table) \
+            "fresh", "stale", "fresh", "stale", "fresh"]
+        and life.get("final_receipt_authority") is None
+        and life.get("refusals_all_rejected")
+        and life.get("unchanged_after_refusals")
+        and life.get("receipt_fresh_after_refusals")
+        and loader.get("extend_grew_space")
+        and (loader.get("close_programdata") or {}).get(
+            "err") is None
+        and loader.get("programdata_lamports_after_close")
+            == 0
+        and (loader.get("close_buffer") or {}).get(
+            "err") is None
+        and loader.get("buffer_lamports_after_close") == 0
+        and (loader.get("close_buffer_wrong_authority")
+             or {}).get("err") is not None
         and (out.get("backend") != "agave"
              or ((life.get("tx_evidence") or {}).get(
                      "settle", {}).get("compute_units")
-                 or 0) > 0)
-    return 0 if ok else 1
+                 or 0) > 0))
+
+
+def _memo_leg_ok(leg):
+    """Main-gate shape for the Memo leg. Pure."""
+    return bool(
+        leg.get("fixture_matches_pin")
+        and leg.get("all_agree")
+        and len(leg.get("cases", [])) == 8
+        and leg.get("tie_verdict") == "match"
+        and leg.get("receipt_verdict") == "fresh"
+        and (leg.get("readback") or {}).get(
+            "bytecode_sha256") == leg.get("pin_sha256")
+        and (leg.get("readback") or {}).get(
+            "upgrade_authority") is None)
+
+
+def _run_ok(out):
+    """Gate for a run() result: every leg in legs_run
+    must pass its leg gate; legs not run are not
+    required. A full run (legs_run == LEG_NAMES) is
+    gated exactly as before the filter existed. Pure."""
+    if out.get("level") != "test-validator":
+        return False
+    selected = out.get("legs_run") or []
+    if not selected or any(name not in LEG_NAMES
+                            for name in selected):
+        return False
+    token_2022 = behavior.TOKEN_2022_PROGRAM_ID
+    gates = {
+        "lifecycle": lambda: _lifecycle_ok(out),
+        "memo": lambda: _memo_leg_ok(out.get("memo") or {}),
+        "token": lambda: _token_leg_ok(
+            out.get("token") or {}),
+        "token_2022": lambda: _token_leg_ok(
+            out.get("token_2022") or {})
+            and bool((out.get("token_2022") or {}).get(
+                "extension")),
+        "associated_token": lambda: _ata_leg_ok(
+            out.get("associated_token") or {},
+            behavior.TOKEN_PROGRAM_ID),
+        "associated_token_2022": lambda: _ata_leg_ok(
+            out.get("associated_token_2022") or {},
+            token_2022),
+        "associated_token_recover_nested":
+            lambda: _recover_nested_leg_ok(
+                out.get("associated_token_recover_nested")
+                or {}),
+        "associated_token_recover_nested_2022":
+            lambda: _recover_nested_leg_ok(
+                out.get(
+                    "associated_token_recover_nested_2022")
+                or {}, token_2022),
+        "token_multisig": lambda: _multisig_leg_ok(
+            out.get("token_multisig") or {}),
+        "token_2022_multisig": lambda: _multisig_leg_ok(
+            out.get("token_2022_multisig") or {}, token_2022),
+        "token_multisig_authority":
+            lambda: _multisig_authority_leg_ok(
+                out.get("token_multisig_authority") or {}),
+        "token_2022_multisig_authority":
+            lambda: _multisig_authority_leg_ok(
+                out.get("token_2022_multisig_authority")
+                or {}, token_2022),
+        "token_multisig_delegate_close":
+            lambda: _multisig_delegate_close_leg_ok(
+                out.get("token_multisig_delegate_close")
+                or {}),
+        "token_2022_multisig_delegate_close":
+            lambda: _multisig_delegate_close_leg_ok(
+                out.get("token_2022_multisig_delegate_close")
+                or {}, token_2022),
+        "token_multisig_owner_delegate":
+            lambda: _multisig_owner_delegate_leg_ok(
+                out.get("token_multisig_owner_delegate")
+                or {}),
+        "token_2022_multisig_owner_delegate":
+            lambda: _multisig_owner_delegate_leg_ok(
+                out.get("token_2022_multisig_owner_delegate")
+                or {}, token_2022),
+        "token_multisig_set_authority":
+            lambda: _multisig_set_authority_leg_ok(
+                out.get("token_multisig_set_authority")
+                or {}),
+        "token_2022_multisig_set_authority":
+            lambda: _multisig_set_authority_leg_ok(
+                out.get("token_2022_multisig_set_authority")
+                or {}, token_2022),
+        "token_multisig_checked_burn":
+            lambda: _multisig_checked_burn_leg_ok(
+                out.get("token_multisig_checked_burn")
+                or {}),
+        "token_2022_multisig_checked_burn":
+            lambda: _multisig_checked_burn_leg_ok(
+                out.get("token_2022_multisig_checked_burn")
+                or {}, token_2022),
+        "token_multisig_delegate_burn":
+            lambda: _multisig_delegate_burn_leg_ok(
+                out.get("token_multisig_delegate_burn")
+                or {}),
+        "token_2022_multisig_delegate_burn":
+            lambda: _multisig_delegate_burn_leg_ok(
+                out.get("token_2022_multisig_delegate_burn")
+                or {}, token_2022),
+        "token_multisig_native":
+            lambda: _multisig_native_leg_ok(
+                out.get("token_multisig_native") or {}),
+        "token_2022_multisig_native":
+            lambda: _multisig_native_leg_ok(
+                out.get("token_2022_multisig_native") or {},
+                token_2022),
+        "token_multisig_init_shapes":
+            lambda: _multisig_init_shapes_leg_ok(
+                out.get("token_multisig_init_shapes") or {}),
+        "token_2022_multisig_init_shapes":
+            lambda: _multisig_init_shapes_leg_ok(
+                out.get("token_2022_multisig_init_shapes")
+                or {}, token_2022),
+        "token_multisig_account_init":
+            lambda: _multisig_account_init_leg_ok(
+                out.get("token_multisig_account_init")
+                or {}),
+        "token_2022_multisig_account_init":
+            lambda: _multisig_account_init_leg_ok(
+                out.get("token_2022_multisig_account_init")
+                or {}, token_2022),
+        "token_multisig_mint_init":
+            lambda: _multisig_mint_init_leg_ok(
+                out.get("token_multisig_mint_init") or {}),
+        "token_2022_multisig_mint_init":
+            lambda: _multisig_mint_init_leg_ok(
+                out.get("token_2022_multisig_mint_init")
+                or {}, token_2022),
+        "token_multisig_query":
+            lambda: _multisig_query_leg_ok(
+                out.get("token_multisig_query") or {}),
+        "token_2022_multisig_query":
+            lambda: _multisig_query_leg_ok(
+                out.get("token_2022_multisig_query") or {},
+                token_2022),
+        "token_multisig_data_shapes":
+            lambda: _multisig_data_shapes_leg_ok(
+                out.get("token_multisig_data_shapes") or {}),
+        "token_2022_multisig_data_shapes":
+            lambda: _multisig_data_shapes_leg_ok(
+                out.get("token_2022_multisig_data_shapes")
+                or {}, token_2022),
+        "address_lookup_table": lambda: _lookup_table_leg_ok(
+            out.get("address_lookup_table") or {}),
+        "v0_lookup_table": lambda: _v0_lookup_leg_ok(
+            out.get("v0_lookup_table") or {}),
+    }
+    return all(gates[name]() for name in selected)
+
+
+def main():
+    try:
+        out = run()
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(out, indent=2))
+    return 0 if _run_ok(out) else 1
 
 
 if __name__ == "__main__":

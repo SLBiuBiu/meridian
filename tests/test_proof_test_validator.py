@@ -5,6 +5,7 @@ import os
 import struct
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "proof"))
@@ -4838,6 +4839,229 @@ class TransactionShapeTest(unittest.TestCase):
                     **spl["acct_decoded"],
                     "amount": 1234566}}))
 
+    def _multisig_data_shapes_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "multisig", "mint", "src", "dst",
+                 "close_acct", "rent_destination",
+                 "delegate", "new_authority")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=181)}
+
+    def test_multisig_data_shapes_case_shapes(self):
+        addresses = self._multisig_data_shapes_addresses()
+        cases = test_validator.multisig_data_shapes_cases(
+            addresses)
+        self.assertEqual(len(cases), 38)
+        # The first seventeen are refused by both
+        # programs; the trailing-byte forms then succeed
+        # under SPL, follow-ups included, except the
+        # delegate spend after the trailing revoke, the
+        # mint by the former multisig, the mint after
+        # the trailing clear, and the second close.
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False] * 17 + [True] * 9 + [False]
+            + [True] * 5 + [False, True, True, False,
+                            True, False])
+        token_key = chain.b58decode(
+            behavior.TOKEN_PROGRAM_ID)
+        # Empty and unknown-tag data keep the succeeding
+        # transfer-checked account list untouched: only
+        # the data bytes differ.
+        self.assertEqual(cases[0][1][0], token_key)
+        self.assertEqual(cases[0][1][2], b"")
+        self.assertEqual(cases[0][1][1], cases[17][1][1])
+        self.assertEqual(cases[1][1][2][0], 99)
+        self.assertEqual(cases[2][1][2][0], 255)
+        self.assertEqual(cases[1][1][2][1:],
+                         cases[17][1][2][1:-1])
+        # Truncated forms keep a prefix of the exact
+        # data; the missing-decimals form drops exactly
+        # the last byte.
+        self.assertEqual(cases[3][1][2], bytes([12]))
+        self.assertEqual(
+            cases[5][1][2],
+            bytes([12]) + struct.pack("<Q", 1000))
+        self.assertEqual(
+            cases[17][1][2],
+            bytes([12]) + struct.pack("<Q", 1000)
+            + bytes([behavior.DECIMALS, 0]))
+        self.assertEqual(
+            cases[18][1][2],
+            bytes([12]) + struct.pack("<Q", 2000)
+            + bytes([behavior.DECIMALS]) + bytes(32))
+        # Invalid authority type and COption tag are
+        # single-byte faults in otherwise exact data.
+        self.assertEqual(cases[12][1][2], bytes([6, 99, 0]))
+        self.assertEqual(
+            cases[13][1][2],
+            bytes([6, 0, 2]) + addresses["new_authority"])
+        # The model ends with the mint authority cleared
+        # by the trailing clear and the close account
+        # closed by the trailing close.
+        final = cases[-1][5]
+        self.assertEqual(final["supply"], 1001229)
+        self.assertEqual(final["src_amount"], 965766)
+        self.assertEqual(final["dst_amount"], 35463)
+        self.assertIsNone(final["mint_authority"])
+        self.assertTrue(final["mint_authority_stale"])
+        self.assertTrue(final["close_closed"])
+        self.assertFalse(final["delegate"])
+        self.assertTrue(final["delegate_stale"])
+
+    def test_multisig_data_shapes_2022_divergence(self):
+        addresses = self._multisig_data_shapes_addresses()
+        spl = test_validator.multisig_data_shapes_cases(
+            addresses)
+        cases_2022 = \
+            test_validator.multisig_data_shapes_cases(
+                addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, *_x in cases_2022],
+            [label for label, *_x in spl])
+        # Same account lists and data shapes; trailing
+        # bytes after the amount-carrying instructions
+        # are refused, after the tag-only and authority
+        # instructions (revoke, freeze, thaw follow-up,
+        # set and clear mint authority, close) they
+        # execute as under SPL.
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases_2022],
+            [False] * 25 + [True, False, True, True,
+                            False, False, True, False, True,
+                            True, False, True, False])
+        for (_l, ix_spl, *_x), (_l2, ix_2022, *_y) in zip(
+                spl, cases_2022, strict=True):
+            self.assertEqual(ix_spl[1], ix_2022[1])
+            self.assertEqual(ix_spl[2], ix_2022[2])
+        final = cases_2022[-1][5]
+        self.assertEqual(final["supply"], 1000229)
+        self.assertEqual(final["src_amount"], 1000222)
+        self.assertEqual(final["dst_amount"], 7)
+        self.assertIsNone(final["mint_authority"])
+        self.assertFalse(final["mint_authority_stale"])
+        self.assertTrue(final["close_closed"])
+        self.assertFalse(final["delegate_stale"])
+
+    def _multisig_data_shapes_leg(self, program_id):
+        addresses = self._multisig_data_shapes_addresses()
+        is_2022 = program_id == \
+            behavior.TOKEN_2022_PROGRAM_ID
+        cases = test_validator.multisig_data_shapes_cases(
+            addresses, program_id)
+        iid = "InvalidInstructionData"
+        trail_kind = iid if is_2022 else None
+        malformed = iid if is_2022 else "Custom"
+        kinds = (["Custom", "Custom",
+                  "NotEnoughAccountKeys"]
+                 + [malformed] * 9
+                 + ["Custom", malformed]
+                 + ["Custom"] * 3
+                 + [trail_kind] * 7
+                 + ["Custom" if is_2022 else None, None,
+                    "Custom", None, None, trail_kind,
+                    trail_kind, None, "Custom", None, None,
+                    "Custom", None,
+                    "IncorrectProgramId" if is_2022
+                    else "InvalidAccountData"])
+        members = ["member-a", "member-b", "member-c"]
+        final = cases[-1][5]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": program_id,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "multisig_account": "multisig",
+            "src_owner": "multisig",
+            "dst_owner": "holder",
+            "src_amount_before": 1000000,
+            "dst_amount_before": 7,
+            "supply_after": final["supply"],
+            "src_amount_after": final["src_amount"],
+            "dst_amount_after": final["dst_amount"],
+            "mint_authority_after": None,
+            "close_closed": True,
+            "rent_destination_lamports_delta": 2039280,
+            "close_lamports_before_close": 2039280,
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": list(signers),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True}
+                for (label, _ix, ok, _r, signers, _m), kind
+                in zip(cases, kinds, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(6)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "mint_decoded": {
+                "supply": final["supply"],
+                "mint_authority": None,
+                "freeze_authority": "multisig"},
+            "src_decoded": {
+                "amount": final["src_amount"], "state": 1,
+                "owner": "multisig", "delegate": None,
+                "delegated_amount": 0},
+            "dst_decoded": {
+                "amount": final["dst_amount"],
+                "owner": "holder"}}
+
+    def test_multisig_data_shapes_leg_gate(self):
+        spl = self._multisig_data_shapes_leg(
+            behavior.TOKEN_PROGRAM_ID)
+        self.assertTrue(
+            test_validator._multisig_data_shapes_leg_ok(spl))
+        leg_2022 = self._multisig_data_shapes_leg(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertTrue(
+            test_validator._multisig_data_shapes_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        # Each program's leg passes only under its own
+        # id: the trailing-byte outcomes are opposite.
+        self.assertFalse(
+            test_validator._multisig_data_shapes_leg_ok(
+                spl, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_data_shapes_leg_ok(
+                leg_2022))
+
+    def test_multisig_data_shapes_leg_gate_mutations(self):
+        spl = self._multisig_data_shapes_leg(
+            behavior.TOKEN_PROGRAM_ID)
+        # An unknown tag executing, a truncated amount
+        # executing, a trailing approve refused, the
+        # delegate spending after the trailing revoke,
+        # or the second close succeeding each fail.
+        for index in (1, 4, 22, 26, 37):
+            flipped = not spl["cases"][index]["actual_ok"]
+            self.assertFalse(
+                test_validator._multisig_data_shapes_leg_ok(
+                    {**spl, "cases": [
+                        {**case, "actual_ok": flipped,
+                         "error_kind": None if flipped
+                         else "Custom"}
+                        if i == index else case
+                        for i, case in
+                        enumerate(spl["cases"])]}))
+        # A refusal that moved state, a wrong final
+        # supply, or the rent not landing each fail.
+        self.assertFalse(
+            test_validator._multisig_data_shapes_leg_ok(
+                {**spl, "cases": [
+                    {**case, "unchanged": False}
+                    if i == 0 else case
+                    for i, case in enumerate(spl["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_data_shapes_leg_ok(
+                {**spl, "supply_after": 1001230}))
+        self.assertFalse(
+            test_validator._multisig_data_shapes_leg_ok(
+                {**spl,
+                 "rent_destination_lamports_delta": 0}))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32
@@ -5052,6 +5276,109 @@ class TransactionShapeTest(unittest.TestCase):
         found = test_validator.find_solana_bin()
         self.assertTrue(found is None or
                         (found / "solana-test-validator").exists())
+
+
+class LegFilterTest(unittest.TestCase):
+    def test_unset_env_runs_all_legs(self):
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("MERIDIAN_VALIDATOR_LEGS", None)
+            self.assertEqual(
+                test_validator.parse_leg_filter(),
+                test_validator.LEG_NAMES)
+        # The registry covers every result var and the
+        # lifecycle core, with no duplicates.
+        self.assertEqual(
+            len(set(test_validator.LEG_NAMES)),
+            len(test_validator.LEG_NAMES))
+        self.assertEqual(
+            set(test_validator.LEG_RESULT_VARS),
+            set(test_validator.LEG_NAMES) - {"lifecycle"})
+
+    def test_single_and_multiple_legs(self):
+        self.assertEqual(
+            test_validator.parse_leg_filter(
+                "token_multisig_query"),
+            ("token_multisig_query",))
+        # Whitespace and duplicates collapse, and the
+        # result is in execution order whatever order
+        # was asked for.
+        self.assertEqual(
+            test_validator.parse_leg_filter(
+                " v0_lookup_table , memo,memo "),
+            ("memo", "v0_lookup_table"))
+        self.assertEqual(
+            test_validator.parse_leg_filter(
+                ["token_2022_multisig_data_shapes",
+                 "lifecycle"]),
+            ("lifecycle",
+             "token_2022_multisig_data_shapes"))
+        with unittest.mock.patch.dict(
+                os.environ,
+                {"MERIDIAN_VALIDATOR_LEGS":
+                 "token_multisig_data_shapes"}):
+            self.assertEqual(
+                test_validator.parse_leg_filter(),
+                ("token_multisig_data_shapes",))
+
+    def test_ata_dependency_pulls_token_leg(self):
+        # The ATA leg reads the mint its token leg
+        # initialized, so selecting it runs both.
+        self.assertEqual(
+            test_validator.parse_leg_filter(
+                "associated_token"),
+            ("token", "associated_token"))
+        self.assertEqual(
+            test_validator.parse_leg_filter(
+                "associated_token_2022"),
+            ("token_2022", "associated_token_2022"))
+
+    def test_unknown_and_empty_legs_error(self):
+        with self.assertRaises(ValueError) as caught:
+            test_validator.parse_leg_filter("bogus")
+        message = str(caught.exception)
+        self.assertIn("unknown validator leg(s): bogus",
+                      message)
+        self.assertIn("token_multisig_query", message)
+        with self.assertRaises(ValueError):
+            test_validator.parse_leg_filter(
+                "memo,bogus,also-bogus")
+        for empty in ("", "  ", ",", []):
+            with self.assertRaises(ValueError):
+                test_validator.parse_leg_filter(empty)
+        # An unknown leg in the environment errors the
+        # same way, before any validator boots.
+        with unittest.mock.patch.dict(
+                os.environ,
+                {"MERIDIAN_VALIDATOR_LEGS": "bogus"}):
+            with self.assertRaises(ValueError):
+                test_validator.parse_leg_filter()
+
+    def test_run_ok_gates_only_selected_legs(self):
+        pin = "ab" * 32
+        memo = {
+            "fixture_matches_pin": True, "all_agree": True,
+            "cases": [{}] * 8, "tie_verdict": "match",
+            "receipt_verdict": "fresh", "pin_sha256": pin,
+            "readback": {"bytecode_sha256": pin,
+                         "upgrade_authority": None}}
+        out = {"level": "test-validator",
+               "legs_run": ["memo"], "memo": memo}
+        # Unselected legs are absent and not required.
+        self.assertTrue(test_validator._run_ok(out))
+        # A selected leg that is missing or failing, an
+        # unknown leg name, an empty selection, and a
+        # not-run result each fail the gate.
+        self.assertFalse(test_validator._run_ok(
+            {**out, "legs_run": ["memo", "token"]}))
+        self.assertFalse(test_validator._run_ok(
+            {**out, "memo": {**memo, "all_agree": False}}))
+        self.assertFalse(test_validator._run_ok(
+            {**out, "legs_run": ["bogus"]}))
+        self.assertFalse(test_validator._run_ok(
+            {**out, "legs_run": []}))
+        self.assertFalse(test_validator._run_ok(
+            {"level": "not-run", "legs_run": ["memo"],
+             "memo": memo}))
 
 
 class LookupTableTest(unittest.TestCase):
