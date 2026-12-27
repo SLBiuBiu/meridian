@@ -1027,3 +1027,6 @@ Validator: multisig authority legs both token programs, over-threshold initializ
 
 ## 2026-12-26 iteration 12
 Validator: multisig mint/freeze authority legs both token programs, freeze survives mint rotation. Bridge: Memo signer matrix completed, overlay equivalence relation proved, equivalence not proved. Receipt: Phoenix v1 sixteenth, verified fresh, no verified build record. 491 tests.
+
+## 2026-12-26 iteration 13
+Validator: multisig delegate/close authority legs both token programs, holder cannot close. Bridge: UTF-8 width executions kernel decided, overlay congruence through execution, equivalence not proved. Receipt: Pump.fun bonding curve seventeenth, verified fresh, no verified build record. 501 tests.
