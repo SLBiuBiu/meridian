@@ -35,10 +35,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Cache pinned Agave
+        id: agave-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/solana/install
+          key: agave-v4.4.2-${{ runner.os }}
       - name: Install pinned Agave
-        run: |
-          sh -c "$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"
-          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+        if: steps.agave-cache.outputs.cache-hit != 'true'
+        run: sh -c "$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"
+      - name: Agave on PATH
+        run: echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
       - name: Verify toolchain
         run: |
           solana --version
