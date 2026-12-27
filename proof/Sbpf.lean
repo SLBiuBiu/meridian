@@ -2080,6 +2080,1147 @@ theorem runFastTraceFuel_abs {fp : FProg}
           simp only [runFastTraceFuel, hfast, absOutcome]
           exact ⟨hrun.symm, htr.symm⟩
 
+/-- Boolean form of the destination-register bound, so a
+    whole paged text can be kernel-decided against it
+    instead of the bound being checked only in Python. -/
+def insnDstOkBool : Insn → Bool
+  | .alu _ _ dst _ _ _ => dst < 11
+  | .load _ dst _ _ => dst < 11
+  | .lddw dst _ => dst < 11
+  | _ => true
+
+theorem insnDstOkBool_iff {insn : Insn} :
+    insnDstOkBool insn = true ↔ insnDstOk insn := by
+  cases insn <;> simp [insnDstOkBool, insnDstOk]
+
+/-- Destination-bound scan over `n` consecutive slot pcs
+    starting at `pc`, decoding each slot exactly as
+    `fInsnAt` presents it. Every slot is scanned, including
+    the second slot of an lddw: a jump into that slot would
+    present its bytes as an instruction, so the bound the
+    simulation needs is over all slots, not only over
+    instruction starts. -/
+def fDstBoundFuel (fp : FProg) : Nat → Nat → Bool
+  | 0, _ => true
+  | n + 1, pc =>
+      (match fInsnAt fp pc with
+       | some insn => insnDstOkBool insn
+       | none => true)
+        && fDstBoundFuel fp n (pc + 1)
+
+/-- Whole-text destination-bound checker: scan every slot
+    pc of the paged text. -/
+def fDstBoundOk (fp : FProg) : Bool :=
+  fDstBoundFuel fp fp.slotCount 0
+
+theorem fDstBoundFuel_sound {fp : FProg} :
+    ∀ (n pc k : Nat) (insn : Insn),
+      fDstBoundFuel fp n pc = true → k < n →
+      fInsnAt fp (pc + k) = some insn → insnDstOk insn := by
+  intro n
+  induction n with
+  | zero =>
+      intro pc k insn _ hk _
+      omega
+  | succ n ih =>
+      intro pc k insn h hk hinsn
+      simp only [fDstBoundFuel, Bool.and_eq_true] at h
+      obtain ⟨hhead, htail⟩ := h
+      cases k with
+      | zero =>
+          simp only [Nat.add_zero] at hinsn
+          rw [hinsn] at hhead
+          exact insnDstOkBool_iff.mp hhead
+      | succ k =>
+          have hpc : pc + (k + 1) = (pc + 1) + k := by omega
+          rw [hpc] at hinsn
+          exact ih (pc + 1) k insn htail (by omega) hinsn
+
+/-- An accepted whole-text scan discharges the destination
+    bound at every pc the program can present, which is
+    exactly the hypothesis `runFastTraceFuel_abs` needs. -/
+theorem fDstBoundOk_sound {fp : FProg}
+    (h : fDstBoundOk fp = true) (pc : Nat) (insn : Insn)
+    (hinsn : fInsnAt fp pc = some insn) :
+    insnDstOk insn := by
+  have hlt : pc < fp.slotCount := by
+    by_cases hlt : pc < fp.slotCount
+    · exact hlt
+    · simp [fInsnAt, hlt] at hinsn
+  exact fDstBoundFuel_sound fp.slotCount 0 pc insn h hlt
+    (by simpa using hinsn)
+
+/-- The fast/semantics simulation with the destination
+    bound discharged by the kernel-decidable whole-text
+    checker instead of assumed per presented instruction. -/
+theorem runFastTraceFuel_abs_of_dstBoundOk {fp : FProg}
+    (h : fDstBoundOk fp = true) :
+    ∀ (n : Nat) (s : FState), s.regs.length = 11 →
+      absOutcome (runFastTraceFuel fp n s).1
+        = runFuel (absProg fp) n (absState s)
+      ∧ (runFastTraceFuel fp n s).2
+        = traceFuel (absProg fp) n (absState s) :=
+  runFastTraceFuel_abs (fDstBoundOk_sound h)
+
+/-- Byte-map trie for overlay equality: a binary trie
+    keyed by address bits, depth 35 (every region base the
+    model writes is below 2^35: stack at 2^33, heap at
+    3 * 2^32, input at 2^34). Checking two overlays agree
+    by scanning both at every covered address is
+    quadratic and the kernel runs out of memory on a real
+    checkpoint (measured); inserting each entry's bytes
+    into a trie is linear in the written bytes, and trie
+    equality is then one structural comparison. -/
+inductive FTrie where
+  | leaf (v : Option Nat)
+  | node (l r : FTrie)
+deriving DecidableEq
+
+def fTrieInsert : Nat → Nat → Nat → FTrie → FTrie
+  | 0, _, v, _ => .leaf (some v)
+  | d + 1, addr, v, .leaf _ =>
+      if addr % 2 = 0 then
+        .node (fTrieInsert d (addr / 2) v (.leaf none))
+          (.leaf none)
+      else
+        .node (.leaf none)
+          (fTrieInsert d (addr / 2) v (.leaf none))
+  | d + 1, addr, v, .node l r =>
+      if addr % 2 = 0 then
+        .node (fTrieInsert d (addr / 2) v l) r
+      else
+        .node l (fTrieInsert d (addr / 2) v r)
+
+def fTrieLookup : Nat → Nat → FTrie → Option Nat
+  | 0, _, .leaf v => v
+  | 0, _, .node _ _ => none
+  | _ + 1, _, .leaf _ => none
+  | d + 1, addr, .node l r =>
+      if addr % 2 = 0 then fTrieLookup d (addr / 2) l
+      else fTrieLookup d (addr / 2) r
+
+/-- Insert one entry's bytes at consecutive addresses,
+    reduced mod 256 exactly as `fScanEntries` reads them. -/
+def fTrieInsertBytes : Nat → List Nat → FTrie → FTrie
+  | _, [], t => t
+  | a, b :: bs, t =>
+      fTrieInsertBytes (a + 1) bs
+        (fTrieInsert 35 a (b % 256) t)
+
+/-- Trie of an overlay: head entry inserted over the
+    trie of the rest, so the newest write wins, matching
+    `fScanEntries`. -/
+def fTrieOf : FWrites → FTrie
+  | [] => .leaf none
+  | (a, _, bs) :: rest =>
+      fTrieInsertBytes a bs (fTrieOf rest)
+
+/-- Entry-level well-formedness the trie checker needs:
+    the size field is the byte-list length (the scan
+    covers by size, the trie inserts by bytes) and the
+    covered range stays inside the trie depth. -/
+def fOverlayBounded (e : FWrites) : Bool :=
+  e.all fun entry =>
+    (entry.2.1 == entry.2.2.length)
+      && decide (entry.1 + entry.2.1 ≤ 2 ^ 35)
+
+/-- Kernel-decidable overlay equality: both overlays
+    bounded and their byte-map tries equal. This is the
+    check the checkpoint compaction between decided
+    chunks needs: a chunk ends with its write overlay in
+    history form and the next chunk starts from the
+    compacted coalesced form, and until now that byte-map
+    equality was checked in Python, not decided by the
+    kernel. Soundness and completeness are both proved
+    below (fOverlayEqBool_sound /
+    fOverlayEqBool_complete / fOverlayEqBool_iff): for
+    bounded overlays the check decides byte-map
+    equality exactly, so a rejection is a proof the
+    maps differ somewhere
+    (fOverlayEqBool_false_exists). -/
+def fOverlayEqBool (e1 e2 : FWrites) : Bool :=
+  fOverlayBounded e1 && fOverlayBounded e2
+    && (fTrieOf e1 == fTrieOf e2)
+
+theorem fTrieLookup_leaf_none (d a : Nat) :
+    fTrieLookup d a (.leaf none) = none := by
+  cases d <;> rfl
+
+theorem fTrieLookup_insert :
+    ∀ (d addr v : Nat) (t : FTrie) (a : Nat),
+      a < 2 ^ d → addr < 2 ^ d →
+      fTrieLookup d a (fTrieInsert d addr v t)
+        = if a = addr then some v
+          else fTrieLookup d a t := by
+  intro d
+  induction d with
+  | zero =>
+      intro addr v t a ha haddr
+      have : a = addr := by omega
+      simp [fTrieInsert, fTrieLookup, this]
+  | succ d ih =>
+      intro addr v t a ha haddr
+      have ha2 : a / 2 < 2 ^ d := by
+        have h : 2 ^ (d + 1) = 2 * 2 ^ d := by
+          rw [Nat.pow_succ]; omega
+        omega
+      have haddr2 : addr / 2 < 2 ^ d := by
+        have h : 2 ^ (d + 1) = 2 * 2 ^ d := by
+          rw [Nat.pow_succ]; omega
+        omega
+      cases t with
+      | leaf w =>
+          by_cases hbit : addr % 2 = 0
+          · by_cases abit : a % 2 = 0
+            · simp only [fTrieInsert, hbit, if_true,
+                fTrieLookup, abit, if_true]
+              rw [ih (addr / 2) v (.leaf none) (a / 2)
+                ha2 haddr2]
+              by_cases heq : a = addr
+              · have : a / 2 = addr / 2 := by omega
+                simp [heq, this]
+              · have hne : a / 2 ≠ addr / 2 := by omega
+                simp [heq, hne, fTrieLookup_leaf_none]
+            · have hne : a ≠ addr := by omega
+              simp [fTrieInsert, hbit, fTrieLookup, abit,
+                hne, fTrieLookup_leaf_none]
+          · by_cases abit : a % 2 = 0
+            · have hne : a ≠ addr := by omega
+              simp [fTrieInsert, hbit, fTrieLookup, abit,
+                hne, fTrieLookup_leaf_none]
+            · simp only [fTrieInsert, hbit, if_false,
+                fTrieLookup, abit, if_false]
+              rw [ih (addr / 2) v (.leaf none) (a / 2)
+                ha2 haddr2]
+              by_cases heq : a = addr
+              · have : a / 2 = addr / 2 := by omega
+                simp [heq, this]
+              · have hne : a / 2 ≠ addr / 2 := by omega
+                simp [heq, hne, fTrieLookup_leaf_none]
+      | node l r =>
+          by_cases hbit : addr % 2 = 0
+          · by_cases abit : a % 2 = 0
+            · simp only [fTrieInsert, hbit, if_true,
+                fTrieLookup, abit, if_true]
+              rw [ih (addr / 2) v l (a / 2) ha2 haddr2]
+              by_cases heq : a = addr
+              · have : a / 2 = addr / 2 := by omega
+                simp [heq, this]
+              · have hne : a / 2 ≠ addr / 2 := by omega
+                simp [heq, hne]
+            · have hne : a ≠ addr := by omega
+              simp [fTrieInsert, hbit, fTrieLookup, abit,
+                hne, fTrieLookup_leaf_none]
+          · by_cases abit : a % 2 = 0
+            · have hne : a ≠ addr := by omega
+              simp [fTrieInsert, hbit, fTrieLookup, abit,
+                hne, fTrieLookup_leaf_none]
+            · simp only [fTrieInsert, hbit, if_false,
+                fTrieLookup, abit, if_false]
+              rw [ih (addr / 2) v r (a / 2) ha2 haddr2]
+              by_cases heq : a = addr
+              · have : a / 2 = addr / 2 := by omega
+                simp [heq, this]
+              · have hne : a / 2 ≠ addr / 2 := by omega
+                simp [heq, hne]
+
+theorem fTrieLookup_insertBytes :
+    ∀ (bs : List Nat) (a : Nat) (t : FTrie) (addr : Nat),
+      addr < 2 ^ 35 → a + bs.length ≤ 2 ^ 35 →
+      fTrieLookup 35 addr (fTrieInsertBytes a bs t)
+        = if a ≤ addr ∧ addr < a + bs.length then
+            some (bs.getD (addr - a) 0 % 256)
+          else fTrieLookup 35 addr t := by
+  intro bs
+  induction bs with
+  | nil =>
+      intro a t addr _ _
+      have hnot : ¬ (a ≤ addr ∧ addr < a + ([] : List Nat).length) := by
+        simp only [List.length_nil, Nat.add_zero]
+        omega
+      rw [if_neg hnot]
+      rfl
+  | cons b bs ih =>
+      intro a t addr haddr hbound
+      have hlen : (b :: bs).length = bs.length + 1 := rfl
+      rw [hlen] at hbound
+      show fTrieLookup 35 addr
+          (fTrieInsertBytes (a + 1) bs
+            (fTrieInsert 35 a (b % 256) t)) = _
+      rw [ih (a + 1) (fTrieInsert 35 a (b % 256) t) addr
+        haddr (by omega)]
+      by_cases heq : addr = a
+      · rw [heq]
+        have hnot : ¬ (a + 1 ≤ a
+            ∧ a < a + 1 + bs.length) := by omega
+        rw [if_neg hnot]
+        rw [fTrieLookup_insert 35 a (b % 256) t a
+          (by omega) (by omega)]
+        simp
+      · by_cases hcov : a + 1 ≤ addr
+            ∧ addr < a + 1 + bs.length
+        · rw [if_pos hcov]
+          have hcov' : a ≤ addr
+              ∧ addr < a + (b :: bs).length := by
+            simp only [List.length_cons]; omega
+          rw [if_pos hcov']
+          have hidx : addr - a = (addr - (a + 1)) + 1 := by
+            omega
+          rw [hidx]
+          simp [List.getD]
+        · rw [if_neg hcov]
+          have hcov' : ¬ (a ≤ addr
+              ∧ addr < a + (b :: bs).length) := by
+            simp only [List.length_cons]; omega
+          rw [if_neg hcov']
+          rw [fTrieLookup_insert 35 a (b % 256) t addr
+            haddr (by omega)]
+          simp [heq]
+
+theorem fOverlayBounded_iff {e : FWrites} :
+    fOverlayBounded e = true ↔
+      ∀ entry ∈ e, entry.2.1 = entry.2.2.length
+        ∧ entry.1 + entry.2.1 ≤ 2 ^ 35 := by
+  simp only [fOverlayBounded, List.all_eq_true,
+    Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+
+theorem fTrieLookup_trieOf :
+    ∀ (e : FWrites) (addr fallback : Nat),
+      addr < 2 ^ 35 → fOverlayBounded e = true →
+      (fTrieLookup 35 addr (fTrieOf e)).getD fallback
+        = fScanEntries e fallback addr := by
+  intro e
+  induction e with
+  | nil =>
+      intro addr fallback _ _
+      rfl
+  | cons entry rest ih =>
+      obtain ⟨a, sz, bs⟩ := entry
+      intro addr fallback haddr hbound
+      have hhead : sz = bs.length
+          ∧ a + sz ≤ 2 ^ 35 :=
+        fOverlayBounded_iff.mp hbound (a, sz, bs)
+          (List.mem_cons_self)
+      have hrest : fOverlayBounded rest = true := by
+        apply fOverlayBounded_iff.mpr
+        intro entry hmem
+        exact fOverlayBounded_iff.mp hbound entry
+          (List.mem_cons_of_mem _ hmem)
+      show (fTrieLookup 35 addr
+          (fTrieInsertBytes a bs (fTrieOf rest))).getD
+            fallback
+        = fScanEntries ((a, sz, bs) :: rest) fallback addr
+      rw [fTrieLookup_insertBytes bs a (fTrieOf rest) addr
+        haddr (by omega)]
+      by_cases hcov : a ≤ addr ∧ addr < a + sz
+      · have hcov' : a ≤ addr
+            ∧ addr < a + bs.length := by omega
+        rw [if_pos hcov']
+        simp only [fScanEntries, hcov.1, hcov.2,
+          Bool.and_eq_true, decide_eq_true_eq]
+        simp
+      · have hcov' : ¬ (a ≤ addr
+            ∧ addr < a + bs.length) := by omega
+        rw [if_neg hcov']
+        have hcond : ¬ (a ≤ addr && addr < a + sz) := by
+          simp only [Bool.and_eq_true,
+            decide_eq_true_eq]
+          exact hcov
+        simp only [fScanEntries, hcond, if_false]
+        exact ih addr fallback haddr hrest
+
+theorem fScanEntries_eq_fallback_of_bounded
+    {e : FWrites} {addr : Nat}
+    (hbound : fOverlayBounded e = true)
+    (haddr : 2 ^ 35 ≤ addr) (fallback : Nat) :
+    fScanEntries e fallback addr = fallback := by
+  induction e with
+  | nil => rfl
+  | cons entry rest ih =>
+      obtain ⟨a, sz, bs⟩ := entry
+      have hhead : sz = bs.length
+          ∧ a + sz ≤ 2 ^ 35 :=
+        fOverlayBounded_iff.mp hbound (a, sz, bs)
+          (List.mem_cons_self)
+      have hrest : fOverlayBounded rest = true := by
+        apply fOverlayBounded_iff.mpr
+        intro entry hmem
+        exact fOverlayBounded_iff.mp hbound entry
+          (List.mem_cons_of_mem _ hmem)
+      have hcond : ¬ (a ≤ addr && addr < a + sz) := by
+        simp only [Bool.and_eq_true, decide_eq_true_eq]
+        omega
+      simp only [fScanEntries, hcond, if_false]
+      exact ih hrest
+
+/-- An accepted overlay-equality check is byte-map
+    equality over every base memory and every address,
+    not only the covered ones. -/
+theorem fOverlayEqBool_sound {e1 e2 : FWrites}
+    (h : fOverlayEqBool e1 e2 = true)
+    (base : Nat → Nat) (addr : Nat) :
+    fMemByte e1 base addr = fMemByte e2 base addr := by
+  simp only [fOverlayEqBool, Bool.and_eq_true,
+    beq_iff_eq] at h
+  obtain ⟨⟨hb1, hb2⟩, htrie⟩ := h
+  by_cases haddr : addr < 2 ^ 35
+  · show fScanEntries e1 (base addr) addr
+      = fScanEntries e2 (base addr) addr
+    rw [← fTrieLookup_trieOf e1 addr (base addr) haddr hb1,
+      ← fTrieLookup_trieOf e2 addr (base addr) haddr hb2,
+      htrie]
+  · show fScanEntries e1 (base addr) addr
+      = fScanEntries e2 (base addr) addr
+    rw [fScanEntries_eq_fallback_of_bounded hb1
+        (by omega),
+      fScanEntries_eq_fallback_of_bounded hb2
+        (by omega)]
+
+/-- Overlay byte-map equality survives the same later
+    write on both sides, so a compacted checkpoint stays
+    byte-map-equal to the history form through every
+    subsequent store. -/
+theorem fMemByte_insertWrite_congr {e1 e2 : FWrites}
+    (h : fOverlayEqBool e1 e2 = true)
+    (addr : Nat) (bs : List Nat)
+    (base : Nat → Nat) (a : Nat) :
+    fMemByte (fInsertWrite e1 addr bs) base a
+      = fMemByte (fInsertWrite e2 addr bs) base a := by
+  show fScanEntries ((addr, bs.length, bs) :: e1)
+      (base a) a
+    = fScanEntries ((addr, bs.length, bs) :: e2)
+      (base a) a
+  by_cases hcov : addr ≤ a ∧ a < addr + bs.length
+  · simp [fScanEntries, hcov.1, hcov.2]
+  · have hcond : ¬ (addr ≤ a && a < addr + bs.length) := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact hcov
+    simp only [fScanEntries, hcond, if_false]
+    exact fOverlayEqBool_sound h base a
+
+/-- Two fast states that agree field by field and whose
+    write overlays pass the equality check abstract to the
+    same semantics state. With the chunk decides this is
+    what chains a history-form chunk end to the compacted
+    checkpoint the next chunk starts from, in the model,
+    instead of the compaction being Python-checked. -/
+theorem absState_overlay_congr {s1 s2 : FState}
+    (hregs : s1.regs = s2.regs) (hpc : s1.pc = s2.pc)
+    (hstack : s1.stack = s2.stack)
+    (hbase : s1.baseMem = s2.baseMem)
+    (hregions : s1.regions = s2.regions)
+    (hlogs : s1.logs = s2.logs)
+    (hret : s1.returnData = s2.returnData)
+    (hover : fOverlayEqBool s1.writes s2.writes = true) :
+    absState s1 = absState s2 := by
+  have hmem : fMem s1 = fMem s2 := by
+    funext addr
+    show fMemByte s1.writes s1.baseMem addr
+      = fMemByte s2.writes s2.baseMem addr
+    rw [hbase]
+    exact fOverlayEqBool_sound hover s2.baseMem addr
+  show (⟨fun i => s1.regs.getD i 0, s1.pc, s1.stack,
+      fMem s1, s1.regions, s1.logs, s1.returnData⟩ : State)
+    = ⟨fun i => s2.regs.getD i 0, s2.pc, s2.stack,
+      fMem s2, s2.regions, s2.logs, s2.returnData⟩
+  rw [hregs, hpc, hstack, hmem, hregions, hlogs, hret]
+
+/-- Reduced byte-map trie at a fixed depth: a leaf at
+    depth zero, an uncovered leaf, or a node whose
+    children are reduced and are not both uncovered
+    leaves. Tries built by insertion from the uncovered
+    leaf are reduced, and a reduced trie is determined
+    by its lookups -- the two facts completeness of the
+    overlay checker needs. Without reducedness a node
+    of two uncovered leaves and the uncovered leaf
+    itself have the same lookups but differ. -/
+inductive FTrieReduced : Nat → FTrie → Prop where
+  | leaf_zero (v : Option Nat) :
+      FTrieReduced 0 (.leaf v)
+  | leaf_none (d : Nat) :
+      FTrieReduced (d + 1) (.leaf none)
+  | node {d : Nat} {l r : FTrie}
+      (hl : FTrieReduced d l)
+      (hr : FTrieReduced d r)
+      (hne : ¬ (l = .leaf none ∧ r = .leaf none)) :
+      FTrieReduced (d + 1) (.node l r)
+
+theorem fTrieReduced_leaf_none (d : Nat) :
+    FTrieReduced d (.leaf none) := by
+  cases d with
+  | zero => exact .leaf_zero none
+  | succ d => exact .leaf_none d
+
+theorem fTrieInsert_ne_leaf_none :
+    ∀ (d addr v : Nat) (t : FTrie),
+      fTrieInsert d addr v t ≠ .leaf none := by
+  intro d
+  induction d with
+  | zero =>
+      intro addr v t
+      simp [fTrieInsert]
+  | succ d _ih =>
+      intro addr v t
+      cases t <;> by_cases hbit : addr % 2 = 0 <;>
+        simp [fTrieInsert, hbit]
+
+theorem fTrieInsert_reduced :
+    ∀ (d addr v : Nat) (t : FTrie),
+      FTrieReduced d t →
+      FTrieReduced d (fTrieInsert d addr v t) := by
+  intro d
+  induction d with
+  | zero =>
+      intro addr v t _
+      exact .leaf_zero _
+  | succ d ih =>
+      intro addr v t h
+      cases t with
+      | leaf w =>
+          cases w with
+          | none =>
+              by_cases hbit : addr % 2 = 0
+              · simp only [fTrieInsert, hbit, ite_true]
+                exact .node
+                  (ih _ _ _ (fTrieReduced_leaf_none d))
+                  (fTrieReduced_leaf_none d)
+                  (fun hpair =>
+                    fTrieInsert_ne_leaf_none d _ _ _
+                      hpair.1)
+              · simp only [fTrieInsert, hbit, ite_false]
+                exact .node
+                  (fTrieReduced_leaf_none d)
+                  (ih _ _ _ (fTrieReduced_leaf_none d))
+                  (fun hpair =>
+                    fTrieInsert_ne_leaf_none d _ _ _
+                      hpair.2)
+          | some w => cases h
+      | node l r =>
+          cases h with
+          | node hl hr _hne =>
+              by_cases hbit : addr % 2 = 0
+              · simp only [fTrieInsert, hbit, ite_true]
+                exact .node (ih _ _ _ hl) hr
+                  (fun hpair =>
+                    fTrieInsert_ne_leaf_none d _ _ _
+                      hpair.1)
+              · simp only [fTrieInsert, hbit, ite_false]
+                exact .node hl (ih _ _ _ hr)
+                  (fun hpair =>
+                    fTrieInsert_ne_leaf_none d _ _ _
+                      hpair.2)
+
+theorem fTrieInsertBytes_reduced :
+    ∀ (bs : List Nat) (a : Nat) (t : FTrie),
+      FTrieReduced 35 t →
+      FTrieReduced 35 (fTrieInsertBytes a bs t) := by
+  intro bs
+  induction bs with
+  | nil => intro a t h; exact h
+  | cons b bs ih =>
+      intro a t h
+      exact ih (a + 1) _
+        (fTrieInsert_reduced 35 a (b % 256) t h)
+
+theorem fTrieOf_reduced (e : FWrites) :
+    FTrieReduced 35 (fTrieOf e) := by
+  induction e with
+  | nil => exact fTrieReduced_leaf_none 35
+  | cons entry rest ih =>
+      obtain ⟨a, _sz, bs⟩ := entry
+      exact fTrieInsertBytes_reduced bs a _ ih
+
+/-- A reduced trie whose lookups are all uncovered is
+    the uncovered leaf: a reduced node always covers
+    some address below its depth bound. -/
+theorem fTrieReduced_eq_leaf_none_of_lookup_none :
+    ∀ (d : Nat) (t : FTrie), FTrieReduced d t →
+      (∀ a : Nat, a < 2 ^ d →
+        fTrieLookup d a t = none) →
+      t = .leaf none := by
+  intro d
+  induction d with
+  | zero =>
+      intro t h hlook
+      cases t with
+      | leaf w =>
+          have h0 := hlook 0 (by simp)
+          cases w with
+          | none => rfl
+          | some v => simp [fTrieLookup] at h0
+      | node l r => cases h
+  | succ d ih =>
+      intro t h hlook
+      have hpow : 2 ^ (d + 1) = 2 * 2 ^ d := by
+        rw [Nat.pow_succ]; omega
+      cases t with
+      | leaf w =>
+          cases w with
+          | none => rfl
+          | some v => cases h
+      | node l r =>
+          cases h with
+          | node hl hr hne =>
+              exfalso
+              apply hne
+              constructor
+              · apply ih l hl
+                intro a ha
+                have h2 := hlook (2 * a) (by omega)
+                have hmod : (2 * a) % 2 = 0 := by omega
+                have hdiv : (2 * a) / 2 = a := by omega
+                simpa [fTrieLookup, hmod, hdiv] using h2
+              · apply ih r hr
+                intro a ha
+                have h2 := hlook (2 * a + 1) (by omega)
+                have hmod : ¬ ((2 * a + 1) % 2 = 0) := by
+                  omega
+                have hdiv : (2 * a + 1) / 2 = a := by omega
+                simpa [fTrieLookup, hmod, hdiv] using h2
+
+/-- Reduced tries at the same depth with the same
+    lookups at every address below the depth bound are
+    equal. Even addresses read the left child at half
+    the address, odd addresses the right child, matching
+    the least-significant-bit-first keying. -/
+theorem fTrieReduced_ext :
+    ∀ (d : Nat) (t1 t2 : FTrie),
+      FTrieReduced d t1 → FTrieReduced d t2 →
+      (∀ a : Nat, a < 2 ^ d →
+        fTrieLookup d a t1 = fTrieLookup d a t2) →
+      t1 = t2 := by
+  intro d
+  induction d with
+  | zero =>
+      intro t1 t2 h1 h2 hlook
+      cases t1 with
+      | leaf w1 =>
+          cases t2 with
+          | leaf w2 =>
+              have h0 := hlook 0 (by simp)
+              simp only [fTrieLookup] at h0
+              rw [h0]
+          | node l r => cases h2
+      | node l r => cases h1
+  | succ d ih =>
+      intro t1 t2 h1 h2 hlook
+      have hpow : 2 ^ (d + 1) = 2 * 2 ^ d := by
+        rw [Nat.pow_succ]; omega
+      cases t1 with
+      | leaf w1 =>
+          cases w1 with
+          | some v => cases h1
+          | none =>
+              cases t2 with
+              | leaf w2 =>
+                  cases w2 with
+                  | none => rfl
+                  | some v => cases h2
+              | node l r =>
+                  have hnode :=
+                    fTrieReduced_eq_leaf_none_of_lookup_none
+                      (d + 1) (.node l r) h2 (fun a ha => by
+                        rw [← hlook a ha]
+                        exact fTrieLookup_leaf_none (d + 1) a)
+                  cases hnode
+      | node l1 r1 =>
+          cases t2 with
+          | leaf w2 =>
+              cases w2 with
+              | some v => cases h2
+              | none =>
+                  have hnode :=
+                    fTrieReduced_eq_leaf_none_of_lookup_none
+                      (d + 1) (.node l1 r1) h1 (fun a ha => by
+                        rw [hlook a ha]
+                        exact fTrieLookup_leaf_none (d + 1) a)
+                  cases hnode
+          | node l2 r2 =>
+              cases h1 with
+              | node hl1 hr1 _hne1 =>
+                  cases h2 with
+                  | node hl2 hr2 _hne2 =>
+                      have hl : l1 = l2 := by
+                        apply ih l1 l2 hl1 hl2
+                        intro a ha
+                        have h2 := hlook (2 * a) (by omega)
+                        have hmod : (2 * a) % 2 = 0 := by
+                          omega
+                        have hdiv : (2 * a) / 2 = a := by
+                          omega
+                        simpa [fTrieLookup, hmod, hdiv]
+                          using h2
+                      have hr : r1 = r2 := by
+                        apply ih r1 r2 hr1 hr2
+                        intro a ha
+                        have h2 :=
+                          hlook (2 * a + 1) (by omega)
+                        have hmod :
+                            ¬ ((2 * a + 1) % 2 = 0) := by
+                          omega
+                        have hdiv : (2 * a + 1) / 2 = a := by
+                          omega
+                        simpa [fTrieLookup, hmod, hdiv]
+                          using h2
+                      rw [hl, hr]
+
+theorem option_getD_ext {x y : Option Nat}
+    (h : ∀ fallback : Nat,
+      x.getD fallback = y.getD fallback) :
+    x = y := by
+  cases x with
+  | none =>
+      cases y with
+      | none => rfl
+      | some v =>
+          have hv := h (v + 1)
+          simp only [Option.getD_none, Option.getD_some]
+            at hv
+          omega
+  | some v =>
+      cases y with
+      | none =>
+          have hv := h (v + 1)
+          simp only [Option.getD_some, Option.getD_none]
+            at hv
+          omega
+      | some w =>
+          have hv := h 0
+          simp only [Option.getD_some] at hv
+          rw [hv]
+
+/-- Completeness of the overlay checker: bounded
+    overlays with the same byte map over every base
+    memory and every address pass the check. The
+    boundedness hypotheses cannot be dropped -- the
+    checker refuses a size/byte-length mismatch and an
+    out-of-depth range even when the byte maps agree,
+    as the synthetic mutants in the receipt decide. -/
+theorem fOverlayEqBool_complete {e1 e2 : FWrites}
+    (hb1 : fOverlayBounded e1 = true)
+    (hb2 : fOverlayBounded e2 = true)
+    (hmap : ∀ (base : Nat → Nat) (addr : Nat),
+      fMemByte e1 base addr = fMemByte e2 base addr) :
+    fOverlayEqBool e1 e2 = true := by
+  have htrie : fTrieOf e1 = fTrieOf e2 := by
+    apply fTrieReduced_ext 35 _ _
+      (fTrieOf_reduced e1) (fTrieOf_reduced e2)
+    intro addr haddr
+    apply option_getD_ext
+    intro fallback
+    rw [fTrieLookup_trieOf e1 addr fallback haddr hb1,
+      fTrieLookup_trieOf e2 addr fallback haddr hb2]
+    exact hmap (fun _ => fallback) addr
+  simp [fOverlayEqBool, hb1, hb2, htrie]
+
+/-- For bounded overlays the checker decides byte-map
+    equality exactly: acceptance is byte-map equality
+    over every base memory and address, and nothing
+    else is accepted. -/
+theorem fOverlayEqBool_iff {e1 e2 : FWrites}
+    (hb1 : fOverlayBounded e1 = true)
+    (hb2 : fOverlayBounded e2 = true) :
+    fOverlayEqBool e1 e2 = true ↔
+      ∀ (base : Nat → Nat) (addr : Nat),
+        fMemByte e1 base addr
+          = fMemByte e2 base addr :=
+  ⟨fun h => fOverlayEqBool_sound h,
+    fun h => fOverlayEqBool_complete hb1 hb2 h⟩
+
+/-- A rejected check on bounded overlays is a proof
+    the byte maps differ somewhere: some base memory
+    and address read different bytes. Before
+    completeness this did not follow; a rejection could
+    have been two equal maps whose tries differed in
+    shape. -/
+theorem fOverlayEqBool_false_exists {e1 e2 : FWrites}
+    (hb1 : fOverlayBounded e1 = true)
+    (hb2 : fOverlayBounded e2 = true)
+    (h : fOverlayEqBool e1 e2 = false) :
+    ∃ (base : Nat → Nat) (addr : Nat),
+      fMemByte e1 base addr ≠ fMemByte e2 base addr := by
+  cases Classical.em
+      (∃ (base : Nat → Nat) (addr : Nat),
+        fMemByte e1 base addr
+          ≠ fMemByte e2 base addr) with
+  | inl hex => exact hex
+  | inr hcon =>
+      exfalso
+      have hmap : ∀ (base : Nat → Nat) (addr : Nat),
+          fMemByte e1 base addr
+            = fMemByte e2 base addr := by
+        intro base addr
+        cases Classical.em
+            (fMemByte e1 base addr
+              = fMemByte e2 base addr) with
+        | inl heq => exact heq
+        | inr hne => exact absurd ⟨base, addr, hne⟩ hcon
+      have htrue := fOverlayEqBool_complete hb1 hb2 hmap
+      rw [h] at htrue
+      cases htrue
+
+/-- An accepted check carries boundedness of both
+    sides, so symmetry and transitivity below need no
+    separate boundedness hypotheses. -/
+theorem fOverlayEqBool_bounded {e1 e2 : FWrites}
+    (h : fOverlayEqBool e1 e2 = true) :
+    fOverlayBounded e1 = true
+      ∧ fOverlayBounded e2 = true := by
+  simp only [fOverlayEqBool, Bool.and_eq_true] at h
+  exact h.1
+
+/-- The overlay check is reflexive on bounded
+    overlays: a bounded overlay passes against itself.
+    An unbounded overlay is refused even against
+    itself, which is why the hypothesis is needed. -/
+theorem fOverlayEqBool_refl {e : FWrites}
+    (hb : fOverlayBounded e = true) :
+    fOverlayEqBool e e = true :=
+  fOverlayEqBool_complete hb hb (fun _ _ => rfl)
+
+/-- The overlay check is symmetric: acceptance in one
+    direction is acceptance in the other, because both
+    are byte-map equality over every base memory and
+    address. -/
+theorem fOverlayEqBool_symm {e1 e2 : FWrites}
+    (h : fOverlayEqBool e1 e2 = true) :
+    fOverlayEqBool e2 e1 = true := by
+  obtain ⟨hb1, hb2⟩ := fOverlayEqBool_bounded h
+  exact fOverlayEqBool_complete hb2 hb1
+    (fun base addr =>
+      (fOverlayEqBool_sound h base addr).symm)
+
+/-- The overlay check is transitive: accepted checks
+    chain, so a history overlay, its compaction and a
+    re-chunking of that compaction all pass against
+    each other, not only against their neighbour. With
+    reflexivity on bounded overlays and symmetry, the
+    accepted check is an equivalence relation on
+    bounded overlays. -/
+theorem fOverlayEqBool_trans {e1 e2 e3 : FWrites}
+    (h12 : fOverlayEqBool e1 e2 = true)
+    (h23 : fOverlayEqBool e2 e3 = true) :
+    fOverlayEqBool e1 e3 = true := by
+  obtain ⟨hb1, -⟩ := fOverlayEqBool_bounded h12
+  obtain ⟨-, hb3⟩ := fOverlayEqBool_bounded h23
+  exact fOverlayEqBool_complete hb1 hb3
+    (fun base addr =>
+      (fOverlayEqBool_sound h12 base addr).trans
+        (fOverlayEqBool_sound h23 base addr))
+
+/-- Overlay congruence through execution, not only at a
+    checkpoint: two fast states that agree field by field
+    and whose write overlays pass the equality check --
+    a history-form chunk end and its compacted checkpoint,
+    say -- run to the same abstracted outcome with the
+    same pc trace at every fuel, under the destination
+    bound the whole-text scan decides. The concrete write
+    overlays of the two runs may still differ in form;
+    what is equal is the abstracted outcome (halt r0 or
+    fault, registers, memory as a byte map, logs, return
+    data) and the trace, so the choice of overlay form at
+    a chunk boundary cannot change what the rest of the
+    execution does in the semantics model. -/
+theorem runFastTraceFuel_overlay_congr {fp : FProg}
+    (hdst : fDstBoundOk fp = true)
+    {s1 s2 : FState}
+    (hlen1 : s1.regs.length = 11)
+    (hlen2 : s2.regs.length = 11)
+    (hregs : s1.regs = s2.regs) (hpc : s1.pc = s2.pc)
+    (hstack : s1.stack = s2.stack)
+    (hbase : s1.baseMem = s2.baseMem)
+    (hregions : s1.regions = s2.regions)
+    (hlogs : s1.logs = s2.logs)
+    (hret : s1.returnData = s2.returnData)
+    (hover : fOverlayEqBool s1.writes s2.writes = true)
+    (n : Nat) :
+    absOutcome (runFastTraceFuel fp n s1).1
+      = absOutcome (runFastTraceFuel fp n s2).1
+    ∧ (runFastTraceFuel fp n s1).2
+      = (runFastTraceFuel fp n s2).2 := by
+  obtain ⟨hout1, htr1⟩ :=
+    runFastTraceFuel_abs_of_dstBoundOk hdst n s1 hlen1
+  obtain ⟨hout2, htr2⟩ :=
+    runFastTraceFuel_abs_of_dstBoundOk hdst n s2 hlen2
+  have habs : absState s1 = absState s2 :=
+    absState_overlay_congr hregs hpc hstack hbase
+      hregions hlogs hret hover
+  exact ⟨hout1.trans (by rw [habs]; exact hout2.symm),
+    htr1.trans (by rw [habs]; exact htr2.symm)⟩
+
+/-- Fast-layer chunk composition: if the first fuel
+    segment ends still running in `s'`, the whole
+    `m + n` run is the second segment from `s'`, with
+    the trace the concatenation of the two segment
+    traces. This is the fast-layer counterpart of
+    `runFuel_append` / `traceFuel_append_running`, so
+    checkpointed chunk decides chain inside the
+    kernel-executable representation itself, not only
+    after abstraction. -/
+theorem runFastTraceFuel_append_running (fp : FProg) :
+    ∀ (m n : Nat) (s s' : FState),
+      (runFastTraceFuel fp m s).1 = .running s' →
+      runFastTraceFuel fp (m + n) s
+        = ((runFastTraceFuel fp n s').1,
+            (runFastTraceFuel fp m s).2
+              ++ (runFastTraceFuel fp n s').2) := by
+  intro m
+  induction m with
+  | zero =>
+      intro n s s' h
+      have hs : s' = s := by
+        have h' : (runFastTraceFuel fp 0 s).1
+            = .running s' := h
+        simp only [runFastTraceFuel] at h'
+        injection h' with h''
+        exact h''.symm
+      subst hs
+      simp [runFastTraceFuel]
+  | succ m ih =>
+      intro n s s' h
+      cases hstep : fStep fp s with
+      | running s'' =>
+          have hfirst : (runFastTraceFuel fp m s'').1
+              = .running s' := by
+            have h' := h
+            simp only [runFastTraceFuel, hstep] at h'
+            exact h'
+          have hsplit := ih n s'' s' hfirst
+          have hwhole : m + 1 + n = (m + n) + 1 := by
+            omega
+          rw [hwhole]
+          simp only [runFastTraceFuel, hstep]
+          rw [hsplit]
+          rfl
+      | halted r0 s'' =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+      | fault f s'' =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+
+/-- Fast-layer terminal stability, halted case: once a
+    fuel segment has halted, extra fuel changes neither
+    the outcome nor the trace. With
+    `runFastTraceFuel_append_running` this covers every
+    first segment: a still-running segment continues,
+    a halted or faulted one is final. A chunk decide
+    that reaches the halt therefore also decides every
+    larger fuel bound, not only the exact step count. -/
+theorem runFastTraceFuel_append_halted (fp : FProg) :
+    ∀ (m n : Nat) (s s' : FState) (r0 : Nat),
+      (runFastTraceFuel fp m s).1 = .halted r0 s' →
+      runFastTraceFuel fp (m + n) s
+        = runFastTraceFuel fp m s := by
+  intro m
+  induction m with
+  | zero =>
+      intro n s s' r0 h
+      simp only [runFastTraceFuel] at h
+      cases h
+  | succ m ih =>
+      intro n s s' r0 h
+      cases hstep : fStep fp s with
+      | running s'' =>
+          have hfirst :
+              (runFastTraceFuel fp m s'').1
+                = .halted r0 s' := by
+            have h' := h
+            simp only [runFastTraceFuel, hstep] at h'
+            exact h'
+          have hwhole : m + 1 + n = (m + n) + 1 := by
+            omega
+          rw [hwhole]
+          simp only [runFastTraceFuel, hstep]
+          rw [ih n s'' s' r0 hfirst]
+      | halted r1 s'' =>
+          have hwhole : m + 1 + n = (m + n) + 1 := by
+            omega
+          rw [hwhole]
+          simp [runFastTraceFuel, hstep]
+      | fault f s'' =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+
+/-- Fast-layer terminal stability, faulted case: once a
+    fuel segment has faulted, extra fuel changes neither
+    the outcome nor the trace, so a faulting chunk
+    decide also decides every larger fuel bound. -/
+theorem runFastTraceFuel_append_fault (fp : FProg) :
+    ∀ (m n : Nat) (s s' : FState) (f : Fault),
+      (runFastTraceFuel fp m s).1 = .fault f s' →
+      runFastTraceFuel fp (m + n) s
+        = runFastTraceFuel fp m s := by
+  intro m
+  induction m with
+  | zero =>
+      intro n s s' f h
+      simp only [runFastTraceFuel] at h
+      cases h
+  | succ m ih =>
+      intro n s s' f h
+      cases hstep : fStep fp s with
+      | running s'' =>
+          have hfirst :
+              (runFastTraceFuel fp m s'').1
+                = .fault f s' := by
+            have h' := h
+            simp only [runFastTraceFuel, hstep] at h'
+            exact h'
+          have hwhole : m + 1 + n = (m + n) + 1 := by
+            omega
+          rw [hwhole]
+          simp only [runFastTraceFuel, hstep]
+          rw [ih n s'' s' f hfirst]
+      | halted r1 s'' =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+      | fault f1 s'' =>
+          have hwhole : m + 1 + n = (m + n) + 1 := by
+            omega
+          rw [hwhole]
+          simp [runFastTraceFuel, hstep]
+
+/-- Fast-layer fuel append, unified: for every first
+    segment, either it ends still running and the whole
+    `m + n` run is the continuation from that checkpoint
+    with concatenated traces, or it has already halted
+    or faulted and extra fuel changes neither outcome
+    nor trace. This is the single dichotomy the chunked
+    kernel decides use at every boundary and at the
+    final chunk: no third behaviour (a halted segment
+    resuming, a running segment discarding its trace)
+    is possible in the fast layer. Composed from
+    `runFastTraceFuel_append_running`,
+    `runFastTraceFuel_append_halted` and
+    `runFastTraceFuel_append_fault`. -/
+theorem runFastTraceFuel_append_cases (fp : FProg)
+    (m n : Nat) (s : FState) :
+    (∃ s', (runFastTraceFuel fp m s).1 = .running s'
+      ∧ runFastTraceFuel fp (m + n) s
+        = ((runFastTraceFuel fp n s').1,
+            (runFastTraceFuel fp m s).2
+              ++ (runFastTraceFuel fp n s').2))
+    ∨ runFastTraceFuel fp (m + n) s
+        = runFastTraceFuel fp m s := by
+  cases hfirst : (runFastTraceFuel fp m s).1 with
+  | running s' =>
+      exact Or.inl ⟨s', rfl,
+        runFastTraceFuel_append_running fp m n s s'
+          hfirst⟩
+  | halted r0 s' =>
+      exact Or.inr
+        (runFastTraceFuel_append_halted fp m n s s' r0
+          hfirst)
+  | fault f s' =>
+      exact Or.inr
+        (runFastTraceFuel_append_fault fp m n s s' f
+          hfirst)
+
+/-- Fast-layer trace length is bounded by the fuel: a
+    segment never records more pcs than steps it was
+    given, so a decided packed segment of length `m`
+    cannot hide extra executed steps beyond the chunk. -/
+theorem runFastTraceFuel_trace_length_le (fp : FProg) :
+    ∀ (n : Nat) (s : FState),
+      (runFastTraceFuel fp n s).2.length ≤ n := by
+  intro n
+  induction n with
+  | zero => intro s; simp [runFastTraceFuel]
+  | succ n ih =>
+      intro s
+      cases hstep : fStep fp s with
+      | running s' =>
+          simp only [runFastTraceFuel, hstep,
+            List.length_cons]
+          have h := ih s'
+          omega
+      | halted r0 s' => simp [runFastTraceFuel, hstep]
+      | fault f s' => simp [runFastTraceFuel, hstep]
+
+/-- Fast-layer trace length, running case: a segment
+    that ends still running used every step of its
+    fuel, so its trace has exactly `n` pcs. With
+    `runFastTraceFuel_trace_length_le`, a chunk that
+    decides to a running checkpoint therefore pins
+    the executed step count exactly, not only an upper
+    bound -- the length half of the packed-trace
+    equality the chunk decides state. -/
+theorem runFastTraceFuel_trace_length_eq_of_running
+    (fp : FProg) :
+    ∀ (n : Nat) (s s' : FState),
+      (runFastTraceFuel fp n s).1 = .running s' →
+      (runFastTraceFuel fp n s).2.length = n := by
+  intro n
+  induction n with
+  | zero => intro s s' h; simp [runFastTraceFuel]
+  | succ n ih =>
+      intro s s' h
+      cases hstep : fStep fp s with
+      | running s'' =>
+          have hfirst :
+              (runFastTraceFuel fp n s'').1
+                = .running s' := by
+            have h' := h
+            simp only [runFastTraceFuel, hstep] at h'
+            exact h'
+          simp only [runFastTraceFuel, hstep,
+            List.length_cons]
+          rw [ih s'' s' hfirst]
+      | halted r0 s'' =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+      | fault f s'' =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+
+/-- Checkpoint substitution through a chunk boundary, in
+    one statement: if a first segment ends still running
+    in a history-form state `s'`, and `s''` is the same
+    checkpoint with the write overlay in another form
+    (field-for-field equal, overlays passing the equality
+    check), then continuing from the substituted
+    checkpoint for the remaining fuel gives the same
+    abstracted outcome as the unsegmented `m + n` run,
+    and the two segment traces concatenate to the whole
+    run's trace. This is exactly the step the chunked
+    kernel decides rely on at every boundary --
+    compaction between chunks -- composed from
+    `runFastTraceFuel_append_running` and
+    `runFastTraceFuel_overlay_congr`; the concrete
+    overlay of the substituted run may still differ in
+    form from the unsegmented run's. -/
+theorem runFastTraceFuel_checkpoint_overlay_congr
+    {fp : FProg} (hdst : fDstBoundOk fp = true)
+    {m : Nat} {s s' s'' : FState}
+    (hfirst : (runFastTraceFuel fp m s).1
+      = .running s')
+    (hlen' : s'.regs.length = 11)
+    (hlen'' : s''.regs.length = 11)
+    (hregs : s'.regs = s''.regs) (hpc : s'.pc = s''.pc)
+    (hstack : s'.stack = s''.stack)
+    (hbase : s'.baseMem = s''.baseMem)
+    (hregions : s'.regions = s''.regions)
+    (hlogs : s'.logs = s''.logs)
+    (hret : s'.returnData = s''.returnData)
+    (hover : fOverlayEqBool s'.writes s''.writes = true)
+    (n : Nat) :
+    absOutcome (runFastTraceFuel fp n s'').1
+      = absOutcome (runFastTraceFuel fp (m + n) s).1
+    ∧ (runFastTraceFuel fp m s).2
+        ++ (runFastTraceFuel fp n s'').2
+      = (runFastTraceFuel fp (m + n) s).2 := by
+  have hsplit := runFastTraceFuel_append_running fp m n
+    s s' hfirst
+  obtain ⟨hout, htr⟩ := runFastTraceFuel_overlay_congr
+    hdst hlen' hlen'' hregs hpc hstack hbase hregions
+    hlogs hret hover n
+  constructor
+  · rw [hsplit]
+    exact hout.symm
+  · rw [hsplit]
+    rw [← htr]
+
 theorem packTrace_append (base : Nat) :
     ∀ (l1 l2 : List Nat),
       packTrace base (l1 ++ l2)

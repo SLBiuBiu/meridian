@@ -3,6 +3,68 @@
 Meridian is built every day now, in public. Newest first. Each entry is one
 shipped, verified change — no roadmaps, no promises.
 
+## 2026-12-26 — Iteration 9: RecoverNested, dst bound, thirteenth receipt
+- Validator/BPF: ATA RecoverNested leg against pinned Associated
+  Token and SPL Token ELFs on the local validator. Five refusals
+  (wrong wallet/destination/owner mint/nested mint, unsigned)
+  leave bytes and lamports unchanged; recovery adds exact bytes,
+  closes nested account, rent lands in wallet, CPI depth 2 into
+  SPL Token. Surfpool locally green; Agave CI asserts the leg.
+  Token-2022 nested path not exercised.
+- Bridge: destination-register bound kernel-decided in Lean over
+  all 7,233 Memo slots including lddw second slots, soundness
+  theorems proved, standard axioms only. Multibyte signed and
+  two-account one-signer executions kernel-decided, 13/13 chunks,
+  4/4 tamper mutants rejected. Eight kernel-decided inputs;
+  whole-program equivalence still not proved.
+- Receipt: Meteora DLMM thirteenth receipt, 1,769,016-byte ELF,
+  live off-curve PDA authority, no verified build record,
+  canonical metadata absences pinned, behavior unchecked,
+  verified fresh, badge fresh. Not an audit.
+- 458 tests. Site and README main points updated.
+
+## 2026-12-26 — Iteration 8: v0 lookup execution, trace mutants, twelfth receipt
+- Validator/BPF: a real lookup table is created, extended to
+  three addresses, and frozen on the local validator, then one
+  versioned (v0) transaction runs pinned SPL Token
+  TransferChecked and Memo with source/destination resolved as
+  writable lookup entries and the mint readonly; loaded
+  addresses and exact token bytes read back. Wrong-authority
+  extend, extend after freeze, and lookup index 9 of 3 are
+  refused with state unchanged. Surfpool locally green
+  (LiteSVM-based, not Agave consensus); Agave CI asserts the
+  leg. Deactivation/close cooldown not exercised.
+- Bridge: signed valid/invalid Memo trace mutants are now in
+  the signed-trace receipt, 4/4 rejected, and a mutant only
+  counts when the kernel prints the rejection, so a silent
+  OOM kill cannot pass as a rejection. Whole-program
+  equivalence still not proved.
+- Receipt: Raydium AMM v4 twelfth receipt, 1,406,384-byte
+  ELF, live off-curve PDA authority, no verified build
+  record, canonical metadata absences pinned, behavior
+  unchecked, verified fresh, badge fresh. Not an audit.
+- 446 tests. Site and README main points updated.
+
+## 2026-12-26 — Iteration 7: lookup table validator, input classes, eleventh receipt
+- Validator/BPF: pinned Address Lookup Table ELF preloaded at
+  canonical ID, 27-case signed model (create/extend/freeze/
+  deactivate refusals, duplicate append verbatim) with exact
+  bytes/owner/lamports read back after every case. Genesis
+  preload wrapping labelled; close-after-cooldown, 256 cap and
+  v0 resolution unchecked.
+- Bridge: three more Memo executions kernel-decided in Lean
+  (signed empty data, zero accounts valid, zero accounts
+  invalid UTF-8), 8/8 chunk decides, 6/6 tamper mutants
+  rejected, standard axioms only. Five kernel-decided inputs
+  total; whole-program equivalence not proved.
+- Receipt: Orca Whirlpool eleventh receipt, off-curve PDA
+  authority, verified-build record predates current deployment
+  so it does not cover these bytes, canonical IDL present,
+  security absence pinned, behavior unchecked, verified fresh,
+  badge fresh. Not an audit.
+- 439 tests. Site main points updated; README count left for
+  after PR #17 merges to avoid a docs conflict.
+
 ## 2026-12-26 — Iteration 6: Token-2022 validator, signed Lean traces, tenth receipt
 - Validator/BPF: pinned Token-2022 ELF preloaded at canonical ID,
   25-case behavior model as signed validator transactions with
@@ -956,3 +1018,25 @@ Marketplace dedicated repo not created; exact publish steps in
 docs/action.md pending approval. Awesome-list PR drafts finalized in
 hidden files, not opened. Outreach (trial offers, dev.to) waits until
 badge and Action are live.
+
+## 2026-12-26 iteration 10
+Validator: Token-2022 RecoverNested leg, wrong-token-program refusal both legs. Bridge: overlay compaction checker proved in Lean, two-signers Memo trace kernel-decided, equivalence not proved. Receipt: Kamino Lend fourteenth, verified fresh, verified build record predates deployment. 467 tests.
+
+## 2026-12-26 iteration 11
+Validator: multisig authority legs both token programs, over-threshold initialization accepted and funds immovable. Bridge: overlay checker completeness proved, exact byte-map decision, equivalence not proved. Receipt: Marinade Finance fifteenth, verified fresh, no verified build record. 481 tests.
+
+## 2026-12-26 iteration 12
+Validator: multisig mint/freeze authority legs both token programs, freeze survives mint rotation. Bridge: Memo signer matrix completed, overlay equivalence relation proved, equivalence not proved. Receipt: Phoenix v1 sixteenth, verified fresh, no verified build record. 491 tests.
+
+## 2026-12-26 iteration 13
+Validator: multisig delegate/close authority legs both token programs, holder cannot close. Bridge: UTF-8 width executions kernel decided, overlay congruence through execution, equivalence not proved. Receipt: Pump.fun bonding curve seventeenth, verified fresh, no verified build record. 501 tests.
+
+## 2026-12-26 iteration 14
+Validator: multisig owner approve/revoke legs both token programs, 17 cases each, refusals unchanged. Bridge: duplicate/three/readonly signer Memo shapes kernel decided, checkpoint substitution proved, equivalence not proved. Receipt: Drift v2 eighteenth, verified fresh, no verified build record. 511 tests.
+
+
+## 2026-12-27 iteration 15
+Validator: multisig set-authority variants both token programs, 27 cases each, freeze/owner/close/mint rotation and clearing, refusals unchanged. Bridge: executable/rejecting Memo shapes kernel decided, terminal stability proved, equivalence not proved. Receipt: Raydium CLMM nineteenth, verified fresh, verified build record predates deployment. 521 tests.
+
+## 2026-12-27 iteration 16
+Validator: multisig checked/burn legs both token programs, 27 cases each, refusals unchanged. Bridge: partial-log/data/truncated Memo shapes kernel decided (23 inputs), append dichotomy proved, equivalence not proved. Receipt: Jito Tip Distribution twentieth, verified fresh, no verified build record. 531 tests.

@@ -192,13 +192,14 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertEqual(
             [p[0] for p in test_validator.PRELOADED_PROGRAMS],
             ["memo", "spl-token", "spl-token-2022",
-             "associated-token"])
+             "associated-token", "address-lookup-table"])
         self.assertEqual(
             [p[1] for p in test_validator.PRELOADED_PROGRAMS],
             [memo_bridge.MEMO_PROGRAM_ID,
              behavior.TOKEN_PROGRAM_ID,
              behavior.TOKEN_2022_PROGRAM_ID,
-             test_validator.ATA_PROGRAM_ID])
+             test_validator.ATA_PROGRAM_ID,
+             test_validator.LOOKUP_TABLE_PROGRAM_ID])
         self.assertEqual(test_validator.fixture_pin_mismatches(),
                          [])
         # The Token-2022 pin is the checked-in receipt's pin,
@@ -215,6 +216,235 @@ class TransactionShapeTest(unittest.TestCase):
             test_validator.TOKEN_2022_ELF_SHA256)
         self.assertEqual(receipt["program"]["bytecode_len"],
                          1382016)
+
+
+    def test_lookup_table_fixture_is_pinned_deployed_bytes(self):
+        # Pin is the hash in the checked-in receipt
+        # (address-lookup-table-2026-12-26), whose program
+        # sits under the upgradeable loader with no upgrade
+        # authority; the ELF is sBPF v0, which is why the
+        # leg preloads instead of deploying through the
+        # upgradeable loader.
+        elf = test_validator.LOOKUP_TABLE_FIXTURE.read_bytes()
+        self.assertEqual(len(elf), 170144)
+        self.assertEqual(
+            hashlib.sha256(elf).hexdigest(),
+            test_validator.LOOKUP_TABLE_ELF_SHA256)
+        self.assertEqual(elf[0x30], 0)
+        receipt = json.loads((
+            Path(__file__).resolve().parent.parent / "proof"
+            / "receipts"
+            / "address-lookup-table-2026-12-26.json"
+        ).read_text())
+        self.assertEqual(
+            receipt["program_id"],
+            test_validator.LOOKUP_TABLE_PROGRAM_ID)
+        self.assertEqual(
+            receipt["program"]["bytecode_sha256"],
+            test_validator.LOOKUP_TABLE_ELF_SHA256)
+        self.assertEqual(receipt["program"]["bytecode_len"],
+                         170144)
+        self.assertIsNone(
+            receipt["program"]["upgrade_authority"])
+
+    def test_lookup_table_address_and_layout(self):
+        authority = bytes([11]) * 32
+        address, bump = test_validator.lookup_table_address(
+            authority, 12345)
+        # chain.find_program_address is the independent
+        # derivation the receipt metadata leg uses.
+        expected, expected_bump = chain.find_program_address(
+            [authority, struct.pack("<Q", 12345)],
+            test_validator.LOOKUP_TABLE_PROGRAM_ID)
+        self.assertEqual(chain.b58encode(address), expected)
+        self.assertEqual(bump, expected_bump)
+        self.assertFalse(chain.is_on_curve(address))
+        # The recent slot is a seed: another slot, another
+        # table for the same authority.
+        other, _bump = test_validator.lookup_table_address(
+            authority, 12346)
+        self.assertNotEqual(address, other)
+        x, y = bytes([21]) * 32, bytes([22]) * 32
+        state = {"exists": True, "authority": authority,
+                 "addresses": (x, y),
+                 "deactivation_slot":
+                     test_validator
+                     .LOOKUP_TABLE_NEVER_DEACTIVATED,
+                 "last_extended_slot": 999,
+                 "last_extended_slot_start_index": 0}
+        raw = test_validator.lookup_table_bytes(state)
+        self.assertEqual(len(raw), 56 + 64)
+        self.assertEqual(struct.unpack_from("<I", raw, 0),
+                         (1,))
+        self.assertEqual(
+            struct.unpack_from("<Q", raw, 4),
+            (test_validator.LOOKUP_TABLE_NEVER_DEACTIVATED,))
+        self.assertEqual(struct.unpack_from("<Q", raw, 12),
+                         (999,))
+        self.assertEqual(raw[20], 0)
+        self.assertEqual(raw[21], 1)
+        self.assertEqual(raw[22:54], authority)
+        self.assertEqual(raw[54:56], bytes(2))
+        self.assertEqual(raw[56:], x + y)
+        decoded = test_validator.lookup_table_decode(raw)
+        self.assertEqual(decoded["authority"],
+                         chain.b58encode(authority))
+        self.assertEqual(decoded["addresses"],
+                         [chain.b58encode(x),
+                          chain.b58encode(y)])
+        self.assertEqual(decoded["last_extended_slot"], 999)
+        # Frozen: authority tag 0 and the authority bytes
+        # zeroed, not left behind.
+        frozen = test_validator.lookup_table_bytes(
+            {**state, "authority": None})
+        self.assertEqual(frozen[21], 0)
+        self.assertEqual(frozen[22:54], bytes(32))
+        self.assertIsNone(
+            test_validator.lookup_table_decode(frozen)
+            ["authority"])
+        self.assertIsNone(test_validator.lookup_table_bytes(
+            test_validator.lookup_table_absent_state()))
+        with self.assertRaises(ValueError):
+            test_validator.lookup_table_decode(bytes(55))
+        with self.assertRaises(ValueError):
+            test_validator.lookup_table_decode(
+                bytes(56 + 16))
+
+    def test_lookup_table_cases_model_sequence(self):
+        payer = test_validator.Keypair(bytes([6]) * 32)
+        mallory = test_validator.Keypair(bytes([7]) * 32)
+        rows, tables, addresses = \
+            test_validator.lookup_table_cases(
+                payer.pubkey, mallory.pubkey, 1000)
+        self.assertEqual(len(rows), 27)
+        self.assertEqual(
+            [r["name"] for r in rows],
+            ["create_wrong_bump", "create", "create_again",
+             "extend_wrong_authority", "extend_empty",
+             "extend_without_payer_accounts", "extend_xy",
+             "extend_duplicate_x", "close_before_deactivate",
+             "close_wrong_authority",
+             "deactivate_wrong_authority", "deactivate",
+             "deactivate_again", "extend_after_deactivate",
+             "freeze_after_deactivate",
+             "close_immediately_after_deactivate",
+             "create_future_slot",
+             "create_b_unsigned_authority",
+             "extend_b_unsigned_authority", "extend_b_xy",
+             "freeze_b_wrong_authority",
+             "freeze_b_unsigned_authority", "freeze_b",
+             "freeze_b_again", "extend_frozen_b",
+             "deactivate_frozen_b", "close_frozen_b"])
+        # Drive the model at dummy increasing execution
+        # slots; outcomes and error kinds are the model's,
+        # stated here so a model edit cannot quietly move
+        # the expectation the validator leg checks against.
+        states = {role: test_validator
+                  .lookup_table_absent_state()
+                  for role in tables}
+        outcomes = []
+        for i, row in enumerate(rows):
+            before = test_validator.lookup_table_bytes(
+                states[row["table"]])
+            model = test_validator.lookup_table_apply(
+                states[row["table"]],
+                execution_slot=1010 + 3 * i, **row["model"])
+            states[row["table"]] = model["state"]
+            outcomes.append((model["ok"],
+                             model["error_kind"],
+                             model["cpi_depth"]))
+            if not model["ok"]:
+                # A refusal never moves the modeled bytes.
+                self.assertEqual(
+                    test_validator.lookup_table_bytes(
+                        model["state"]), before, row["name"])
+        self.assertEqual(
+            outcomes,
+            [(False, "Custom", 1),
+             (True, None, 2),
+             (True, None, 1),
+             (False, "IncorrectAuthority", 1),
+             (False, "InvalidInstructionData", 1),
+             (False, "NotEnoughAccountKeys", 1),
+             (True, None, 2),
+             (True, None, 2),
+             (False, "InvalidArgument", 1),
+             (False, "IncorrectAuthority", 1),
+             (False, "IncorrectAuthority", 1),
+             (True, None, 1),
+             (False, "InvalidArgument", 1),
+             (False, "InvalidArgument", 1),
+             (False, "InvalidArgument", 1),
+             (False, "InvalidArgument", 1),
+             (False, "InvalidInstructionData", 1),
+             (True, None, 2),
+             (False, "MissingRequiredSignature", 1),
+             (True, None, 2),
+             (False, "IncorrectAuthority", 1),
+             (False, "MissingRequiredSignature", 1),
+             (True, None, 1),
+             (False, "Immutable", 1),
+             (False, "Immutable", 1),
+             (False, "Immutable", 1),
+             (False, "Immutable", 1)])
+        # Table A ends deactivated with the duplicate x
+        # appended verbatim; table B ends frozen; the
+        # future-slot table never existed.
+        final_a = test_validator.lookup_table_decode(
+            test_validator.lookup_table_bytes(
+                states["table_a"]))
+        self.assertEqual(
+            final_a["addresses"],
+            [chain.b58encode(addresses[name])
+             for name in ("x", "y", "x")])
+        self.assertEqual(
+            final_a["last_extended_slot_start_index"], 2)
+        self.assertNotEqual(
+            final_a["deactivation_slot"],
+            test_validator.LOOKUP_TABLE_NEVER_DEACTIVATED)
+        final_b = test_validator.lookup_table_decode(
+            test_validator.lookup_table_bytes(
+                states["table_b"]))
+        self.assertIsNone(final_b["authority"])
+        self.assertEqual(len(final_b["addresses"]), 2)
+        self.assertFalse(states["table_future"]["exists"])
+        # Instruction discriminators: create 0, freeze 1,
+        # extend 2, deactivate 3, close 4.
+        self.assertEqual(
+            [struct.unpack_from("<I", r["data"], 0)[0]
+             for r in rows],
+            [0, 0, 0, 2, 2, 2, 2, 2, 4, 4, 3, 3, 3, 2, 1, 4,
+             0, 0, 2, 2, 1, 1, 1, 1, 2, 3, 4])
+
+
+    def test_lookup_table_wrong_bump_error_split(self):
+        # A wrong bump is not one error: seeds hashing
+        # on-curve fail derivation (the program's custom
+        # error 1), seeds hashing off-curve to another
+        # address fail the table-address check
+        # (InvalidArgument). Both branches occur for real
+        # authority/slot pairs, so the model computes the
+        # candidate instead of naming one kind.
+        authority = bytes([11]) * 32
+        kinds = {}
+        for recent_slot in range(2000, 2100):
+            address, bump = \
+                test_validator.lookup_table_address(
+                    authority, recent_slot)
+            model = test_validator.lookup_table_apply(
+                test_validator.lookup_table_absent_state(),
+                "create", authority, True,
+                execution_slot=recent_slot + 10,
+                recent_slot=recent_slot,
+                bump=(bump + 1) % 256,
+                table_address=address)
+            self.assertFalse(model["ok"])
+            self.assertFalse(model["state"]["exists"])
+            kinds.setdefault(model["error_kind"], recent_slot)
+            if len(kinds) == 2:
+                break
+        self.assertEqual(set(kinds),
+                         {"Custom", "InvalidArgument"})
 
     def test_token_role_seeds_derive_model_keys(self):
         # The validator leg signs for the behavior model's
@@ -283,6 +513,2170 @@ class TransactionShapeTest(unittest.TestCase):
         spl_address, _bump = test_validator.ata_address(
             owner, mint)
         self.assertNotEqual(address, spl_address)
+
+    def test_recover_nested_case_shapes(self):
+        # Distinct stand-in pubkeys per role; the shapes are
+        # what is asserted here, the validator leg asserts
+        # the program's answers to them.
+        addresses = {
+            role: bytes([n]) * 32 for n, role in enumerate((
+                "nested", "nested_mint", "destination",
+                "owner_ata", "owner_mint", "wallet",
+                "mallory"), start=21)}
+        cases = test_validator.recover_nested_cases(addresses)
+        self.assertEqual(
+            [label for label, _ix, _ok, _r, _s in cases],
+            ["recover-wrong-wallet",
+             "recover-wrong-destination",
+             "recover-wrong-owner-mint",
+             "recover-wrong-nested-mint",
+             "recover-unsigned-wallet",
+             "recover-wrong-token-program",
+             "recover-nested"])
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s in cases],
+            [False, False, False, False, False, False, True])
+        pid, accounts, data = cases[-1][1]
+        self.assertEqual(
+            pid, chain.b58decode(test_validator.ATA_PROGRAM_ID))
+        self.assertEqual(data, b"\x02")
+        self.assertEqual(accounts, [
+            (addresses["nested"], False, True),
+            (addresses["nested_mint"], False, False),
+            (addresses["destination"], False, True),
+            (addresses["owner_ata"], False, False),
+            (addresses["owner_mint"], False, False),
+            # The wallet signs and receives the rent.
+            (addresses["wallet"], True, True),
+            (chain.b58decode(behavior.TOKEN_PROGRAM_ID),
+             False, False)])
+        # Each derivation refusal changes exactly one
+        # account from the correct instruction, so a refusal
+        # on the validator is attributable to that one
+        # derivation mismatch; the unsigned case changes
+        # none and differs only in who signs.
+        for _label, ix, _ok, _reason, _signer in cases[:4]:
+            changed = [a != b for a, b in
+                       zip(ix[1], accounts, strict=True)]
+            self.assertEqual(sum(changed), 1)
+            self.assertEqual(ix[0], pid)
+            self.assertEqual(ix[2], b"\x02")
+        # The unsigned case is the correct instruction with
+        # only the wallet's signer flag dropped.
+        unsigned = cases[4][1][1]
+        self.assertEqual(
+            unsigned,
+            [*accounts[:5],
+             (addresses["wallet"], False, True),
+             *accounts[6:]])
+        # The wrong-token-program case is the correct
+        # instruction with only the token program account
+        # swapped to the other pinned token program, under
+        # which none of the ATA addresses derive.
+        wrong_program = cases[5][1][1]
+        self.assertEqual(
+            wrong_program,
+            [*accounts[:6],
+             (chain.b58decode(
+                 behavior.TOKEN_2022_PROGRAM_ID),
+              False, False)])
+        # Each case is signed by the wallet it names, so a
+        # refusal is the derivation mismatch alone.
+        self.assertEqual(
+            [signer for _l, _ix, _ok, _r, signer in cases],
+            ["mallory", "wallet", "wallet", "wallet",
+             "none", "wallet", "wallet"])
+        # The Token-2022 variant names Token-2022 in the
+        # correct instruction and SPL Token in the
+        # wrong-token-program refusal, nothing else moving.
+        cases_2022 = test_validator.recover_nested_cases(
+            addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, _ix, _ok, _r, _s
+             in cases_2022],
+            [label for label, _ix, _ok, _r, _s in cases])
+        self.assertEqual(
+            cases_2022[-1][1][1],
+            [*accounts[:6],
+             (chain.b58decode(
+                 behavior.TOKEN_2022_PROGRAM_ID),
+              False, False)])
+        self.assertEqual(cases_2022[5][1][1], accounts)
+        # The modeled amounts prove addition onto the
+        # destination, not an overwrite of it.
+        self.assertGreater(test_validator.RECOVER_NESTED_AMOUNT,
+                           0)
+        self.assertGreater(
+            test_validator.RECOVER_DESTINATION_AMOUNT, 0)
+        self.assertGreater(test_validator.RECOVER_OWNER_AMOUNT,
+                           0)
+
+    def test_recover_nested_leg_gate(self):
+        labels = ["recover-wrong-wallet",
+                  "recover-wrong-destination",
+                  "recover-wrong-owner-mint",
+                  "recover-wrong-nested-mint",
+                  "recover-unsigned-wallet",
+                  "recover-wrong-token-program",
+                  "recover-nested"]
+        leg = {
+            "all_agree": True, "pre_state_match": True,
+            "wallet_signed": True,
+            "token_program_id": behavior.TOKEN_PROGRAM_ID,
+            "account_data_len": behavior.ACCOUNT_LEN,
+            "extension_tail_hex": "",
+            "cases": [{"label": label,
+                       "actual_ok": label == "recover-nested",
+                       "unchanged": label != "recover-nested"}
+                      for label in labels],
+            "nested_closed": True,
+            "nested_lamports_before": 2039280,
+            "wallet_lamports_delta": 2039280,
+            "destination_bytes_match": True,
+            "destination_amount_before":
+                test_validator.RECOVER_DESTINATION_AMOUNT,
+            "nested_amount":
+                test_validator.RECOVER_NESTED_AMOUNT,
+            "destination_amount_after":
+                test_validator.RECOVER_DESTINATION_AMOUNT
+                + test_validator.RECOVER_NESTED_AMOUNT,
+            "owner_ata_unchanged": True,
+            "cpi_max_depth": 2,
+            "cpi_inner_program_ids":
+                [behavior.TOKEN_PROGRAM_ID],
+            "inner_instruction_count": 2}
+        self.assertTrue(
+            test_validator._recover_nested_leg_ok(leg))
+        # An unsigned wallet, a refusal that moved state, rent
+        # that did not reach the wallet, a destination that
+        # lost the pre-existing balance, or a missing close
+        # CPI each fail the gate.
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            {**leg, "wallet_signed": False}))
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            {**leg, "cases": [
+                {**leg["cases"][0], "unchanged": False},
+                *leg["cases"][1:]]}))
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            {**leg, "wallet_lamports_delta": 0}))
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            {**leg, "destination_amount_after":
+             test_validator.RECOVER_NESTED_AMOUNT}))
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            {**leg, "inner_instruction_count": 1}))
+        # The Token-2022 gate wants the 170-byte account
+        # with the ImmutableOwner tail and Token-2022 CPI
+        # evidence; the SPL leg does not pass it, and a
+        # Token-2022 leg modeled at 165 bytes fails too.
+        leg_2022 = {
+            **leg,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "account_data_len": behavior.ACCOUNT_LEN + 5,
+            "extension_tail_hex": "0207000000",
+            "cpi_inner_program_ids":
+                [behavior.TOKEN_2022_PROGRAM_ID]}
+        self.assertTrue(test_validator._recover_nested_leg_ok(
+            leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            leg, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(test_validator._recover_nested_leg_ok(
+            {**leg_2022,
+             "account_data_len": behavior.ACCOUNT_LEN,
+             "extension_tail_hex": ""},
+            behavior.TOKEN_2022_PROGRAM_ID))
+
+    def test_multisig_model_layout(self):
+        members = [bytes([n]) * 32 for n in (41, 42, 43)]
+        raw = test_validator.multisig_bytes(2, members)
+        self.assertEqual(len(raw), test_validator.MULTISIG_LEN)
+        self.assertEqual(test_validator.MULTISIG_LEN, 355)
+        # m, n, initialized, then the member slots in
+        # order and zeroed unused slots up to eleven.
+        self.assertEqual(raw[:3], bytes([2, 3, 1]))
+        self.assertEqual(raw[3:3 + 96], b"".join(members))
+        self.assertEqual(raw[3 + 96:], bytes(32 * 8))
+        self.assertEqual(
+            test_validator.multisig_bytes(
+                2, members, initialized=False),
+            bytes(355))
+        # A threshold above the member count models as
+        # written: m=4 over the same three members, which
+        # is what the pinned bytes store.
+        over = test_validator.multisig_bytes(
+            test_validator.MULTISIG_OVER_M, members)
+        self.assertEqual(over[:3], bytes([4, 3, 1]))
+        decoded = test_validator.multisig_decode(over)
+        self.assertEqual(decoded["m"], 4)
+        self.assertEqual(decoded["n"], 3)
+        self.assertTrue(decoded["initialized"])
+        self.assertEqual(
+            decoded["members"],
+            [chain.b58encode(m) for m in members])
+        self.assertIsNone(test_validator.multisig_decode(None))
+        self.assertIsNone(
+            test_validator.multisig_decode(bytes(165)))
+
+    def test_multisig_case_shapes(self):
+        addresses = {
+            role: bytes([n]) * 32 for n, role in enumerate((
+                "multisig", "over_multisig", "mint", "src",
+                "over_src", "dst", "member_a", "member_b",
+                "member_c", "mallory"), start=51)}
+        cases = test_validator.multisig_cases(addresses)
+        self.assertEqual(
+            [label for label, *_ in cases],
+            ["initialize-multisig-threshold-zero",
+             "initialize-multisig-threshold-above-members",
+             "transfer-over-threshold-all-members",
+             "transfer-over-threshold-duplicate-member",
+             "initialize-multisig",
+             "reinitialize-multisig",
+             "transfer-one-member",
+             "transfer-member-and-nonmember",
+             "transfer-unsigned-second-member",
+             "transfer-duplicate-member",
+             "transfer-wrong-authority",
+             "transfer-two-members",
+             "transfer-other-two-members"])
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, True, False, False, True, False, False,
+             False, False, False, False, True, True])
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases],
+            [(), (),
+             ("member_a", "member_b", "member_c"),
+             ("member_a", "member_b", "member_c"),
+             (), (), ("member_a",),
+             ("member_a", "mallory"), ("member_a",),
+             ("member_a",), ("member_a", "member_b"),
+             ("member_a", "member_b"),
+             ("member_b", "member_c")])
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        # InitializeMultisig2: data [19, m], the multisig
+        # writable, members listed as readonly non-signers.
+        pid, accounts, data = cases[4][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(data, bytes([19, 2]))
+        self.assertEqual(accounts, [
+            (addresses["multisig"], False, True),
+            (addresses["member_a"], False, False),
+            (addresses["member_b"], False, False),
+            (addresses["member_c"], False, False)])
+        # The zero-threshold refusal is the same
+        # instruction with only m dropped to zero; the
+        # above-members case is the same shape on the
+        # second multisig with m raised to four, and is
+        # expected to succeed on the pinned bytes.
+        self.assertEqual(cases[0][1][1], accounts)
+        self.assertEqual(cases[0][1][2], bytes([19, 0]))
+        self.assertEqual(
+            cases[1][1][1],
+            [(addresses["over_multisig"], False, True),
+             *accounts[1:]])
+        self.assertEqual(cases[1][1][2], bytes([19, 4]))
+        # TransferChecked under the multisig authority:
+        # src/mint/dst/authority, then the member signers.
+        pid, accounts, data = cases[11][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([12]) + struct.pack(
+                "<Q", test_validator.MULTISIG_FIRST_AMOUNT)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["mint"], False, False),
+            (addresses["dst"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_b"], True, False)])
+        # The over-threshold transfers name the second
+        # source and multisig, with all three members
+        # signing -- the duplicate case lists member_a
+        # twice to pad the signer entries to four.
+        self.assertEqual(
+            cases[2][1][1],
+            [(addresses["over_src"], False, True),
+             (addresses["mint"], False, False),
+             (addresses["dst"], False, True),
+             (addresses["over_multisig"], False, False),
+             (addresses["member_a"], True, False),
+             (addresses["member_b"], True, False),
+             (addresses["member_c"], True, False)])
+        self.assertEqual(
+            cases[3][1][1],
+            [*cases[2][1][1][:5],
+             (addresses["member_a"], True, False),
+             *cases[2][1][1][5:]])
+        # The unsigned-second-member case lists member_b
+        # with the signer flag dropped, nothing else moving.
+        self.assertEqual(
+            cases[8][1][1],
+            [*accounts[:5],
+             (addresses["member_b"], False, False)])
+        # The duplicate case lists member_a twice, both
+        # flagged signer; only one distinct member signs.
+        self.assertEqual(
+            cases[9][1][1],
+            [*accounts[:5],
+             (addresses["member_a"], True, False)])
+        # The wrong-authority case swaps only the authority
+        # account for the nonmember, two members signing.
+        self.assertEqual(
+            cases[10][1][1],
+            [*accounts[:3],
+             (addresses["mallory"], False, False),
+             *accounts[4:]])
+        # Modeled balances: refusals and initializations
+        # move nothing, the over-threshold source never
+        # moves, and each success adds its amount onto
+        # the destination's pre-existing balance.
+        models = [model for *_x, model in cases]
+        self.assertEqual(
+            [m["multisig_initialized"] for m in models],
+            [False] * 4 + [True] * 9)
+        self.assertEqual(
+            [m["over_multisig_initialized"] for m in models],
+            [False] + [True] * 12)
+        self.assertEqual(
+            [(m["src_amount"], m["dst_amount"])
+             for m in models[:11]],
+            [(test_validator.MULTISIG_SRC_AMOUNT,
+              test_validator.MULTISIG_DST_AMOUNT_BEFORE)] * 11)
+        self.assertEqual(
+            {m["over_src_amount"] for m in models},
+            {test_validator.MULTISIG_OVER_SRC_AMOUNT})
+        self.assertGreater(
+            test_validator.MULTISIG_DST_AMOUNT_BEFORE, 0)
+        self.assertEqual(
+            models[-1]["dst_amount"],
+            test_validator.MULTISIG_DST_AMOUNT_BEFORE
+            + test_validator.MULTISIG_FIRST_AMOUNT
+            + test_validator.MULTISIG_SECOND_AMOUNT)
+        self.assertEqual(
+            models[-1]["src_amount"]
+            + models[-1]["dst_amount"],
+            test_validator.MULTISIG_SRC_AMOUNT
+            + test_validator.MULTISIG_DST_AMOUNT_BEFORE)
+        # The Token-2022 variant names Token-2022 as the
+        # program of every instruction, nothing else moving.
+        cases_2022 = test_validator.multisig_cases(
+            addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, *_ in cases_2022],
+            [label for label, *_ in cases])
+        for (_l, ix, *_rest), (_l2, ix_2022, *_rest2) in \
+                zip(cases, cases_2022, strict=True):
+            self.assertEqual(
+                ix_2022[0],
+                chain.b58decode(
+                    behavior.TOKEN_2022_PROGRAM_ID))
+            self.assertEqual(ix_2022[1:], ix[1:])
+
+    def test_multisig_leg_gate(self):
+        labels = [
+            "initialize-multisig-threshold-zero",
+            "initialize-multisig-threshold-above-members",
+            "transfer-over-threshold-all-members",
+            "transfer-over-threshold-duplicate-member",
+            "initialize-multisig",
+            "reinitialize-multisig",
+            "transfer-one-member",
+            "transfer-member-and-nonmember",
+            "transfer-unsigned-second-member",
+            "transfer-duplicate-member",
+            "transfer-wrong-authority",
+            "transfer-two-members",
+            "transfer-other-two-members"]
+        oks = [False, True, False, False, True, False,
+               False, False, False, False, False, True, True]
+        kinds = ["Custom", None, "MissingRequiredSignature",
+                 "MissingRequiredSignature", None, "Custom",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", "Custom",
+                 None, None]
+        signers = [[], [],
+                   ["member_a", "member_b", "member_c"],
+                   ["member_a", "member_b", "member_c"],
+                   [], [], ["member_a"],
+                   ["member_a", "mallory"], ["member_a"],
+                   ["member_a"], ["member_a", "member_b"],
+                   ["member_a", "member_b"],
+                   ["member_b", "member_c"]]
+        src_after = (test_validator.MULTISIG_SRC_AMOUNT
+                     - test_validator.MULTISIG_FIRST_AMOUNT
+                     - test_validator.MULTISIG_SECOND_AMOUNT)
+        dst_after = (test_validator.MULTISIG_DST_AMOUNT_BEFORE
+                     + test_validator.MULTISIG_FIRST_AMOUNT
+                     + test_validator.MULTISIG_SECOND_AMOUNT)
+        leg = {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": behavior.TOKEN_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": test_validator.MULTISIG_M,
+            "multisig_n": 3,
+            "over_multisig_m":
+                test_validator.MULTISIG_OVER_M,
+            "over_multisig_n": 3,
+            "over_multisig_decoded": {
+                "m": test_validator.MULTISIG_OVER_M, "n": 3,
+                "initialized": True,
+                "members": ["member-a", "member-b",
+                            "member-c"]},
+            "members": ["member-a", "member-b", "member-c"],
+            "multisig_account": "multisig",
+            "over_multisig_account": "over-multisig",
+            "src_owner": "multisig",
+            "over_src_owner": "over-multisig",
+            "cases": [{"label": label, "actual_ok": ok,
+                       "error_kind": kind,
+                       "signers": case_signers,
+                       "unchanged": not ok,
+                       "state_match": True}
+                      for label, ok, kind, case_signers in
+                      zip(labels, oks, kinds, signers,
+                          strict=True)],
+            "multisig_bytes_match": True,
+            "over_multisig_bytes_match": True,
+            "src_bytes_match": True,
+            "over_src_bytes_match": True,
+            "dst_bytes_match": True,
+            "src_amount_before":
+                test_validator.MULTISIG_SRC_AMOUNT,
+            "over_src_amount":
+                test_validator.MULTISIG_OVER_SRC_AMOUNT,
+            "dst_amount_before":
+                test_validator.MULTISIG_DST_AMOUNT_BEFORE,
+            "src_amount_after": src_after,
+            "dst_amount_after": dst_after,
+            "src_decoded": {"amount": src_after},
+            "over_src_decoded": {
+                "amount":
+                    test_validator.MULTISIG_OVER_SRC_AMOUNT},
+            "dst_decoded": {"amount": dst_after}}
+        self.assertTrue(test_validator._multisig_leg_ok(leg))
+        # A refusal that moved state, a case signed by the
+        # wrong set, an over-threshold multisig decoded at
+        # the member count, a destination that lost its
+        # pre-existing balance, a wrong multisig length, or
+        # a duplicated member each fail the gate.
+        self.assertFalse(test_validator._multisig_leg_ok(
+            {**leg, "cases": [
+                {**leg["cases"][6], "unchanged": False}
+                if i == 6 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(test_validator._multisig_leg_ok(
+            {**leg, "cases": [
+                {**leg["cases"][11],
+                 "signers": ["member_a", "mallory"]}
+                if i == 11 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(test_validator._multisig_leg_ok(
+            {**leg, "over_multisig_decoded": {
+                **leg["over_multisig_decoded"], "m": 3}}))
+        self.assertFalse(test_validator._multisig_leg_ok(
+            {**leg, "dst_amount_after":
+             test_validator.MULTISIG_FIRST_AMOUNT
+             + test_validator.MULTISIG_SECOND_AMOUNT}))
+        self.assertFalse(test_validator._multisig_leg_ok(
+            {**leg, "multisig_len": 165}))
+        self.assertFalse(test_validator._multisig_leg_ok(
+            {**leg, "members":
+             ["member-a", "member-a", "member-c"]}))
+        # The Token-2022 gate wants Token-2022 named as
+        # the token program; the SPL leg does not pass it.
+        leg_2022 = {
+            **leg,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID}
+        self.assertTrue(test_validator._multisig_leg_ok(
+            leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(test_validator._multisig_leg_ok(
+            leg, behavior.TOKEN_2022_PROGRAM_ID))
+
+    def test_multisig_authority_case_shapes(self):
+        addresses = {
+            role: bytes([n]) * 32 for n, role in enumerate((
+                "multisig", "mint", "src", "dst", "member_a",
+                "member_b", "member_c", "mallory", "holder",
+                "new_authority"), start=71)}
+        cases = test_validator.multisig_authority_cases(
+            addresses)
+        labels = [
+            "mint-one-member", "mint-member-and-nonmember",
+            "mint-duplicate-member", "mint-two-members",
+            "mint-other-two-members", "freeze-one-member",
+            "freeze-two-members", "transfer-from-frozen",
+            "thaw-one-member", "thaw-two-members",
+            "set-mint-authority-one-member",
+            "set-mint-authority-two-members",
+            "mint-by-former-multisig",
+            "mint-by-new-authority",
+            "freeze-after-mint-rotation-two-members",
+            "thaw-after-mint-rotation-two-members"]
+        self.assertEqual([label for label, *_ in cases],
+                         labels)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, False, False, True, True, False, True,
+             False, False, True, False, True, False, True,
+             True, True])
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases],
+            [("member_a",), ("member_a", "mallory"),
+             ("member_a",), ("member_a", "member_b"),
+             ("member_b", "member_c"), ("member_a",),
+             ("member_a", "member_c"), ("holder",),
+             ("member_b",), ("member_a", "member_b"),
+             ("member_c",), ("member_a", "member_c"),
+             ("member_a", "member_b"), ("new_authority",),
+             ("member_b", "member_c"),
+             ("member_a", "member_c")])
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        # MintTo under the multisig authority:
+        # mint/dst/authority, then the member signers.
+        pid, accounts, data = cases[3][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([7]) + struct.pack(
+                "<Q",
+                test_validator.MULTISIG_AUTHORITY_FIRST_MINT))
+        self.assertEqual(accounts, [
+            (addresses["mint"], False, True),
+            (addresses["src"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_b"], True, False)])
+        # The duplicate case lists member_a twice, both
+        # flagged signer; only one distinct member signs.
+        self.assertEqual(
+            cases[2][1][1],
+            [*accounts[:4],
+             (addresses["member_a"], True, False)])
+        # FreezeAccount and ThawAccount differ only in
+        # the discriminant byte and the signer pair.
+        pid, accounts, data = cases[6][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(data, bytes([10]))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["mint"], False, False),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_c"], True, False)])
+        self.assertEqual(cases[9][1][2], bytes([11]))
+        self.assertEqual(
+            cases[9][1][1],
+            [*accounts[:4],
+             (addresses["member_b"], True, False)])
+        # The frozen transfer names the holder as
+        # authority and signer, so its refusal is the
+        # frozen state, not a missing signature.
+        pid, accounts, data = cases[7][1]
+        self.assertEqual(
+            data, bytes([12]) + struct.pack("<Q", 1)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["mint"], False, False),
+            (addresses["dst"], False, True),
+            (addresses["holder"], False, False),
+            (addresses["holder"], True, False)])
+        # SetAuthority (mint tokens) to the new single
+        # authority: one-byte COption tag plus pubkey.
+        pid, accounts, data = cases[11][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([6, 0, 1])
+            + addresses["new_authority"])
+        self.assertEqual(accounts, [
+            (addresses["mint"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_c"], True, False)])
+        # After the rotation the former multisig mints
+        # with the same shape as the succeeding
+        # two-member mint, and the new authority mints
+        # as a single signer with no member accounts.
+        self.assertEqual(cases[12][1][1], cases[3][1][1])
+        pid, accounts, data = cases[13][1]
+        self.assertEqual(
+            data, bytes([7]) + struct.pack(
+                "<Q",
+                test_validator
+                .MULTISIG_AUTHORITY_ROTATED_MINT))
+        self.assertEqual(accounts, [
+            (addresses["mint"], False, True),
+            (addresses["src"], False, True),
+            (addresses["new_authority"], True, False)])
+        # Modeled state: refusals move nothing, supply
+        # is the source balance throughout (the
+        # destination never receives), the source is
+        # frozen only between a freeze and its thaw,
+        # and the mint authority moves exactly at the
+        # rotation while the freeze authority never
+        # leaves the multisig.
+        models = [model for *_x, model in cases]
+        for model in models:
+            self.assertEqual(model["supply"],
+                             model["src_amount"])
+            self.assertEqual(model["dst_amount"], 0)
+            self.assertEqual(model["freeze_authority"],
+                             "multisig")
+        self.assertEqual(
+            [m["supply"] for m in models],
+            [0, 0, 0,
+             test_validator.MULTISIG_AUTHORITY_FIRST_MINT]
+            + [test_validator.MULTISIG_AUTHORITY_FIRST_MINT
+               + test_validator
+               .MULTISIG_AUTHORITY_SECOND_MINT] * 9
+            + [test_validator.MULTISIG_AUTHORITY_FIRST_MINT
+               + test_validator
+               .MULTISIG_AUTHORITY_SECOND_MINT
+               + test_validator
+               .MULTISIG_AUTHORITY_ROTATED_MINT] * 3)
+        self.assertEqual(
+            [m["src_state"] for m in models],
+            [1] * 6 + [2] * 3 + [1] * 5 + [2, 1])
+        self.assertEqual(
+            [m["mint_authority"] for m in models],
+            ["multisig"] * 11 + ["new_authority"] * 5)
+        # The Token-2022 variant names Token-2022 as the
+        # program of every instruction, nothing else
+        # moving.
+        cases_2022 = \
+            test_validator.multisig_authority_cases(
+                addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, *_ in cases_2022], labels)
+        for (_l, ix, *_rest), (_l2, ix_2022, *_rest2) in \
+                zip(cases, cases_2022, strict=True):
+            self.assertEqual(
+                ix_2022[0],
+                chain.b58decode(
+                    behavior.TOKEN_2022_PROGRAM_ID))
+            self.assertEqual(ix_2022[1:], ix[1:])
+
+    def test_multisig_authority_leg_gate(self):
+        labels = [
+            "mint-one-member", "mint-member-and-nonmember",
+            "mint-duplicate-member", "mint-two-members",
+            "mint-other-two-members", "freeze-one-member",
+            "freeze-two-members", "transfer-from-frozen",
+            "thaw-one-member", "thaw-two-members",
+            "set-mint-authority-one-member",
+            "set-mint-authority-two-members",
+            "mint-by-former-multisig",
+            "mint-by-new-authority",
+            "freeze-after-mint-rotation-two-members",
+            "thaw-after-mint-rotation-two-members"]
+        oks = [False, False, False, True, True, False,
+               True, False, False, True, False, True, False,
+               True, True, True]
+        kinds = ["MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None, None,
+                 "MissingRequiredSignature", None, "Custom",
+                 "MissingRequiredSignature", None,
+                 "MissingRequiredSignature", None, "Custom",
+                 None, None, None]
+        signers = [["member_a"], ["member_a", "mallory"],
+                   ["member_a"], ["member_a", "member_b"],
+                   ["member_b", "member_c"], ["member_a"],
+                   ["member_a", "member_c"], ["holder"],
+                   ["member_b"], ["member_a", "member_b"],
+                   ["member_c"], ["member_a", "member_c"],
+                   ["member_a", "member_b"],
+                   ["new_authority"],
+                   ["member_b", "member_c"],
+                   ["member_a", "member_c"]]
+        supply_after = (
+            test_validator.MULTISIG_AUTHORITY_FIRST_MINT
+            + test_validator.MULTISIG_AUTHORITY_SECOND_MINT
+            + test_validator
+            .MULTISIG_AUTHORITY_ROTATED_MINT)
+        leg = {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": behavior.TOKEN_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": test_validator.MULTISIG_M,
+            "multisig_n": 3,
+            "members": ["member-a", "member-b",
+                        "member-c"],
+            "multisig_account": "multisig",
+            "src_owner": "holder", "dst_owner": "holder",
+            "new_authority": "new-authority",
+            "mint_authority_before": "multisig",
+            "mint_authority_after": "new-authority",
+            "freeze_authority": "multisig",
+            "cases": [{"label": label, "actual_ok": ok,
+                       "error_kind": kind,
+                       "signers": case_signers,
+                       "unchanged": not ok,
+                       "state_match": True}
+                      for label, ok, kind, case_signers in
+                      zip(labels, oks, kinds, signers,
+                          strict=True)],
+            "multisig_bytes_match": True,
+            "mint_bytes_match": True,
+            "src_bytes_match": True,
+            "dst_bytes_match": True,
+            "first_mint":
+                test_validator
+                .MULTISIG_AUTHORITY_FIRST_MINT,
+            "second_mint":
+                test_validator
+                .MULTISIG_AUTHORITY_SECOND_MINT,
+            "rotated_mint":
+                test_validator
+                .MULTISIG_AUTHORITY_ROTATED_MINT,
+            "supply_after": supply_after,
+            "src_amount_after": supply_after,
+            "dst_amount_after": 0,
+            "src_state_after": 1,
+            "mint_decoded": {
+                "supply": supply_after,
+                "mint_authority": "new-authority",
+                "freeze_authority": "multisig"},
+            "src_decoded": {"amount": supply_after,
+                            "state": 1},
+            "dst_decoded": {"amount": 0}}
+        self.assertTrue(
+            test_validator._multisig_authority_leg_ok(leg))
+        # A threshold refusal that moved state, the
+        # former multisig minting after the rotation, a
+        # freeze authority that moved with the mint
+        # authority, a new authority who is also a
+        # member, a source left frozen, or supply that
+        # is not the source balance each fail the gate.
+        self.assertFalse(
+            test_validator._multisig_authority_leg_ok(
+                {**leg, "cases": [
+                    {**leg["cases"][0], "unchanged": False}
+                    if i == 0 else case
+                    for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_authority_leg_ok(
+                {**leg, "cases": [
+                    {**leg["cases"][12],
+                     "actual_ok": True, "error_kind": None,
+                     "unchanged": False}
+                    if i == 12 else case
+                    for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_authority_leg_ok(
+                {**leg, "mint_decoded": {
+                    **leg["mint_decoded"],
+                    "freeze_authority": "new-authority"}}))
+        self.assertFalse(
+            test_validator._multisig_authority_leg_ok(
+                {**leg, "new_authority": "member-a",
+                 "mint_authority_after": "member-a",
+                 "mint_decoded": {
+                     **leg["mint_decoded"],
+                     "mint_authority": "member-a"}}))
+        self.assertFalse(
+            test_validator._multisig_authority_leg_ok(
+                {**leg, "src_state_after": 2,
+                 "src_decoded": {
+                     **leg["src_decoded"], "state": 2}}))
+        self.assertFalse(
+            test_validator._multisig_authority_leg_ok(
+                {**leg, "supply_after": supply_after + 1}))
+        # The Token-2022 gate wants Token-2022 named as
+        # the token program; the SPL leg does not pass
+        # it.
+        leg_2022 = {
+            **leg,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID}
+        self.assertTrue(
+            test_validator._multisig_authority_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_authority_leg_ok(
+                leg, behavior.TOKEN_2022_PROGRAM_ID))
+
+    def test_multisig_delegate_close_case_shapes(self):
+        addresses = {
+            role: bytes([n]) * 32 for n, role in enumerate((
+                "multisig", "mint", "src", "dst",
+                "rent_destination", "member_a", "member_b",
+                "member_c", "mallory", "holder",
+                "new_authority"), start=91)}
+        cases = test_validator.multisig_delegate_close_cases(
+            addresses)
+        labels = [
+            "approve-multisig-delegate",
+            "delegate-transfer-one-member",
+            "delegate-transfer-member-and-nonmember",
+            "delegate-transfer-duplicate-member",
+            "delegate-transfer-two-members",
+            "delegate-transfer-over-delegated-amount",
+            "delegate-transfer-other-two-members",
+            "revoke-delegate-by-holder",
+            "delegate-transfer-after-revoke",
+            "transfer-all-back-by-holder",
+            "set-close-authority-by-holder",
+            "close-by-holder",
+            "close-one-member",
+            "close-member-and-nonmember",
+            "close-duplicate-member",
+            "set-close-authority-one-member",
+            "set-close-authority-two-members",
+            "close-by-former-multisig",
+            "close-by-new-authority"]
+        self.assertEqual([label for label, *_ in cases],
+                         labels)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [True, False, False, False, True, False, True,
+             True, False, True, True, False, False, False,
+             False, False, True, False, True])
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases],
+            [("holder",), ("member_a",),
+             ("member_a", "mallory"), ("member_a",),
+             ("member_a", "member_b"),
+             ("member_b", "member_c"),
+             ("member_b", "member_c"), ("holder",),
+             ("member_a", "member_b"), ("holder",),
+             ("holder",), ("holder",), ("member_a",),
+             ("member_a", "mallory"), ("member_a",),
+             ("member_c",), ("member_a", "member_c"),
+             ("member_a", "member_b"), ("new_authority",)])
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        # Approve: source, delegate (readonly, unsigned),
+        # holder signer; the multisig is the delegate.
+        pid, accounts, data = cases[0][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([4]) + struct.pack(
+                "<Q",
+                test_validator
+                .MULTISIG_DELEGATE_APPROVED_AMOUNT))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["holder"], True, False)])
+        # Delegate TransferChecked names the multisig as
+        # authority, then the member signers; the
+        # over-delegated case asks one more than the
+        # remaining delegated amount.
+        pid, accounts, data = cases[4][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([12]) + struct.pack(
+                "<Q",
+                test_validator
+                .MULTISIG_DELEGATE_FIRST_AMOUNT)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["mint"], False, False),
+            (addresses["dst"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_b"], True, False)])
+        remaining = (
+            test_validator.MULTISIG_DELEGATE_APPROVED_AMOUNT
+            - test_validator.MULTISIG_DELEGATE_FIRST_AMOUNT)
+        self.assertEqual(
+            cases[5][1][2],
+            bytes([12]) + struct.pack("<Q", remaining + 1)
+            + bytes([behavior.DECIMALS]))
+        self.assertLess(
+            remaining + 1,
+            test_validator.MULTISIG_DELEGATE_SRC_AMOUNT
+            - test_validator.MULTISIG_DELEGATE_FIRST_AMOUNT)
+        # Revoke is the holder alone.
+        self.assertEqual(cases[7][1][2], bytes([5]))
+        self.assertEqual(cases[7][1][1], [
+            (addresses["src"], False, True),
+            (addresses["holder"], True, False)])
+        # SetAuthority type 3 by the holder to the
+        # multisig, then by two members to the new
+        # authority: one-byte COption tag plus pubkey.
+        pid, accounts, data = cases[10][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([6, 3, 1]) + addresses["multisig"])
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["holder"], True, False)])
+        pid, accounts, data = cases[16][1]
+        self.assertEqual(
+            data,
+            bytes([6, 3, 1]) + addresses["new_authority"])
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_c"], True, False)])
+        # CloseAccount: source, rent destination,
+        # authority, then member signers; the final
+        # close is the new authority as single signer.
+        pid, accounts, data = cases[12][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(data, bytes([9]))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["rent_destination"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False)])
+        self.assertEqual(cases[18][1][1], [
+            (addresses["src"], False, True),
+            (addresses["rent_destination"], False, True),
+            (addresses["new_authority"], True, False)])
+        # Modeled state: supply is conserved in
+        # source plus destination throughout, the
+        # delegate holds exactly the approved amount
+        # less the two spends until Revoke clears it,
+        # the close authority moves holder-set
+        # multisig then new authority, and only the
+        # final case closes the source.
+        models = [model for *_x, model in cases]
+        supply = (
+            test_validator.MULTISIG_DELEGATE_SRC_AMOUNT
+            + test_validator
+            .MULTISIG_DELEGATE_DST_AMOUNT_BEFORE)
+        for model in models:
+            self.assertEqual(model["supply"], supply)
+            self.assertEqual(
+                model["src_amount"] + model["dst_amount"],
+                supply)
+        self.assertEqual(
+            [m["delegate"] for m in models],
+            ["multisig"] * 7 + [None] * 12)
+        self.assertEqual(
+            [m["delegated_amount"] for m in models],
+            [test_validator
+             .MULTISIG_DELEGATE_APPROVED_AMOUNT] * 4
+            + [remaining] * 2
+            + [remaining
+               - test_validator
+               .MULTISIG_DELEGATE_SECOND_AMOUNT]
+            + [0] * 12)
+        self.assertEqual(
+            [m["close_authority"] for m in models],
+            [None] * 10 + ["multisig"] * 6
+            + ["new_authority"] * 3)
+        self.assertEqual(
+            [m["src_closed"] for m in models],
+            [False] * 18 + [True])
+        self.assertEqual(models[-1]["src_amount"], 0)
+        self.assertEqual(models[-1]["dst_amount"], supply)
+        # The stale delegate slot after Revoke is the
+        # one modeled difference between the pinned
+        # programs; every instruction is otherwise the
+        # same shape naming Token-2022.
+        self.assertEqual(
+            [m["delegate_stale"] for m in models],
+            [None] * 7 + ["multisig"] * 12)
+        cases_2022 = \
+            test_validator.multisig_delegate_close_cases(
+                addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, *_ in cases_2022], labels)
+        for (_l, ix, *_rest, model), \
+                (_l2, ix_2022, *_rest2, model_2022) in \
+                zip(cases, cases_2022, strict=True):
+            self.assertEqual(
+                ix_2022[0],
+                chain.b58decode(
+                    behavior.TOKEN_2022_PROGRAM_ID))
+            self.assertEqual(ix_2022[1:], ix[1:])
+            self.assertEqual(
+                {**model_2022, "delegate_stale":
+                    model["delegate_stale"]},
+                model)
+            self.assertIsNone(model_2022["delegate_stale"])
+
+    def test_multisig_delegate_close_leg_gate(self):
+        labels = [
+            "approve-multisig-delegate",
+            "delegate-transfer-one-member",
+            "delegate-transfer-member-and-nonmember",
+            "delegate-transfer-duplicate-member",
+            "delegate-transfer-two-members",
+            "delegate-transfer-over-delegated-amount",
+            "delegate-transfer-other-two-members",
+            "revoke-delegate-by-holder",
+            "delegate-transfer-after-revoke",
+            "transfer-all-back-by-holder",
+            "set-close-authority-by-holder",
+            "close-by-holder",
+            "close-one-member",
+            "close-member-and-nonmember",
+            "close-duplicate-member",
+            "set-close-authority-one-member",
+            "set-close-authority-two-members",
+            "close-by-former-multisig",
+            "close-by-new-authority"]
+        oks = [True, False, False, False, True, False,
+               True, True, False, True, True, False,
+               False, False, False, False, True, False,
+               True]
+        kinds = [None, "MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None, "Custom",
+                 None, None, "Custom", None, None, "Custom",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None, "Custom",
+                 None]
+        signers = [["holder"], ["member_a"],
+                   ["member_a", "mallory"], ["member_a"],
+                   ["member_a", "member_b"],
+                   ["member_b", "member_c"],
+                   ["member_b", "member_c"], ["holder"],
+                   ["member_a", "member_b"], ["holder"],
+                   ["holder"], ["holder"], ["member_a"],
+                   ["member_a", "mallory"], ["member_a"],
+                   ["member_c"], ["member_a", "member_c"],
+                   ["member_a", "member_b"],
+                   ["new_authority"]]
+        supply = (
+            test_validator.MULTISIG_DELEGATE_SRC_AMOUNT
+            + test_validator
+            .MULTISIG_DELEGATE_DST_AMOUNT_BEFORE)
+        leg = {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": behavior.TOKEN_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": test_validator.MULTISIG_M,
+            "multisig_n": 3,
+            "members": ["member-a", "member-b",
+                        "member-c"],
+            "multisig_account": "multisig",
+            "src": "src", "dst": "dst",
+            "src_owner": "holder", "dst_owner": "holder",
+            "delegate_account": "multisig",
+            "close_authority_set_to": "multisig",
+            "close_authority_after": "new-authority",
+            "new_authority": "new-authority",
+            "rent_destination": "rent-destination",
+            "cases": [{"label": label, "actual_ok": ok,
+                       "error_kind": kind,
+                       "signers": case_signers,
+                       "unchanged": not ok,
+                       "state_match": True,
+                       "lamports_match": True}
+                      for label, ok, kind, case_signers in
+                      zip(labels, oks, kinds, signers,
+                          strict=True)],
+            "multisig_bytes_match": True,
+            "mint_bytes_match": True,
+            "src_bytes_match": True,
+            "dst_bytes_match": True,
+            "approved_amount":
+                test_validator
+                .MULTISIG_DELEGATE_APPROVED_AMOUNT,
+            "first_amount":
+                test_validator
+                .MULTISIG_DELEGATE_FIRST_AMOUNT,
+            "second_amount":
+                test_validator
+                .MULTISIG_DELEGATE_SECOND_AMOUNT,
+            "src_amount_before":
+                test_validator.MULTISIG_DELEGATE_SRC_AMOUNT,
+            "dst_amount_before":
+                test_validator
+                .MULTISIG_DELEGATE_DST_AMOUNT_BEFORE,
+            "supply_after": supply,
+            "src_amount_after": 0,
+            "dst_amount_after": supply,
+            "src_closed": True,
+            "src_decoded": None,
+            "mint_decoded": {"supply": supply},
+            "dst_decoded": {"amount": supply},
+            "src_lamports_before_close": 2_039_280,
+            "rent_destination_lamports_before": 0,
+            "rent_destination_lamports_after": 2_039_280,
+            "rent_destination_lamports_delta": 2_039_280}
+        self.assertTrue(
+            test_validator
+            ._multisig_delegate_close_leg_ok(leg))
+        # A threshold refusal that moved state, the
+        # over-delegated transfer succeeding, the
+        # holder closing after setting the close
+        # authority, the former multisig closing after
+        # rotation, a new authority who is also a
+        # member, rent landing short, or the source
+        # left open each fail the gate.
+        for index in (1, 5, 11, 17):
+            self.assertFalse(
+                test_validator
+                ._multisig_delegate_close_leg_ok(
+                    {**leg, "cases": [
+                        {**leg["cases"][index],
+                         "actual_ok": True,
+                         "error_kind": None,
+                         "unchanged": False}
+                        if i == index else case
+                        for i, case in
+                        enumerate(leg["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_delegate_close_leg_ok(
+                {**leg, "new_authority": "member-a",
+                 "close_authority_after": "member-a"}))
+        self.assertFalse(
+            test_validator._multisig_delegate_close_leg_ok(
+                {**leg,
+                 "rent_destination_lamports_delta":
+                     leg["src_lamports_before_close"] - 1}))
+        self.assertFalse(
+            test_validator._multisig_delegate_close_leg_ok(
+                {**leg, "src_closed": False}))
+        # The Token-2022 gate wants Token-2022 named as
+        # the token program; the SPL leg does not pass
+        # it.
+        leg_2022 = {
+            **leg,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID}
+        self.assertTrue(
+            test_validator._multisig_delegate_close_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_delegate_close_leg_ok(
+                leg, behavior.TOKEN_2022_PROGRAM_ID))
+
+    def test_multisig_owner_delegate_case_shapes(self):
+        addresses = {
+            role: bytes([n]) * 32 for n, role in enumerate((
+                "multisig", "mint", "src", "dst",
+                "member_a", "member_b", "member_c",
+                "mallory", "delegate"), start=111)}
+        cases = test_validator.multisig_owner_delegate_cases(
+            addresses)
+        labels = [
+            "approve-one-member",
+            "approve-member-and-nonmember",
+            "approve-duplicate-member",
+            "approve-two-members",
+            "delegate-transfer-over-delegated-amount",
+            "delegate-transfer",
+            "approve-overwrite-two-members",
+            "delegate-transfer-over-overwritten-amount",
+            "revoke-one-member",
+            "revoke-member-and-nonmember",
+            "revoke-duplicate-member",
+            "revoke-two-members",
+            "delegate-transfer-after-revoke",
+            "approve-again-two-members",
+            "delegate-transfer-full-delegated-amount",
+            "owner-transfer-one-member",
+            "owner-transfer-two-members"]
+        self.assertEqual([label for label, *_ in cases],
+                         labels)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, False, False, True, False, True, True,
+             False, False, False, False, True, False, True,
+             True, False, True])
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases],
+            [("member_a",), ("member_a", "mallory"),
+             ("member_a",), ("member_a", "member_b"),
+             ("delegate",), ("delegate",),
+             ("member_b", "member_c"), ("delegate",),
+             ("member_a",), ("member_a", "mallory"),
+             ("member_b",), ("member_b", "member_c"),
+             ("delegate",), ("member_a", "member_c"),
+             ("delegate",), ("member_a",),
+             ("member_a", "member_b")])
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        # Approve under a multisig owner: source,
+        # delegate (readonly, unsigned), the multisig
+        # account unsigned, then the member signers.
+        pid, accounts, data = cases[3][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([4]) + struct.pack(
+                "<Q",
+                test_validator
+                .MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["delegate"], False, False),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_b"], True, False)])
+        # The delegate spends alone: TransferChecked
+        # names the delegate as authority and again as
+        # the signer; the over-delegated case asks one
+        # more than the approved amount, which the
+        # balance still covers.
+        pid, accounts, data = cases[5][1]
+        self.assertEqual(
+            data, bytes([12]) + struct.pack(
+                "<Q",
+                test_validator
+                .MULTISIG_OWNER_DELEGATE_FIRST_AMOUNT)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["mint"], False, False),
+            (addresses["dst"], False, True),
+            (addresses["delegate"], False, False),
+            (addresses["delegate"], True, False)])
+        self.assertEqual(
+            cases[4][1][2],
+            bytes([12]) + struct.pack(
+                "<Q",
+                test_validator
+                .MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT + 1)
+            + bytes([behavior.DECIMALS]))
+        self.assertLess(
+            test_validator
+            .MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT + 1,
+            test_validator
+            .MULTISIG_OWNER_DELEGATE_SRC_AMOUNT)
+        # The overwrite Approve is below the remaining
+        # delegated amount, so the refusal after it
+        # separates replace from add; Revoke lists the
+        # multisig unsigned, then the member signers.
+        remaining = (
+            test_validator
+            .MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT
+            - test_validator
+            .MULTISIG_OWNER_DELEGATE_FIRST_AMOUNT)
+        self.assertLess(
+            test_validator
+            .MULTISIG_OWNER_DELEGATE_OVERWRITE_AMOUNT,
+            remaining)
+        self.assertEqual(
+            cases[7][1][2],
+            bytes([12]) + struct.pack(
+                "<Q",
+                test_validator
+                .MULTISIG_OWNER_DELEGATE_OVERWRITE_AMOUNT + 1)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(cases[11][1][2], bytes([5]))
+        self.assertEqual(cases[11][1][1], [
+            (addresses["src"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_b"], True, False),
+            (addresses["member_c"], True, False)])
+        # Modeled state: supply is conserved in source
+        # plus destination throughout, the delegated
+        # amount is replaced (not added to) by the
+        # overwrite, Revoke and the full re-approved
+        # spend each clear the delegate, and the owner
+        # transfer drains the source.
+        models = [model for *_x, model in cases]
+        supply = (
+            test_validator
+            .MULTISIG_OWNER_DELEGATE_SRC_AMOUNT
+            + test_validator
+            .MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE)
+        for model in models:
+            self.assertEqual(model["supply"], supply)
+            self.assertEqual(
+                model["src_amount"] + model["dst_amount"],
+                supply)
+        self.assertEqual(
+            [m["delegate"] for m in models],
+            [None] * 3 + ["delegate"] * 8 + [None] * 2
+            + ["delegate"] + [None] * 3)
+        self.assertEqual(
+            [m["delegated_amount"] for m in models],
+            [0] * 3
+            + [test_validator
+               .MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT] * 2
+            + [remaining]
+            + [test_validator
+               .MULTISIG_OWNER_DELEGATE_OVERWRITE_AMOUNT] * 5
+            + [0] * 2
+            + [test_validator
+               .MULTISIG_OWNER_DELEGATE_REAPPROVED_AMOUNT]
+            + [0] * 3)
+        self.assertEqual(models[-1]["src_amount"], 0)
+        self.assertEqual(models[-1]["dst_amount"], supply)
+        # The stale delegate slot after a clear is the
+        # one modeled difference between the pinned
+        # programs; every instruction is otherwise the
+        # same shape naming Token-2022.
+        self.assertEqual(
+            [m["delegate_stale"] for m in models],
+            [None] * 11 + ["delegate"] * 2 + [None]
+            + ["delegate"] * 3)
+        cases_2022 = \
+            test_validator.multisig_owner_delegate_cases(
+                addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, *_ in cases_2022], labels)
+        for (_l, ix, *_rest, model), \
+                (_l2, ix_2022, *_rest2, model_2022) in \
+                zip(cases, cases_2022, strict=True):
+            self.assertEqual(
+                ix_2022[0],
+                chain.b58decode(
+                    behavior.TOKEN_2022_PROGRAM_ID))
+            self.assertEqual(ix_2022[1:], ix[1:])
+            self.assertEqual(
+                {**model_2022, "delegate_stale":
+                    model["delegate_stale"]},
+                model)
+            self.assertIsNone(model_2022["delegate_stale"])
+
+    def test_multisig_owner_delegate_leg_gate(self):
+        labels = [
+            "approve-one-member",
+            "approve-member-and-nonmember",
+            "approve-duplicate-member",
+            "approve-two-members",
+            "delegate-transfer-over-delegated-amount",
+            "delegate-transfer",
+            "approve-overwrite-two-members",
+            "delegate-transfer-over-overwritten-amount",
+            "revoke-one-member",
+            "revoke-member-and-nonmember",
+            "revoke-duplicate-member",
+            "revoke-two-members",
+            "delegate-transfer-after-revoke",
+            "approve-again-two-members",
+            "delegate-transfer-full-delegated-amount",
+            "owner-transfer-one-member",
+            "owner-transfer-two-members"]
+        oks = [False, False, False, True, False, True,
+               True, False, False, False, False, True,
+               False, True, True, False, True]
+        kinds = ["MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None, "Custom",
+                 None, None, "Custom",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None, "Custom",
+                 None, None, "MissingRequiredSignature",
+                 None]
+        signers = [["member_a"], ["member_a", "mallory"],
+                   ["member_a"], ["member_a", "member_b"],
+                   ["delegate"], ["delegate"],
+                   ["member_b", "member_c"], ["delegate"],
+                   ["member_a"], ["member_a", "mallory"],
+                   ["member_b"], ["member_b", "member_c"],
+                   ["delegate"], ["member_a", "member_c"],
+                   ["delegate"], ["member_a"],
+                   ["member_a", "member_b"]]
+        supply = (
+            test_validator
+            .MULTISIG_OWNER_DELEGATE_SRC_AMOUNT
+            + test_validator
+            .MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE)
+        leg = {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": behavior.TOKEN_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": test_validator.MULTISIG_M,
+            "multisig_n": 3,
+            "members": ["member-a", "member-b",
+                        "member-c"],
+            "multisig_account": "multisig",
+            "src": "src", "dst": "dst",
+            "src_owner": "multisig", "dst_owner": "holder",
+            "delegate_account": "delegate",
+            "cases": [{"label": label, "actual_ok": ok,
+                       "error_kind": kind,
+                       "signers": case_signers,
+                       "unchanged": not ok,
+                       "state_match": True,
+                       "lamports_match": True}
+                      for label, ok, kind, case_signers in
+                      zip(labels, oks, kinds, signers,
+                          strict=True)],
+            "multisig_bytes_match": True,
+            "mint_bytes_match": True,
+            "src_bytes_match": True,
+            "dst_bytes_match": True,
+            "approved_amount":
+                test_validator
+                .MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT,
+            "first_amount":
+                test_validator
+                .MULTISIG_OWNER_DELEGATE_FIRST_AMOUNT,
+            "overwrite_amount":
+                test_validator
+                .MULTISIG_OWNER_DELEGATE_OVERWRITE_AMOUNT,
+            "reapproved_amount":
+                test_validator
+                .MULTISIG_OWNER_DELEGATE_REAPPROVED_AMOUNT,
+            "src_amount_before":
+                test_validator
+                .MULTISIG_OWNER_DELEGATE_SRC_AMOUNT,
+            "dst_amount_before":
+                test_validator
+                .MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE,
+            "supply_after": supply,
+            "src_amount_after": 0,
+            "dst_amount_after": supply,
+            "mint_decoded": {"supply": supply},
+            "src_decoded": {"amount": 0, "delegate": None,
+                            "delegated_amount": 0,
+                            "owner": "multisig"},
+            "dst_decoded": {"amount": supply}}
+        self.assertTrue(
+            test_validator
+            ._multisig_owner_delegate_leg_ok(leg))
+        # A threshold refusal that moved state, the
+        # over-overwritten transfer succeeding, the
+        # delegate spending after Revoke, a delegate
+        # who is also a member, the delegate left set
+        # after the full spend, or the source left
+        # undrained each fail the gate.
+        for index in (0, 7, 12):
+            self.assertFalse(
+                test_validator
+                ._multisig_owner_delegate_leg_ok(
+                    {**leg, "cases": [
+                        {**leg["cases"][index],
+                         "actual_ok": True,
+                         "error_kind": None,
+                         "unchanged": False}
+                        if i == index else case
+                        for i, case in
+                        enumerate(leg["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_owner_delegate_leg_ok(
+                {**leg, "delegate_account": "member-a"}))
+        self.assertFalse(
+            test_validator._multisig_owner_delegate_leg_ok(
+                {**leg, "src_decoded": {
+                    **leg["src_decoded"],
+                    "delegate": "delegate"}}))
+        self.assertFalse(
+            test_validator._multisig_owner_delegate_leg_ok(
+                {**leg, "src_amount_after": 1}))
+        # The Token-2022 gate wants Token-2022 named as
+        # the token program; the SPL leg does not pass
+        # it.
+        leg_2022 = {
+            **leg,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID}
+        self.assertTrue(
+            test_validator._multisig_owner_delegate_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_owner_delegate_leg_ok(
+                leg, behavior.TOKEN_2022_PROGRAM_ID))
+
+    def test_multisig_set_authority_case_shapes(self):
+        addresses = {
+            role: bytes([n]) * 32 for n, role in enumerate((
+                "multisig", "mint", "src", "dst",
+                "member_a", "member_b", "member_c",
+                "mallory", "holder", "freeze_key",
+                "close_key"), start=121)}
+        cases = test_validator.multisig_set_authority_cases(
+            addresses)
+        labels = [
+            "set-freeze-authority-one-member",
+            "set-freeze-authority-member-and-nonmember",
+            "set-freeze-authority-duplicate-member",
+            "set-freeze-authority-two-members",
+            "freeze-by-former-multisig",
+            "freeze-by-new-authority",
+            "set-account-owner-while-frozen",
+            "thaw-by-new-authority",
+            "set-close-authority-one-member",
+            "set-close-authority-two-members",
+            "clear-close-authority-by-owner",
+            "clear-close-authority-by-close-authority",
+            "set-account-owner-one-member",
+            "set-account-owner-duplicate-member",
+            "set-account-owner-two-members",
+            "transfer-by-former-multisig-owner",
+            "transfer-by-new-owner",
+            "clear-mint-authority-one-member",
+            "clear-mint-authority-duplicate-member",
+            "clear-mint-authority-two-members",
+            "mint-by-former-multisig",
+            "set-mint-authority-after-clear",
+            "set-freeze-authority-back-by-single-key",
+            "clear-freeze-authority-one-member",
+            "clear-freeze-authority-two-members",
+            "freeze-after-clear",
+            "set-freeze-authority-after-clear"]
+        self.assertEqual([label for label, *_ in cases],
+                         labels)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, False, False, True, False, True, False,
+             True, False, True, False, True, False, False,
+             True, False, True, False, False, True, False,
+             False, True, False, True, False, False])
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases],
+            [("member_a",), ("member_a", "mallory"),
+             ("member_a",), ("member_a", "member_b"),
+             ("member_a", "member_b"), ("freeze_key",),
+             ("member_a", "member_b"), ("freeze_key",),
+             ("member_c",), ("member_a", "member_c"),
+             ("member_a", "member_b"), ("close_key",),
+             ("member_a",), ("member_b",),
+             ("member_b", "member_c"),
+             ("member_a", "member_b"), ("holder",),
+             ("member_a",), ("member_c",),
+             ("member_a", "member_c"),
+             ("member_a", "member_b"),
+             ("member_a", "member_b"), ("freeze_key",),
+             ("member_b",), ("member_b", "member_c"),
+             ("member_a", "member_b"),
+             ("member_a", "member_b")])
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        # SetAuthority type 1 under the multisig freeze
+        # authority: mint, the multisig account
+        # unsigned, then the member signers; data is
+        # [6, type, COption tag] plus the new pubkey.
+        pid, accounts, data = cases[3][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([6, 1, 1]) + addresses["freeze_key"])
+        self.assertEqual(accounts, [
+            (addresses["mint"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_b"], True, False)])
+        # Clearing is the same instruction with a zero
+        # COption tag and no pubkey; the account-owner
+        # rotation is type 2 on the source account.
+        self.assertEqual(cases[19][1][2], bytes([6, 0, 0]))
+        self.assertEqual(cases[24][1][2], bytes([6, 1, 0]))
+        self.assertEqual(cases[11][1][2], bytes([6, 3, 0]))
+        self.assertEqual(
+            cases[14][1][2],
+            bytes([6, 2, 1]) + addresses["holder"])
+        self.assertEqual(cases[14][1][1][0],
+                         (addresses["src"], False, True))
+        # The single-key clear lists the close
+        # authority itself as signer, no member
+        # signers after it.
+        self.assertEqual(cases[11][1][1], [
+            (addresses["src"], False, True),
+            (addresses["close_key"], True, False)])
+        # Modeled state: supply is conserved in source
+        # plus destination throughout, each authority
+        # field moves exactly where the cases say, and
+        # the mint and freeze authorities end cleared.
+        models = [model for *_x, model in cases]
+        supply = (
+            test_validator
+            .MULTISIG_SET_AUTHORITY_SRC_AMOUNT
+            + test_validator
+            .MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE)
+        for model in models:
+            self.assertEqual(model["supply"], supply)
+            self.assertEqual(
+                model["src_amount"] + model["dst_amount"],
+                supply)
+        self.assertEqual(
+            [m["freeze_authority"] for m in models],
+            ["multisig"] * 3 + ["freeze_key"] * 19
+            + ["multisig"] * 2 + [None] * 3)
+        self.assertEqual(
+            [m["mint_authority"] for m in models],
+            ["multisig"] * 19 + [None] * 8)
+        self.assertEqual(
+            [m["src_owner"] for m in models],
+            ["multisig"] * 14 + ["holder"] * 13)
+        self.assertEqual(
+            [m["close_authority"] for m in models],
+            [None] * 9 + ["close_key"] * 2 + [None] * 16)
+        self.assertEqual(
+            [m["src_state"] for m in models],
+            [1] * 5 + [2] * 2 + [1] * 20)
+        # The stale cleared-slot bytes are the one
+        # modeled difference between the pinned
+        # programs; every instruction is otherwise the
+        # same shape naming Token-2022.
+        self.assertEqual(
+            [m["close_authority_stale"] for m in models],
+            [None] * 11 + ["close_key"] * 16)
+        self.assertEqual(
+            [m["mint_authority_stale"] for m in models],
+            [None] * 19 + ["multisig"] * 8)
+        self.assertEqual(
+            [m["freeze_authority_stale"] for m in models],
+            [None] * 24 + ["multisig"] * 3)
+        cases_2022 = \
+            test_validator.multisig_set_authority_cases(
+                addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, *_ in cases_2022], labels)
+        stale_fields = ("mint_authority_stale",
+                        "freeze_authority_stale",
+                        "close_authority_stale")
+        for (_l, ix, *_rest, model), \
+                (_l2, ix_2022, *_rest2, model_2022) in \
+                zip(cases, cases_2022, strict=True):
+            self.assertEqual(
+                ix_2022[0],
+                chain.b58decode(
+                    behavior.TOKEN_2022_PROGRAM_ID))
+            self.assertEqual(ix_2022[1:], ix[1:])
+            self.assertEqual(
+                {**model_2022,
+                 **{field: model[field]
+                    for field in stale_fields}},
+                model)
+            for field in stale_fields:
+                self.assertIsNone(model_2022[field])
+
+    def test_multisig_set_authority_leg_gate(self):
+        labels = [
+            "set-freeze-authority-one-member",
+            "set-freeze-authority-member-and-nonmember",
+            "set-freeze-authority-duplicate-member",
+            "set-freeze-authority-two-members",
+            "freeze-by-former-multisig",
+            "freeze-by-new-authority",
+            "set-account-owner-while-frozen",
+            "thaw-by-new-authority",
+            "set-close-authority-one-member",
+            "set-close-authority-two-members",
+            "clear-close-authority-by-owner",
+            "clear-close-authority-by-close-authority",
+            "set-account-owner-one-member",
+            "set-account-owner-duplicate-member",
+            "set-account-owner-two-members",
+            "transfer-by-former-multisig-owner",
+            "transfer-by-new-owner",
+            "clear-mint-authority-one-member",
+            "clear-mint-authority-duplicate-member",
+            "clear-mint-authority-two-members",
+            "mint-by-former-multisig",
+            "set-mint-authority-after-clear",
+            "set-freeze-authority-back-by-single-key",
+            "clear-freeze-authority-one-member",
+            "clear-freeze-authority-two-members",
+            "freeze-after-clear",
+            "set-freeze-authority-after-clear"]
+        oks = [False, False, False, True, False, True,
+               False, True, False, True, False, True,
+               False, False, True, False, True, False,
+               False, True, False, False, True, False,
+               True, False, False]
+        kinds = ["MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None,
+                 "Custom", None, "Custom", None,
+                 "MissingRequiredSignature", None,
+                 "Custom", None,
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None,
+                 "Custom", None,
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None,
+                 "Custom", "Custom", None,
+                 "MissingRequiredSignature", None,
+                 "Custom", "Custom"]
+        signers = [["member_a"], ["member_a", "mallory"],
+                   ["member_a"], ["member_a", "member_b"],
+                   ["member_a", "member_b"], ["freeze_key"],
+                   ["member_a", "member_b"], ["freeze_key"],
+                   ["member_c"], ["member_a", "member_c"],
+                   ["member_a", "member_b"], ["close_key"],
+                   ["member_a"], ["member_b"],
+                   ["member_b", "member_c"],
+                   ["member_a", "member_b"], ["holder"],
+                   ["member_a"], ["member_c"],
+                   ["member_a", "member_c"],
+                   ["member_a", "member_b"],
+                   ["member_a", "member_b"], ["freeze_key"],
+                   ["member_b"], ["member_b", "member_c"],
+                   ["member_a", "member_b"],
+                   ["member_a", "member_b"]]
+        supply = (
+            test_validator
+            .MULTISIG_SET_AUTHORITY_SRC_AMOUNT
+            + test_validator
+            .MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE)
+        src_after = (
+            test_validator
+            .MULTISIG_SET_AUTHORITY_SRC_AMOUNT
+            - test_validator
+            .MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT)
+        dst_after = (
+            test_validator
+            .MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE
+            + test_validator
+            .MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT)
+        leg = {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": behavior.TOKEN_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": test_validator.MULTISIG_M,
+            "multisig_n": 3,
+            "members": ["member-a", "member-b",
+                        "member-c"],
+            "multisig_account": "multisig",
+            "mint": "mint", "src": "src", "dst": "dst",
+            "src_owner_before": "multisig",
+            "src_owner_after": "holder",
+            "dst_owner": "holder",
+            "holder_account": "holder",
+            "freeze_authority_account": "freeze-key",
+            "close_authority_account": "close-key",
+            "cases": [{"label": label, "actual_ok": ok,
+                       "error_kind": kind,
+                       "signers": case_signers,
+                       "unchanged": not ok,
+                       "state_match": True,
+                       "lamports_match": True}
+                      for label, ok, kind, case_signers in
+                      zip(labels, oks, kinds, signers,
+                          strict=True)],
+            "multisig_bytes_match": True,
+            "mint_bytes_match": True,
+            "src_bytes_match": True,
+            "dst_bytes_match": True,
+            "transfer_amount":
+                test_validator
+                .MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT,
+            "src_amount_before":
+                test_validator
+                .MULTISIG_SET_AUTHORITY_SRC_AMOUNT,
+            "dst_amount_before":
+                test_validator
+                .MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE,
+            "supply_after": supply,
+            "src_amount_after": src_after,
+            "dst_amount_after": dst_after,
+            "mint_authority_after": None,
+            "freeze_authority_after": None,
+            "close_authority_after": None,
+            "mint_decoded": {"supply": supply,
+                             "mint_authority": None,
+                             "freeze_authority": None},
+            "src_decoded": {"amount": src_after,
+                            "owner": "holder",
+                            "close_authority": None},
+            "dst_decoded": {"amount": dst_after}}
+        self.assertTrue(
+            test_validator
+            ._multisig_set_authority_leg_ok(leg))
+        # A threshold refusal that moved state, the
+        # frozen owner rotation succeeding, the owner
+        # clearing a set close authority, minting or
+        # re-setting an authority after it was
+        # cleared, a freeze key who is also a member,
+        # or an authority left set at the end each
+        # fail the gate.
+        for index in (0, 6, 10, 20, 21, 26):
+            self.assertFalse(
+                test_validator
+                ._multisig_set_authority_leg_ok(
+                    {**leg, "cases": [
+                        {**leg["cases"][index],
+                         "actual_ok": True,
+                         "error_kind": None,
+                         "unchanged": False}
+                        if i == index else case
+                        for i, case in
+                        enumerate(leg["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_set_authority_leg_ok(
+                {**leg,
+                 "freeze_authority_account": "member-a"}))
+        self.assertFalse(
+            test_validator._multisig_set_authority_leg_ok(
+                {**leg, "mint_authority_after": "multisig"}))
+        self.assertFalse(
+            test_validator._multisig_set_authority_leg_ok(
+                {**leg, "src_owner_after": "multisig"}))
+        # The Token-2022 gate wants Token-2022 named as
+        # the token program; the SPL leg does not pass
+        # it.
+        leg_2022 = {
+            **leg,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID}
+        self.assertTrue(
+            test_validator._multisig_set_authority_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_set_authority_leg_ok(
+                leg, behavior.TOKEN_2022_PROGRAM_ID))
+
+    def test_multisig_checked_burn_case_shapes(self):
+        addresses = {
+            role: bytes([n]) * 32 for n, role in enumerate((
+                "multisig", "mint", "src", "dst",
+                "member_a", "member_b", "member_c",
+                "mallory", "delegate"), start=141)}
+        cases = test_validator.multisig_checked_burn_cases(
+            addresses)
+        labels = [
+            "mint-checked-one-member",
+            "mint-checked-member-and-nonmember",
+            "mint-checked-duplicate-member",
+            "mint-checked-wrong-decimals",
+            "mint-checked-two-members",
+            "approve-checked-one-member",
+            "approve-checked-duplicate-member",
+            "approve-checked-wrong-decimals",
+            "approve-checked-two-members",
+            "burn-by-delegate-over-delegated-amount",
+            "burn-by-delegate",
+            "burn-checked-by-delegate-wrong-decimals",
+            "burn-checked-by-delegate-full-delegated-amount",
+            "burn-by-former-delegate",
+            "burn-one-member",
+            "burn-member-and-nonmember",
+            "burn-duplicate-member",
+            "burn-two-members",
+            "burn-checked-one-member",
+            "burn-checked-wrong-decimals",
+            "burn-checked-over-balance",
+            "burn-checked-two-members",
+            "freeze-two-members",
+            "mint-checked-to-frozen",
+            "burn-checked-while-frozen",
+            "thaw-two-members",
+            "mint-checked-other-two-members"]
+        self.assertEqual([label for label, *_ in cases],
+                         labels)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, False, False, False, True, False,
+             False, False, True, False, True, False,
+             True, False, False, False, False, True,
+             False, False, False, True, True, False,
+             False, True, True])
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases],
+            [("member_a",), ("member_a", "mallory"),
+             ("member_a",), ("member_a", "member_b"),
+             ("member_a", "member_b"), ("member_a",),
+             ("member_b",), ("member_b", "member_c"),
+             ("member_a", "member_c"), ("delegate",),
+             ("delegate",), ("delegate",), ("delegate",),
+             ("delegate",), ("member_a",),
+             ("member_a", "mallory"), ("member_c",),
+             ("member_a", "member_b"), ("member_b",),
+             ("member_b", "member_c"),
+             ("member_a", "member_c"),
+             ("member_b", "member_c"),
+             ("member_a", "member_c"),
+             ("member_a", "member_b"),
+             ("member_a", "member_b"),
+             ("member_b", "member_c"),
+             ("member_b", "member_c")])
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        minted = test_validator.MULTISIG_CHECKED_BURN_MINTED_AMOUNT
+        approved = \
+            test_validator.MULTISIG_CHECKED_BURN_APPROVED_AMOUNT
+        # MintToChecked under the multisig mint
+        # authority: mint, source, the multisig
+        # account unsigned, then the member signers;
+        # data is [14, amount, decimals], and the
+        # wrong-decimals case differs only in the
+        # last byte.
+        pid, accounts, data = cases[4][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([14]) + struct.pack("<Q", minted)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(accounts, [
+            (addresses["mint"], False, True),
+            (addresses["src"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_b"], True, False)])
+        self.assertEqual(
+            cases[3][1][2],
+            bytes([14]) + struct.pack("<Q", minted)
+            + bytes([behavior.DECIMALS - 1]))
+        self.assertEqual(cases[3][1][1], accounts)
+        # ApproveChecked lists the mint readonly
+        # between source and delegate; data is
+        # [13, amount, decimals].
+        pid, accounts, data = cases[8][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([13]) + struct.pack("<Q", approved)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["mint"], False, False),
+            (addresses["delegate"], False, False),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_c"], True, False)])
+        # Burn by the delegate: source, mint writable
+        # (supply falls), the delegate itself signing;
+        # data is [8, amount]. BurnChecked is [15,
+        # amount, decimals] on the same accounts.
+        delegate_burn = (
+            test_validator
+            .MULTISIG_CHECKED_BURN_DELEGATE_BURN_AMOUNT)
+        pid, accounts, data = cases[10][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([8])
+            + struct.pack("<Q", delegate_burn))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["mint"], False, True),
+            (addresses["delegate"], True, False)])
+        remaining = (
+            test_validator
+            .MULTISIG_CHECKED_BURN_DELEGATE_BURN_CHECKED_AMOUNT)
+        self.assertEqual(
+            cases[12][1][2],
+            bytes([15]) + struct.pack("<Q", remaining)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(cases[12][1][1], accounts)
+        self.assertEqual(
+            delegate_burn + remaining, approved)
+        # Owner BurnChecked lists the multisig
+        # unsigned with the member signers after it.
+        owner_burn_checked = (
+            test_validator
+            .MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT)
+        self.assertEqual(
+            cases[21][1][2],
+            bytes([15])
+            + struct.pack("<Q", owner_burn_checked)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(cases[21][1][1], [
+            (addresses["src"], False, True),
+            (addresses["mint"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_b"], True, False),
+            (addresses["member_c"], True, False)])
+        # Modeled state: supply is source plus
+        # destination throughout (burns drop both),
+        # the delegate is set only between the
+        # ApproveChecked and its clearing burn, and
+        # the source is frozen only for the two
+        # frozen refusals.
+        models = [model for *_x, model in cases]
+        for model in models:
+            self.assertEqual(
+                model["supply"],
+                model["src_amount"] + model["dst_amount"])
+            self.assertEqual(
+                model["dst_amount"],
+                test_validator
+                .MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE)
+        self.assertEqual(
+            [m["delegate"] for m in models],
+            [None] * 8 + ["delegate"] * 4 + [None] * 15)
+        self.assertEqual(
+            [m["delegated_amount"] for m in models],
+            [0] * 8 + [approved] * 2 + [remaining]
+            + [remaining] + [0] * 15)
+        self.assertEqual(
+            [m["src_state"] for m in models],
+            [1] * 22 + [2] * 3 + [1] * 2)
+        self.assertEqual(models[-1]["src_amount"], 411107)
+        self.assertEqual(models[-1]["supply"], 411114)
+        # The stale cleared-delegate slot bytes are
+        # the one modeled difference between the
+        # pinned programs; every instruction is
+        # otherwise the same shape naming Token-2022.
+        self.assertEqual(
+            [m["delegate_stale"] for m in models],
+            [None] * 12 + ["delegate"] * 15)
+        cases_2022 = \
+            test_validator.multisig_checked_burn_cases(
+                addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, *_ in cases_2022], labels)
+        for (_l, ix, *_rest, model), \
+                (_l2, ix_2022, *_rest2, model_2022) in \
+                zip(cases, cases_2022, strict=True):
+            self.assertEqual(
+                ix_2022[0],
+                chain.b58decode(
+                    behavior.TOKEN_2022_PROGRAM_ID))
+            self.assertEqual(ix_2022[1:], ix[1:])
+            self.assertEqual(
+                {**model_2022,
+                 "delegate_stale": model["delegate_stale"]},
+                model)
+            self.assertIsNone(model_2022["delegate_stale"])
+
+    def test_multisig_checked_burn_leg_gate(self):
+        labels = [
+            "mint-checked-one-member",
+            "mint-checked-member-and-nonmember",
+            "mint-checked-duplicate-member",
+            "mint-checked-wrong-decimals",
+            "mint-checked-two-members",
+            "approve-checked-one-member",
+            "approve-checked-duplicate-member",
+            "approve-checked-wrong-decimals",
+            "approve-checked-two-members",
+            "burn-by-delegate-over-delegated-amount",
+            "burn-by-delegate",
+            "burn-checked-by-delegate-wrong-decimals",
+            "burn-checked-by-delegate-full-delegated-amount",
+            "burn-by-former-delegate",
+            "burn-one-member",
+            "burn-member-and-nonmember",
+            "burn-duplicate-member",
+            "burn-two-members",
+            "burn-checked-one-member",
+            "burn-checked-wrong-decimals",
+            "burn-checked-over-balance",
+            "burn-checked-two-members",
+            "freeze-two-members",
+            "mint-checked-to-frozen",
+            "burn-checked-while-frozen",
+            "thaw-two-members",
+            "mint-checked-other-two-members"]
+        oks = [False, False, False, False, True, False,
+               False, False, True, False, True, False,
+               True, False, False, False, False, True,
+               False, False, False, True, True, False,
+               False, True, True]
+        kinds = ["MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", "Custom",
+                 None, "MissingRequiredSignature",
+                 "MissingRequiredSignature", "Custom",
+                 None, "Custom", None, "Custom", None,
+                 "Custom", "MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None,
+                 "MissingRequiredSignature", "Custom",
+                 "Custom", None, None, "Custom",
+                 "Custom", None, None]
+        signers = [["member_a"], ["member_a", "mallory"],
+                   ["member_a"], ["member_a", "member_b"],
+                   ["member_a", "member_b"], ["member_a"],
+                   ["member_b"], ["member_b", "member_c"],
+                   ["member_a", "member_c"], ["delegate"],
+                   ["delegate"], ["delegate"], ["delegate"],
+                   ["delegate"], ["member_a"],
+                   ["member_a", "mallory"], ["member_c"],
+                   ["member_a", "member_b"], ["member_b"],
+                   ["member_b", "member_c"],
+                   ["member_a", "member_c"],
+                   ["member_b", "member_c"],
+                   ["member_a", "member_c"],
+                   ["member_a", "member_b"],
+                   ["member_a", "member_b"],
+                   ["member_b", "member_c"],
+                   ["member_b", "member_c"]]
+        src_after = 411107
+        supply = 411114
+        leg = {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": behavior.TOKEN_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": test_validator.MULTISIG_M,
+            "multisig_n": 3,
+            "members": ["member-a", "member-b",
+                        "member-c"],
+            "multisig_account": "multisig",
+            "mint": "mint", "src": "src", "dst": "dst",
+            "src_owner": "multisig",
+            "dst_owner": "holder",
+            "holder_account": "holder",
+            "delegate_account": "delegate",
+            "cases": [{"label": label, "actual_ok": ok,
+                       "error_kind": kind,
+                       "signers": case_signers,
+                       "unchanged": not ok,
+                       "state_match": True,
+                       "lamports_match": True}
+                      for label, ok, kind, case_signers in
+                      zip(labels, oks, kinds, signers,
+                          strict=True)],
+            "multisig_bytes_match": True,
+            "mint_bytes_match": True,
+            "src_bytes_match": True,
+            "dst_bytes_match": True,
+            "minted_amount":
+                test_validator
+                .MULTISIG_CHECKED_BURN_MINTED_AMOUNT,
+            "approved_amount":
+                test_validator
+                .MULTISIG_CHECKED_BURN_APPROVED_AMOUNT,
+            "delegate_burn_amount":
+                test_validator
+                .MULTISIG_CHECKED_BURN_DELEGATE_BURN_AMOUNT,
+            "delegate_burn_checked_amount":
+                test_validator
+                .MULTISIG_CHECKED_BURN_DELEGATE_BURN_CHECKED_AMOUNT,
+            "owner_burn_amount":
+                test_validator
+                .MULTISIG_CHECKED_BURN_OWNER_BURN_AMOUNT,
+            "owner_burn_checked_amount":
+                test_validator
+                .MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT,
+            "src_amount_before": 0,
+            "dst_amount_before":
+                test_validator
+                .MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE,
+            "supply_after": supply,
+            "src_amount_after": src_after,
+            "dst_amount_after":
+                test_validator
+                .MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE,
+            "delegate_after": None,
+            "delegated_amount_after": 0,
+            "mint_decoded": {"supply": supply,
+                             "mint_authority": "multisig",
+                             "freeze_authority": "multisig"},
+            "src_decoded": {"amount": src_after,
+                            "owner": "multisig",
+                            "delegate": None,
+                            "delegated_amount": 0},
+            "dst_decoded": {"amount": 7}}
+        self.assertTrue(
+            test_validator
+            ._multisig_checked_burn_leg_ok(leg))
+        # A threshold refusal that moved state, a
+        # wrong-decimals case succeeding, the delegate
+        # burning past its cap or after clearing, an
+        # over-balance or frozen burn succeeding, a
+        # delegate who is also a member, or a delegate
+        # left set at the end each fail the gate.
+        for index in (0, 3, 7, 9, 13, 20, 24):
+            self.assertFalse(
+                test_validator
+                ._multisig_checked_burn_leg_ok(
+                    {**leg, "cases": [
+                        {**leg["cases"][index],
+                         "actual_ok": True,
+                         "error_kind": None,
+                         "unchanged": False}
+                        if i == index else case
+                        for i, case in
+                        enumerate(leg["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_checked_burn_leg_ok(
+                {**leg, "delegate_account": "member-a"}))
+        self.assertFalse(
+            test_validator._multisig_checked_burn_leg_ok(
+                {**leg, "delegate_after": "delegate"}))
+        self.assertFalse(
+            test_validator._multisig_checked_burn_leg_ok(
+                {**leg, "supply_after": supply + 1}))
+        # The Token-2022 gate wants Token-2022 named as
+        # the token program; the SPL leg does not pass
+        # it.
+        leg_2022 = {
+            **leg,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID}
+        self.assertTrue(
+            test_validator._multisig_checked_burn_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_checked_burn_leg_ok(
+                leg, behavior.TOKEN_2022_PROGRAM_ID))
 
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
@@ -402,6 +2796,42 @@ class TransactionShapeTest(unittest.TestCase):
         # target and owner are Token-2022.
         self.assertFalse(test_validator._ata_leg_ok(
             ata, behavior.TOKEN_PROGRAM_ID))
+        alt_case = {"state_match": True,
+                    "lamports_match": True,
+                    "owner_match": True, "cpi_match": True}
+        alt = {
+            "fixture_matches_pin": True, "all_agree": True,
+            "cases": [alt_case] * 27,
+            "tie_verdict": "match",
+            "receipt_verdict": "fresh", "pin_sha256": pin,
+            "readback": {"bytecode_sha256": pin,
+                         "upgrade_authority": None},
+            "table_a": {"decoded": {
+                "deactivation_slot": 123,
+                "addresses": ["x", "y", "x"],
+                "last_extended_slot_start_index": 2}},
+            "table_b": {"decoded": {
+                "authority": None,
+                "deactivation_slot":
+                    test_validator
+                    .LOOKUP_TABLE_NEVER_DEACTIVATED,
+                "addresses": ["x", "y"]}}}
+        self.assertTrue(
+            test_validator._lookup_table_leg_ok(alt))
+        # A deduplicated table A, a still-live table B
+        # authority, or a lamport drift each fail the gate.
+        self.assertFalse(test_validator._lookup_table_leg_ok(
+            {**alt, "table_a": {"decoded": {
+                **alt["table_a"]["decoded"],
+                "addresses": ["x", "y", "z"]}}}))
+        self.assertFalse(test_validator._lookup_table_leg_ok(
+            {**alt, "table_b": {"decoded": {
+                **alt["table_b"]["decoded"],
+                "authority": "someone"}}}))
+        self.assertFalse(test_validator._lookup_table_leg_ok(
+            {**alt, "cases": [{**alt_case,
+                               "lamports_match": False}]
+             * 27}))
 
     def test_cpi_log_evidence(self):
         logs = [
@@ -462,6 +2892,189 @@ class TransactionShapeTest(unittest.TestCase):
         found = test_validator.find_solana_bin()
         self.assertTrue(found is None or
                         (found / "solana-test-validator").exists())
+
+
+class LookupTableTest(unittest.TestCase):
+    def _v0_parts(self):
+        payer = test_validator.Keypair(bytes([1]) * 32)
+        table = bytes([9]) * 32
+        src, dst, mint = (bytes([2]) * 32, bytes([3]) * 32,
+                          bytes([4]) * 32)
+        token = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        tx = test_validator.build_v0_transaction(
+            payer, [payer],
+            [(token,
+              [(src, False, True), (mint, False, False),
+               (dst, False, True), (payer.pubkey, True, False)],
+              bytes([12]) + struct.pack("<Q", 5) + b"\x06")],
+            [(table, [(0, src), (1, dst)], [(2, mint)])],
+            bytes(32))
+        return payer, table, src, dst, mint, token, tx
+
+    def test_v0_tx_layout(self):
+        payer, table, _src, _dst, _mint, token, tx = \
+            self._v0_parts()
+        self.assertEqual(tx[0], 1)  # one signature
+        msg = tx[1 + 64:]
+        # Version prefix, then header: 1 signer, 0 readonly
+        # signed, 1 readonly unsigned (the token program is
+        # the only static nonsigner; src/dst/mint load).
+        self.assertEqual(msg[0], 0x80)
+        self.assertEqual(msg[1:4], bytes([1, 0, 1]))
+        self.assertEqual(msg[4], 2)  # static key count
+        self.assertEqual(msg[5:37], payer.pubkey)
+        self.assertEqual(msg[37:69], token)
+        self.assertEqual(msg[69:101], bytes(32))  # blockhash
+        self.assertEqual(msg[101], 1)  # instruction count
+        # Program index 1 (static), accounts src=2, mint=4,
+        # dst=3, payer=0: loaded writable (src, dst) come
+        # before loaded readonly (mint) after the 2 statics.
+        self.assertEqual(msg[102], 1)
+        self.assertEqual(msg[103], 4)
+        self.assertEqual(msg[104:108], bytes([2, 4, 3, 0]))
+        self.assertEqual(msg[108], 10)  # data length
+        rest = msg[119:]
+        self.assertEqual(rest[0], 1)  # lookup count
+        self.assertEqual(rest[1:33], table)
+        self.assertEqual(rest[33], 2)  # writable indexes
+        self.assertEqual(rest[34:36], bytes([0, 1]))
+        self.assertEqual(rest[36], 1)  # readonly indexes
+        self.assertEqual(rest[37], 2)
+        self.assertEqual(len(rest), 38)
+
+    def test_v0_rejects_signer_and_program_in_lookup(self):
+        payer, table, src, _dst, _mint, token, _tx = \
+            self._v0_parts()
+        with self.assertRaises(ValueError):
+            test_validator.build_v0_transaction(
+                payer, [payer],
+                [(token, [(payer.pubkey, True, False)], b"")],
+                [(table, [], [(0, payer.pubkey)])], bytes(32))
+        with self.assertRaises(ValueError):
+            test_validator.build_v0_transaction(
+                payer, [payer],
+                [(token, [(payer.pubkey, True, False)], b"")],
+                [(table, [], [(0, token)])], bytes(32))
+        with self.assertRaises(ValueError):
+            test_validator.build_v0_transaction(
+                payer, [payer],
+                [(token, [(src, False, True),
+                          (payer.pubkey, True, False)], b"")],
+                [(table, [(0, src)], [(1, src)])], bytes(32))
+
+    def test_lookup_table_instruction_shapes(self):
+        authority = bytes([1]) * 32
+        payer = bytes([2]) * 32
+        table, bump = test_validator.lookup_table_address(
+            authority, 12345)
+        again, again_bump = test_validator.find_program_address(
+            [authority, struct.pack("<Q", 12345)],
+            chain.b58decode(test_validator.ALT_PROGRAM_ID))
+        self.assertEqual((table, bump), (again, again_bump))
+        pid, accounts, data = \
+            test_validator.create_lookup_table_instruction(
+                table, authority, payer, 12345, bump)
+        self.assertEqual(
+            pid, chain.b58decode(test_validator.ALT_PROGRAM_ID))
+        self.assertEqual(data, struct.pack("<IQB", 0, 12345,
+                                           bump))
+        self.assertEqual([a[0] for a in accounts],
+                         [table, authority, payer,
+                          chain.b58decode(
+                              test_validator.SYSTEM_PROGRAM)])
+        _pid, _accounts, data = \
+            test_validator.extend_lookup_table_instruction(
+                table, authority, payer,
+                [bytes([3]) * 32, bytes([4]) * 32])
+        self.assertEqual(data, struct.pack("<IQ", 2, 2)
+                         + bytes([3]) * 32 + bytes([4]) * 32)
+        _pid, accounts, data = \
+            test_validator.freeze_lookup_table_instruction(
+                table, authority)
+        self.assertEqual(data, struct.pack("<I", 1))
+        self.assertEqual(accounts, [(table, False, True),
+                                    (authority, True, False)])
+
+    def test_parse_lookup_table(self):
+        authority = bytes([7]) * 32
+        addresses = [bytes([8]) * 32, bytes([9]) * 32]
+        data = (struct.pack("<IQQ", 1, 2 ** 64 - 1, 4242)
+                + bytes([0, 1]) + authority + b"\x00\x00"
+                + b"".join(addresses))
+        self.assertEqual(len(data), 56 + 64)
+        parsed = test_validator.parse_lookup_table(data)
+        self.assertEqual(parsed["state_type"], 1)
+        self.assertTrue(parsed["active"])
+        self.assertEqual(parsed["last_extended_slot"], 4242)
+        self.assertEqual(parsed["last_extended_start_index"], 0)
+        self.assertEqual(parsed["authority"],
+                         chain.b58encode(authority))
+        self.assertEqual(parsed["addresses"],
+                         [chain.b58encode(a) for a in addresses])
+        frozen = bytearray(data)
+        frozen[21] = 0
+        frozen[22:54] = bytes(32)
+        self.assertIsNone(test_validator.parse_lookup_table(
+            bytes(frozen))["authority"])
+        for bad in (None, b"", data[:55], data + b"\x00"):
+            with self.assertRaises(ValueError):
+                test_validator.parse_lookup_table(bad)
+
+    def test_parse_tx_evidence_v0(self):
+        ev = test_validator.parse_tx_evidence({
+            "slot": 9, "version": 0,
+            "meta": {"fee": 5000, "computeUnitsConsumed": 6000,
+                     "err": None, "logMessages": [],
+                     "loadedAddresses": {
+                         "writable": ["A", "B"],
+                         "readonly": ["C"]}}})
+        self.assertEqual(ev["version"], 0)
+        self.assertEqual(ev["loaded_addresses"],
+                         {"writable": ["A", "B"],
+                          "readonly": ["C"]})
+        self.assertIsNone(
+            test_validator.parse_tx_evidence(None)["version"])
+
+    def test_v0_lookup_leg_ok_gate(self):
+        leg = {
+            "all_agree": True,
+            "program_id": test_validator.ALT_PROGRAM_ID,
+            "table_owner": test_validator.ALT_PROGRAM_ID,
+            "steps": [
+                {"step": name, "err": err, "unchanged": True}
+                for name, err in (
+                    ("createLookupTable", None),
+                    ("extendWrongAuthority", {"x": 1}),
+                    ("extendLookupTable", None),
+                    ("freezeLookupTable", None),
+                    ("v0TransferCheckedAndMemo", None),
+                    ("extendAfterFreeze", {"x": 1}))],
+            "created": {"addresses": []},
+            "extended": {"addresses": ["a", "b", "c"]},
+            "expected_addresses": ["a", "b", "c"],
+            "frozen": {"authority": None, "active": True},
+            "token_bytes_match": True,
+            "minted": 100, "moved": 40,
+            "src_amount_before": 100, "dst_amount_before": 0,
+            "src_amount_after": 60, "dst_amount_after": 40,
+            "v0_version": 0, "loaded_match": True,
+            "out_of_range_rejected": "invalid index",
+            "unchanged_after_out_of_range": True}
+        self.assertTrue(
+            test_validator._v0_lookup_leg_ok(leg))
+        # A landed out-of-range transaction, a legacy
+        # version, or a still-authorized table each fail.
+        for key, value in (("out_of_range_rejected", None),
+                           ("v0_version", "legacy"),
+                           ("loaded_match", False)):
+            broken = dict(leg, **{key: value})
+            self.assertFalse(
+                test_validator._v0_lookup_leg_ok(broken),
+                key)
+        broken = dict(leg, frozen={"authority": "x",
+                                   "active": True})
+        self.assertFalse(
+            test_validator._v0_lookup_leg_ok(broken))
 
 
 @unittest.skipUnless(
@@ -622,6 +3235,72 @@ class TestValidatorIntegrationTest(unittest.TestCase):
         self.assertTrue(ata_2022["account_bytes_match"])
         self.assertNotEqual(ata_2022["ata_address"],
                             ata["ata_address"])
+        lookup = out["address_lookup_table"]
+        self.assertTrue(
+            test_validator._lookup_table_leg_ok(lookup),
+            lookup)
+        self.assertEqual(
+            lookup["program_id"],
+            test_validator.LOOKUP_TABLE_PROGRAM_ID)
+        self.assertEqual(lookup["elf_bytes"], 170144)
+        self.assertEqual(lookup["sbpf_version"], 0)
+        self.assertFalse(lookup["loader_deploy_attempted"])
+        self.assertEqual(
+            lookup["readback"]["bytecode_sha256"],
+            test_validator.LOOKUP_TABLE_ELF_SHA256)
+        self.assertIsNone(
+            lookup["readback"]["upgrade_authority"])
+        self.assertEqual(len(lookup["cases"]), 27)
+        self.assertTrue(all(
+            c["agree"] and c["state_match"]
+            and c["lamports_match"] and c["owner_match"]
+            and c["cpi_match"]
+            and c["evidence"]["available"]
+            and c["evidence"]["compute_units"] > 0
+            for c in lookup["cases"]), lookup["cases"])
+        self.assertEqual(
+            [c["actual_ok"] for c in lookup["cases"]],
+            [c["expect_ok"] for c in lookup["cases"]])
+        self.assertEqual(
+            lookup["table_a"]["owner"],
+            test_validator.LOOKUP_TABLE_PROGRAM_ID)
+        self.assertEqual(
+            lookup["table_a"]["decoded"]["addresses"],
+            [lookup["addresses"][name]
+             for name in ("x", "y", "x")])
+        self.assertIsNone(
+            lookup["table_b"]["decoded"]["authority"])
+        self.assertEqual(
+            lookup["table_b"]["decoded"]["addresses"],
+            [lookup["addresses"][name]
+             for name in ("x", "y")])
+
+        lookup = out["v0_lookup_table"]
+        self.assertTrue(
+            test_validator._v0_lookup_leg_ok(lookup), lookup)
+        self.assertEqual(lookup["table_owner"],
+                         test_validator.ALT_PROGRAM_ID)
+        self.assertEqual(
+            [s["err"] is None for s in lookup["steps"]],
+            [True, False, True, True, True, False])
+        self.assertEqual(lookup["created"]["addresses"], [])
+        self.assertEqual(lookup["extended"]["addresses"],
+                         lookup["expected_addresses"])
+        self.assertIsNone(lookup["frozen"]["authority"])
+        self.assertTrue(lookup["frozen"]["active"])
+        self.assertEqual(lookup["src_amount_before"],
+                         lookup["minted"])
+        self.assertEqual(lookup["dst_amount_after"],
+                         lookup["moved"])
+        self.assertEqual(lookup["v0_version"], 0)
+        self.assertEqual(
+            lookup["loaded_addresses"]["writable"],
+            [lookup["src"], lookup["dst"]])
+        self.assertEqual(
+            lookup["loaded_addresses"]["readonly"],
+            [lookup["mint"]])
+        self.assertTrue(lookup["out_of_range_rejected"])
+        self.assertTrue(lookup["unchanged_after_out_of_range"])
 
 
 if __name__ == "__main__":

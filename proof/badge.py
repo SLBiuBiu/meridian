@@ -50,6 +50,26 @@ RECEIPTS = {
     "metaplex-token-metadata":
         "proof/receipts/"
         "metaplex-token-metadata-2026-12-26.json",
+    "orca-whirlpool":
+        "proof/receipts/orca-whirlpool-2026-12-26.json",
+    "raydium-amm-v4":
+        "proof/receipts/raydium-amm-v4-2026-12-26.json",
+    "meteora-dlmm":
+        "proof/receipts/meteora-dlmm-2026-12-26.json",
+    "kamino-lend":
+        "proof/receipts/kamino-lend-2026-12-26.json",
+    "marinade-finance":
+        "proof/receipts/marinade-finance-2026-12-26.json",
+    "phoenix-v1":
+        "proof/receipts/phoenix-v1-2026-12-26.json",
+    "pump-fun":
+        "proof/receipts/pump-fun-2026-12-27.json",
+    "drift-v2":
+        "proof/receipts/drift-v2-2026-12-27.json",
+    "raydium-clmm":
+        "proof/receipts/raydium-clmm-2026-12-27.json",
+    "jito-tip-distribution":
+        "proof/receipts/jito-tip-distribution-2026-12-27.json",
 }
 
 COLORS = {

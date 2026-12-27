@@ -30198,84 +30198,114 @@
         "chunk": 0,
         "steps": 2500,
         "ok": true,
-        "stderr_tail": ""
+        "output_tail": ""
       },
       {
         "case": "signed-valid",
         "chunk": 1,
         "steps": 2500,
         "ok": true,
-        "stderr_tail": ""
+        "output_tail": ""
       },
       {
         "case": "signed-valid",
         "chunk": 2,
         "steps": 2500,
         "ok": true,
-        "stderr_tail": ""
+        "output_tail": ""
       },
       {
         "case": "signed-valid",
         "chunk": 3,
         "steps": 2500,
         "ok": true,
-        "stderr_tail": ""
+        "output_tail": ""
       },
       {
         "case": "signed-valid",
         "chunk": 4,
         "steps": 2500,
         "ok": true,
-        "stderr_tail": ""
+        "output_tail": ""
       },
       {
         "case": "signed-valid",
         "chunk": 5,
         "steps": 2456,
         "ok": true,
-        "stderr_tail": ""
+        "output_tail": ""
       },
       {
         "case": "signed-invalid",
         "chunk": 0,
         "steps": 2500,
         "ok": true,
-        "stderr_tail": ""
+        "output_tail": ""
       },
       {
         "case": "signed-invalid",
         "chunk": 1,
         "steps": 2500,
         "ok": true,
-        "stderr_tail": ""
+        "output_tail": ""
       },
       {
         "case": "signed-invalid",
         "chunk": 2,
         "steps": 2500,
         "ok": true,
-        "stderr_tail": ""
+        "output_tail": ""
       },
       {
         "case": "signed-invalid",
         "chunk": 3,
         "steps": 2500,
         "ok": true,
-        "stderr_tail": ""
+        "output_tail": ""
       },
       {
         "case": "signed-invalid",
         "chunk": 4,
         "steps": 2500,
         "ok": true,
-        "stderr_tail": ""
+        "output_tail": ""
       },
       {
         "case": "signed-invalid",
         "chunk": 5,
         "steps": 1421,
         "ok": true,
-        "stderr_tail": ""
+        "output_tail": ""
+      }
+    ],
+    "mutants": [
+      {
+        "case": "signed-valid",
+        "chunk": 5,
+        "tamper": "packed",
+        "rejected": true,
+        "output_tail": "\n                                  let x := 208 :: 127 :: 0 :: 0 :: 3 :: 0 :: x;\n                                  0 :: 0 :: 0 :: 0 :: 0 :: x;\n                                let x := 0 :: 0 :: 0 :: 1 :: 0 :: 0 :: x;\n                                208 :: 127 :: 0 :: 0 :: 3 :: x) ::\n                              x;\n                  let x := [(8590049288, 8, [1, 0, 0, 0, 0, 0, 0, 0, \u22ef]), \u22ef];\n                  \u22ef;\n                \u22ef;\n              \u22ef;\n            \u22ef)\n            \u22ef \u22ef \u22ef \u22ef \u22ef) =\n      \u22ef\n"
+      },
+      {
+        "case": "signed-valid",
+        "chunk": 5,
+        "tamper": "r0",
+        "rejected": true,
+        "output_tail": "\n                                  let x := 208 :: 127 :: 0 :: 0 :: 3 :: 0 :: x;\n                                  0 :: 0 :: 0 :: 0 :: 0 :: x;\n                                let x := 0 :: 0 :: 0 :: 1 :: 0 :: 0 :: x;\n                                208 :: 127 :: 0 :: 0 :: 3 :: x) ::\n                              x;\n                  let x := [(8590049288, 8, [1, 0, 0, 0, 0, 0, 0, 0, \u22ef]), \u22ef];\n                  \u22ef;\n                \u22ef;\n              \u22ef;\n            \u22ef)\n            \u22ef \u22ef \u22ef \u22ef \u22ef) =\n      \u22ef\n"
+      },
+      {
+        "case": "signed-invalid",
+        "chunk": 5,
+        "tamper": "packed",
+        "rejected": true,
+        "output_tail": "       0 :: 0 :: 0 :: 0 :: 0 :: x;\n                                  let x := 0 :: 0 :: 0 :: 1 :: 0 :: 0 :: x;\n                                  208 :: 127 :: 0 :: 0 :: 3 :: x) ::\n                                (8589946544, 24,\n                                    [112, 40, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 160, 15, 0, 0, 2, 0, 0, 0]) ::\n                                  x;\n                  [(\u22ef, \u22ef), \u22ef];\n                \u22ef;\n              \u22ef;\n            \u22ef)\n            \u22ef \u22ef \u22ef \u22ef \u22ef) =\n      \u22ef\n"
+      },
+      {
+        "case": "signed-invalid",
+        "chunk": 5,
+        "tamper": "r0",
+        "rejected": true,
+        "output_tail": "0 :: x;\n                              let x := 0 :: 0 :: 0 :: 1 :: 0 :: 0 :: x;\n                              208 :: 127 :: 0 :: 0 :: 3 :: x) ::\n                            (8589946544, 24,\n                                [112, 40, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 160, 15, 0, 0, 2, 0, 0, 0]) ::\n                              x;\n              [(8590061544, 8, \u22ef), \u22ef];\n            \u22ef;\n          \u22ef;\n        \u22ef,\n      logs := \u22ef, returnData := \u22ef, traceLen := \u22ef, packed := \u22ef, bound := \u22ef }\nis false\n"
       }
     ],
     "mutants": [

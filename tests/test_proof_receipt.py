@@ -377,6 +377,343 @@ class CheckedInReceipt(unittest.TestCase):
             [False, False])
         self.assertIsNone(r.get("behavior"))
 
+    def test_orca_whirlpool_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "orca-whirlpool-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc")
+        # bytecode_len is the whole programdata tail the
+        # pipeline hashes: 45-byte header + 10485715 bytes is
+        # a 10 MiB account, while .text is 1391544 bytes.
+        self.assertEqual(r["program"]["bytecode_len"], 10485715)
+        self.assertEqual(r["elf"]["text_len"], 1391544)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         457152296)
+        # Live off-curve PDA upgrade authority. A verified-
+        # build record exists under it, but its recorded
+        # deploy slot predates the current deployment, so it
+        # does not cover these bytes; no rebuild is run.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "GwH3Hiv5mACLX3ufTw1pFsrhSPon5tdw252DBs4Rx4PV")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "present")
+        self.assertEqual(
+            r["authority"]["verified_build"]
+            ["deploy_slot_relation"],
+            "recorded-before-deployment")
+        # Canonical IDL metadata present, security absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [True, False])
+        self.assertIsNone(r.get("behavior"))
+
+    def test_raydium_amm_v4_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "raydium-amm-v4-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8")
+        self.assertEqual(r["program"]["bytecode_len"], 1406384)
+        self.assertEqual(r["elf"]["text_len"], 270224)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         445763204)
+        # Live off-curve PDA upgrade authority. No verified-
+        # build record under it; absence is pinned, so one
+        # appearing stales this receipt. No rebuild is run.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "FytDrVzDybM1TwFQPGb8qaxZR7dBCzNeqT3vtQsceZQK")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+
+    def test_meteora_dlmm_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "meteora-dlmm-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo")
+        self.assertEqual(r["program"]["bytecode_len"], 1769016)
+        self.assertEqual(r["elf"]["text_len"], 1719760)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         484841302)
+        # Live off-curve PDA upgrade authority. No verified-
+        # build record under it; absence is pinned, so one
+        # appearing stales this receipt. No rebuild is run
+        # and source correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "JADaUV8kvDpDbJr55wxXJHVaBS3VCj8thZZHjfeuCVLd")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
+    def test_kamino_lend_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "kamino-lend-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD")
+        self.assertEqual(r["program"]["bytecode_len"], 10485715)
+        self.assertEqual(r["elf"]["text_len"], 2224688)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         478596751)
+        # Live off-curve PDA upgrade authority. Verified-build
+        # record present but recorded before the current
+        # deployment, so it does not cover these bytes; no
+        # rebuild is run and source correspondence is
+        # unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "GzFgdRJXmawPhGeBsyRCDLx4jAKPsvbUqoqitzppkzkW")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "present")
+        self.assertEqual(
+            r["authority"]["verified_build"]
+            ["deploy_slot_relation"],
+            "recorded-before-deployment")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
+    def test_marinade_finance_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "marinade-finance-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD")
+        self.assertEqual(r["program"]["bytecode_len"], 2009338)
+        self.assertEqual(r["elf"]["text_len"], 1119992)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         433290841)
+        # Live off-curve PDA upgrade authority. No verified-
+        # build record under it; absence is pinned, so one
+        # appearing stales this receipt. No rebuild is run
+        # and source correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "551FBXSXdhcRDDkdcb3ThDRg84Mwe5Zs6YjJ1EEoyzBp")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
+    def test_phoenix_v1_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "phoenix-v1-2026-12-26.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY")
+        self.assertEqual(r["program"]["bytecode_len"], 5000000)
+        self.assertEqual(r["elf"]["text_len"], 1190216)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         231433470)
+        # Live off-curve PDA upgrade authority. No verified-
+        # build record under it; absence is pinned, so one
+        # appearing stales this receipt. No rebuild is run
+        # and source correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "8mv7G3fJq5a5ej7E14vgcSGeQKH79emjU9fVfuhyitEq")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
+    def test_pump_fun_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "pump-fun-2026-12-27.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        self.assertEqual(r["program"]["bytecode_len"], 10485715)
+        self.assertEqual(r["elf"]["text_len"], 1805512)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         477469970)
+        # Live off-curve PDA upgrade authority. No verified-
+        # build record under it; absence is pinned, so one
+        # appearing stales this receipt. No rebuild is run
+        # and source correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "7gZufwwAo17y5kg8FMyJy2phgpvv9RSdzWtdXiWHjFr8")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
+    def test_drift_v2_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "drift-v2-2026-12-27.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH")
+        self.assertEqual(r["program"]["bytecode_len"], 6673069)
+        self.assertEqual(r["elf"]["text_len"], 158552)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         429731225)
+        # Live off-curve PDA upgrade authority. No verified-
+        # build record under it; absence is pinned, so one
+        # appearing stales this receipt. No rebuild is run
+        # and source correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "8jj7zJgdr5bDndc7evM74FMGwzLPmd4u4QxNzFi1BMai")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL metadata present and mutable under no
+        # metadata authority (hashed, not parsed); canonical
+        # security metadata absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [True, False])
+        idl = r["metadata"]["pins"][0]
+        self.assertIsNone(idl["authority"])
+        self.assertTrue(idl["mutable"])
+        self.assertFalse(idl["authority_matches_upgrade"])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
+    def test_raydium_clmm_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "raydium-clmm-2026-12-27.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK")
+        self.assertEqual(r["program"]["bytecode_len"], 1700160)
+        self.assertEqual(r["elf"]["text_len"], 1389232)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         459932378)
+        # Live off-curve PDA upgrade authority. Verified-build
+        # record present but recorded before the current
+        # deployment, so it does not cover these bytes. No
+        # rebuild is run; source correspondence unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "FytDrVzDybM1TwFQPGb8qaxZR7dBCzNeqT3vtQsceZQK")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        vb = r["authority"]["verified_build"]
+        self.assertEqual(vb["status"], "present")
+        self.assertEqual(vb["deploy_slot_relation"],
+                         "recorded-before-deployment")
+        self.assertEqual(
+            vb["record"]["recorded_deploy_slot"], 420523037)
+        # Canonical IDL metadata present and mutable under a
+        # metadata authority differing from the upgrade
+        # authority (hashed, not parsed); canonical security
+        # metadata absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [True, False])
+        idl = r["metadata"]["pins"][0]
+        self.assertEqual(
+            idl["authority"],
+            "idLqqjj3SJmeTLobCXVdcb6RoigjfhsFYjMXan755Ej")
+        self.assertTrue(idl["mutable"])
+        self.assertFalse(idl["authority_matches_upgrade"])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
+    def test_jito_tip_distribution_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "jito-tip-distribution-2026-12-27.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "4R3gSG8BpU4t19KYj8CfnbtRpnT8gtk4dvTHxVRwc2r7")
+        self.assertEqual(r["program"]["bytecode_len"], 403560)
+        self.assertEqual(r["elf"]["text_len"], 378296)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         482298596)
+        # Live off-curve PDA upgrade authority. No verified-
+        # build record under it; absence is pinned, so one
+        # appearing stales this receipt. No rebuild is run
+        # and source correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "4ivLcnNLhe4cKdpV9b4jyEmxgbYWFgktHcTyyBvYavsD")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -135,3 +135,123 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   absence not claimed, no rebuild run). Canonical metadata
   absences pinned. Behavior unchecked. Verified fresh live
   after issue.
+
+- `orca-whirlpool-2026-12-26.json` / `.md` — Orca Whirlpool,
+  `whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc`, upgradeable
+  loader, off-curve PDA upgrade authority. Eleventh program
+  receipted. Verified-build record present but recorded before
+  the current deployment, so it does not cover these bytes; no
+  rebuild run. Canonical IDL present, security absence pinned.
+  Behavior unchecked, verified fresh after issue.
+
+- `raydium-amm-v4-2026-12-26.json` / `.md` — Raydium AMM v4,
+  `675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8`, upgradeable
+  loader, off-curve PDA upgrade authority (deployed slot
+  445763204), 1,406,384-byte deployed bytes sha256
+  `3bcf0828cf38e5f703adbf31dc1bf81f0a1254dcb176ca950ae52231c20e6d14`
+  at issue. Twelfth program receipted. No verified-build record
+  under the current authority; absence pinned, no rebuild run.
+  Canonical IDL and security metadata absences pinned. Behavior
+  unchecked, verified fresh after issue.
+
+- `meteora-dlmm-2026-12-26.json` / `.md` — Meteora DLMM,
+  `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`, upgradeable
+  loader, off-curve PDA upgrade authority (deployed slot
+  484841302), 1,769,016-byte deployed bytes sha256
+  `54a3415532ebe838778ff29383f6ea3f2e063cb250d39ed1981e8858210e567a`
+  at issue. Thirteenth program receipted. No verified-build
+  record under the current authority; absence pinned, no
+  rebuild run, source correspondence unchecked. Canonical IDL
+  and security metadata absences pinned. Behavior unchecked,
+  verified fresh after issue. Not an audit.
+
+- `kamino-lend-2026-12-26.json` / `.md` — Kamino Lend,
+  `KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD`, upgradeable
+  loader, off-curve PDA upgrade authority (deployed slot
+  478596751), 10,485,715-byte deployed bytes sha256
+  `c235324633af2f4e0eced4cc7cbe557716df61150de7625673b37c90b582981f`
+  at issue. Fourteenth program receipted. Verified-build
+  record present but recorded before the current deployment
+  (recorded deploy slot 472935074), so it does not cover
+  these bytes; no rebuild run, source correspondence
+  unchecked. Canonical IDL and security metadata absences
+  pinned. Behavior unchecked, verified fresh after issue.
+  Not an audit.
+
+- `marinade-finance-2026-12-26.json` / `.md` — Marinade
+  Finance, `MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 433290841), 2,009,338-byte deployed bytes
+  sha256
+  `296fd550ce78a556ba05dbaff8f8fd6c04fa538bc99f9a0a836e5e430645a3ac`
+  at issue. Fifteenth program receipted. No verified-build
+  record under the current authority; absence pinned, no
+  rebuild run, source correspondence unchecked. Canonical IDL
+  and security metadata absences pinned. Behavior unchecked,
+  verified fresh after issue. Not an audit.
+
+- `phoenix-v1-2026-12-26.json` / `.md` — Phoenix v1,
+  `PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 231433470), 5,000,000-byte deployed bytes
+  sha256
+  `e3d76e5f479989823847fd77b4f96a9c8ce4255dafefcacf920a99643e15420f`
+  at issue. Sixteenth program receipted. No verified-build
+  record under the current authority; absence pinned, no
+  rebuild run, source correspondence unchecked. Canonical IDL
+  and security metadata absences pinned. Behavior unchecked,
+  verified fresh after issue. Not an audit.
+
+- `pump-fun-2026-12-27.json` / `.md` — Pump.fun bonding
+  curve, `6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 477469970), 10,485,715-byte deployed bytes
+  sha256
+  `ab497fa0c0194a80337ac4fe532753e5a363ff451d5278077782e07f9cb25bfe`
+  at issue. Seventeenth program receipted. No verified-build
+  record under the current authority; absence pinned, no
+  rebuild run, source correspondence unchecked. Canonical IDL
+  and security metadata absences pinned. Behavior unchecked,
+  verified fresh after issue. Not an audit.
+
+- `drift-v2-2026-12-27.json` / `.md` — Drift v2,
+  `dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 429731225), 6,673,069-byte deployed bytes
+  sha256
+  `8fd1059e0de70ab1e8c8939d5b12a5a1195c713ce7c894c0ae946d24131c4b3c`
+  at issue. Eighteenth program receipted. No verified-build
+  record under the current authority; absence pinned, no
+  rebuild run, source correspondence unchecked. Canonical IDL
+  metadata present, mutable, under no metadata authority,
+  pinned by hash and not parsed; canonical security metadata
+  absence pinned. Behavior unchecked, verified fresh after
+  issue. Not an audit.
+
+- `raydium-clmm-2026-12-27.json` / `.md` — Raydium CLMM,
+  `CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 459932378), 1,700,160-byte deployed bytes
+  sha256
+  `e9ae00f7bdfa3b104595e68b3e328d108029e16af3ba4fb1f3968210178ffc5c`
+  at issue. Nineteenth program receipted. Verified-build
+  record present but recorded before the current deployment
+  (recorded deploy slot 420523037), so it does not cover
+  these bytes; no rebuild run, source correspondence
+  unchecked. Canonical IDL metadata present, mutable, under
+  a metadata authority differing from the upgrade authority,
+  pinned by hash and not parsed; canonical security metadata
+  absence pinned. Behavior unchecked, verified fresh after
+  issue. Not an audit.
+
+- `jito-tip-distribution-2026-12-27.json` / `.md` — Jito Tip
+  Distribution, `4R3gSG8BpU4t19KYj8CfnbtRpnT8gtk4dvTHxVRwc2r7`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 482298596), 403,560-byte deployed bytes
+  sha256
+  `2edbcd21a420fa19881e38770430adf6548023e23d1b5137dc7ba126cdfc7e49`
+  at issue. Twentieth program receipted. No verified-build
+  record under the current authority; absence pinned, no
+  rebuild run, source correspondence unchecked. Canonical IDL
+  and security metadata absences pinned. Behavior unchecked,
+  verified fresh after issue. Not an audit.

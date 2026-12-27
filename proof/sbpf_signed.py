@@ -291,8 +291,14 @@ def _checkpoint(snapshot):
 
 
 def _run_case(loaded, program_key, layout, signers, data,
-              chunked=False):
-    accounts = mb._interp_accounts(layout, signers, {}, None)
+              chunked=False, accounts=None):
+    # accounts overrides the fixture layout accounts (for
+    # flag variants the layout cannot express, e.g. a
+    # readonly signer); signers still states the model's
+    # effective signer flags for the agreement check.
+    if accounts is None:
+        accounts = mb._interp_accounts(layout, signers, {},
+                                       None)
     buf = validator.serialize_input(program_key, accounts, data)
     out = sbpf.run_program(loaded, buf, trace=True)
     ok, kind = mb.interpreter_error_kind(out)
@@ -475,8 +481,9 @@ def render_chunk_fragment(elf, whole, case, chunk,
     re-render from the pinned fixture, so fragment and
     receipt cannot drift apart. tamper="packed" adds 1 to
     the expected packed trace segment and tamper="r0"
-    flips the expected halt r0 (0 <-> 3 << 32); both
-    mutants must be rejected by the kernel decide."""
+    flips the expected halt r0 (0 -> 3 << 32, any error
+    code -> 0); both mutants must be rejected by the
+    kernel decide."""
     loaded = whole["_loaded"]
     case_name = case["label"].replace("-", "_")
     init_name = f"{case_name}Chunk{chunk['index']}Init"
@@ -510,6 +517,9 @@ def render_chunk_fragment(elf, whole, case, chunk,
         for addr, size, data in end["writes"])
     expected_r0 = end["r0"]
     if tamper == "r0":
+        # Flip acceptance: a halting r0 = 0 becomes the
+        # InvalidInstructionData code, any error code
+        # (3 << 32, 8 << 32, ...) becomes 0.
         expected_r0 = (3 << 32) if end["r0"] == 0 else 0
     expected_packed = chunk["packed_segment_hex"]
     if tamper == "packed":
@@ -584,6 +594,24 @@ def render_chunk_fragment(elf, whole, case, chunk,
     return "\n".join(lines)
 
 
+def run_lean_retry(lean, path, env, cwd, attempts=3):
+    """Run one Lean fragment, retrying only a silent
+    nonzero exit: a genuine decide verdict always prints
+    (success is silent at exit 0, rejection prints a
+    kernel error), so nonzero with no output is a kill
+    (OOM under parallel load), not a verdict. Returns
+    (run, attempts used)."""
+    run = None
+    for attempt in range(1, attempts + 1):
+        run = subprocess.run(
+            [lean, str(path)], capture_output=True,
+            text=True, timeout=600, env=env, cwd=cwd)
+        if run.returncode == 0 or (
+                run.stdout + run.stderr).strip():
+            return run, attempt
+    return run, attempts
+
+
 def kernel_check(elf, whole, cases):
     """Kernel-decide every chunk in its own Lean process
     (kernel cache does not accumulate across chunks),
@@ -613,15 +641,16 @@ def kernel_check(elf, whole, cases):
                               f"{chunk['index']}.lean")
                 path.write_text(render_chunk_fragment(
                     elf, whole, case, chunk))
-                run = subprocess.run(
-                    [lean, str(path)], capture_output=True,
-                    text=True, timeout=600, env=env, cwd=tmp)
+                run, attempts = run_lean_retry(
+                    lean, path, env, tmp)
                 rows.append({
                     "case": case["label"],
                     "chunk": chunk["index"],
                     "steps": chunk["steps"],
+                    "attempts": attempts,
                     "ok": run.returncode == 0,
-                    "stderr_tail": run.stderr[-500:],
+                    "output_tail": (run.stdout
+                                    + run.stderr)[-500:],
                 })
         # Tamper mutants on each case's final chunk: a
         # packed trace segment off by one and a flipped
@@ -634,14 +663,22 @@ def kernel_check(elf, whole, cases):
                               f"{tamper}.lean")
                 path.write_text(render_chunk_fragment(
                     elf, whole, case, chunk, tamper=tamper))
-                run = subprocess.run(
-                    [lean, str(path)], capture_output=True,
-                    text=True, timeout=600, env=env, cwd=tmp)
+                run, attempts = run_lean_retry(
+                    lean, path, env, tmp)
                 mutants.append({
+                    "attempts": attempts,
                     "case": case["label"],
                     "chunk": chunk["index"],
                     "tamper": tamper,
-                    "rejected": run.returncode != 0,
+                    # A genuine decide rejection prints a
+                    # kernel error (Lean reports it on
+                    # stdout); an OOM kill is silent and
+                    # must not count as rejection.
+                    "rejected": run.returncode != 0
+                    and bool((run.stdout
+                              + run.stderr).strip()),
+                    "output_tail": (run.stdout
+                                    + run.stderr)[-500:],
                 })
     return {"checked": True,
             "ok": all(r["ok"] for r in rows) and all(

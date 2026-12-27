@@ -72,25 +72,252 @@ depths, inner instructions, and return-data lines are
 parsed from getTransaction as CPI evidence. A second plain
 Create is refused, CreateIdempotent succeeds as a no-op,
 and the ATA bytes are checked against the token account
-layout. Every preloaded program gets the RPC hash tie and
-a fresh local receipt, like Memo. Exact limits: all four
+layout. And the Address Lookup Table program
+(proof/fixtures/address-lookup-table.so, pin from
+proof/receipts/address-lookup-table-2026-12-26.json)
+driven through a 27-case model of its own: create at the
+canonical PDA (wrong-bump and future-slot creates refused,
+re-create a no-op, create authority need not sign),
+extend (wrong/unsigned authority, empty batch, and a
+missing payer account refused; a duplicate address is
+appended verbatim, not deduplicated), freeze (authority
+bytes zeroed; every later instruction refused Immutable),
+and deactivate (extend/freeze/re-deactivate and an
+immediate close refused). The exact table bytes, owner,
+and rent lamports are read back over RPC after every
+case; the slot-stamped fields (last-extended slot,
+deactivation slot) are modeled from the transaction's
+own slot in getTransaction, so the byte comparison stays
+exact. Every preloaded program gets the RPC hash tie and
+a fresh local receipt, like Memo. Exact limits: all five
 ELFs are sBPF v0 and enter by genesis preload, not loader
-deploy; on mainnet SPL Token sits under the upgradeable
-loader with no authority and Token-2022 under the
-upgradeable loader with a live authority, while the preload
-wraps both in the immutable loader (Surfpool) or a genesis
-upgradeable account whose authority is the system program
-(Agave) -- the bytes executed are the pinned bytes, the
-loader wrapping and the local authority read are not
-mainnet's, and nothing here says the mainnet authority
-cannot replace the Token-2022 bytes. The 25+7 cases are a
-fixed sample, not a proof over all inputs; Token-2022
-extensions other than MintCloseAuthority (and the
-ImmutableOwner entry the ATA program itself adds to a
-Token-2022 ATA, making it 170 bytes for an extension-free
-mint), ATAs for mints carrying extensions, and ATA
-RecoverNested are not exercised.
-This is not an audit.
+deploy; on mainnet SPL Token and Address Lookup Table
+sit under the upgradeable loader with no authority and
+Token-2022 under the upgradeable loader with a live
+authority, while the preload wraps them in the immutable
+loader (Surfpool) or a genesis upgradeable account whose
+authority is the system program (Agave) -- the bytes
+executed are the pinned bytes, the loader wrapping and
+the local authority read are not mainnet's, and nothing
+here says the mainnet authority cannot replace the
+Token-2022 bytes. The sampled cases are a fixed sample,
+not a proof over all inputs; Token-2022 extensions other
+than MintCloseAuthority (and the ImmutableOwner entry
+the ATA program itself adds to a Token-2022 ATA, making
+it 170 bytes for an extension-free mint), ATAs for mints
+carrying extensions, a lookup-table close after the
+deactivation cooldown, and the 256-address table cap
+are not exercised. This is not an audit.
+
+Then the RecoverNested legs, against the same pinned
+Associated Token bytes and each pinned token program in
+turn (SPL Token, then Token-2022): a wallet's ATA for
+one mint is itself the owner of a second ATA for another
+mint, funded with tokens that no key can move directly,
+because the nested account's owner is a PDA. Four
+single-fault RecoverNested attempts (wrong wallet, wrong
+destination, wrong owner mint, wrong nested mint) are
+refused with every account's bytes and lamports
+unchanged, as is the correct instruction without the
+wallet's signature; signed by the wallet, it then
+recovers the full nested balance into the wallet's
+pre-created ATA for the nested mint and closes the
+nested account, its rent landing in the wallet. The
+fee payer is a separate key, and the ATA program signs
+the token transfer and close CPIs with the owner ATA's
+PDA seeds. Each leg also names the other token program
+in an otherwise correct instruction, which is refused
+unchanged: the token program is a derivation seed, so
+the three ATA addresses do not derive under it. The
+Token-2022 accounts are 170 bytes, the ImmutableOwner
+tail the ATA program initializes modeled exactly, like
+the ATA leg above. Both mints in each leg are
+extension-free; a destination the recovery itself
+creates, a zero-balance nested account, and mints
+carrying extensions are not exercised.
+
+Then the multisig authority legs, against each pinned
+token program in turn (SPL Token, then Token-2022): a
+2-of-3 multisig account (355 bytes, modeled exactly)
+owns the source token account, and TransferChecked
+moves funds only when two distinct members sign. A
+zero threshold and a re-initialization are refused, as
+are transfers signed by one member, by one member plus
+a nonmember, by one member with a second member listed
+but unsigned, by one member listed twice, and under a
+wrong authority account with two members signing; two
+different member pairs then transfer two different
+amounts onto a pre-existing destination balance. A
+second multisig makes the threshold check exact: a
+4-of-3 multisig initializes successfully -- the pinned
+bytes do not refuse a threshold above the member
+count -- and its funded source then cannot move even
+with all three members signing, nor with one member
+listed twice to pad the signer list to four entries.
+Every refusal leaves both multisigs, both sources, and
+the destination bytes and lamports unchanged, exact
+modeled bytes after every case. InitializeMultisig2
+only: the rent-sysvar InitializeMultisig form, other
+member counts, and mints carrying extensions are not
+exercised.
+
+Then the multisig mint/freeze authority legs, against
+each pinned token program in turn: one 2-of-3 multisig
+is both the mint authority and the freeze authority of
+an extension-free mint, and the threshold is checked
+on MintTo, FreezeAccount, ThawAccount, and a
+SetAuthority rotation of the mint authority to a
+single key. One member, a member plus a nonmember,
+and one member listed twice cannot mint; two
+different member pairs mint two amounts. One member
+cannot freeze or thaw; two members freeze, the
+holder's transfer out of the frozen account is
+refused, and two members thaw. One member cannot
+rotate the mint authority; two members rotate it,
+after which the former multisig cannot mint even
+with two members signing and the new single authority
+mints. The freeze authority is still the multisig
+after that rotation: two members freeze and thaw
+again. Every refusal leaves the multisig, mint,
+source, and destination bytes and lamports
+unchanged, exact modeled bytes after every case.
+Rotating the freeze authority, clearing either
+authority, and mints carrying extensions are not
+exercised.
+
+Then the multisig delegate/close authority legs,
+against each pinned token program in turn: a holder
+approves one 2-of-3 multisig as delegate over a
+funded source, and TransferChecked under that
+delegate needs two distinct members and cannot
+exceed the remaining delegated amount; the holder
+revokes the delegate, after which two members
+cannot move funds as delegate. The holder drains
+the source, sets the multisig as its close
+authority, and then neither the holder alone nor
+one member, a member plus a nonmember, or one
+member listed twice can close the empty account.
+Two members rotate the close authority to a single
+key, after which the former multisig cannot close
+even with two members signing and the new authority
+closes it, its rent landing in a separate
+destination. Every refusal leaves the multisig,
+mint, source, destination, and rent destination
+bytes and lamports unchanged, exact modeled bytes
+and lamports after every case. ApproveChecked,
+Burn under a multisig delegate, clearing the close
+authority, and mints carrying extensions are not
+exercised.
+
+Then the multisig-owner approve/revoke legs, against
+each pinned token program in turn: a 2-of-3 multisig
+owns the source and approves a single-key delegate,
+so Approve and Revoke are themselves the
+threshold-checked instructions -- one member, a
+member plus a nonmember, and one member listed twice
+are refused on each, two distinct members succeed.
+The delegate spends alone within the approved amount
+and cannot exceed it; a second Approve replaces the
+remaining delegated amount rather than adding to it,
+which an over-amount delegate transfer then proves;
+after Revoke the delegate cannot move funds until
+two members approve it again, and spending that full
+re-approved amount clears the delegate with no
+Revoke. Two members then transfer the remainder as
+owner, one member cannot. Every refusal leaves the
+multisig, mint, source, and destination bytes and
+lamports unchanged, exact modeled bytes and lamports
+after every case. ApproveChecked, Burn by the
+delegate, approving a different delegate over a set
+one, and mints carrying extensions are not
+exercised.
+
+Then the multisig set-authority variants legs,
+against each pinned token program in turn: one
+2-of-3 multisig starts as mint authority, freeze
+authority, and source account owner, and the
+SetAuthority variants the earlier legs did not
+sample are threshold-checked -- rotating the freeze
+authority (type 1) to a single key (one member, a
+member plus a nonmember, and one member listed
+twice refused first), after which the former
+multisig cannot freeze and the new key freezes and
+thaws; rotating the account owner (type 2) is
+refused while the source is frozen even with two
+members. Two members set a close authority (type
+3), which the owner multisig then cannot clear --
+only the close authority itself clears it. Two
+members rotate the account owner to a single key,
+after which the former multisig cannot transfer
+and the new owner can. Two members clear the mint
+authority (type 0 to none); the former multisig
+can then neither mint nor set a new mint
+authority, so the supply is fixed. The freeze
+authority rotates back to the multisig by the
+single key and two members clear it too;
+afterwards the multisig can neither freeze nor set
+a new freeze authority. Every refusal leaves the
+multisig, mint, source, and destination bytes and
+lamports unchanged, exact modeled bytes and
+lamports after every case, including the stale
+pubkey bytes a cleared COption slot leaves behind
+(SPL Token leaves them, Token-2022 zeroes them).
+Clearing the account owner, Token-2022 extension
+authorities (types 4 and up), and mints carrying
+extensions are not exercised.
+
+Then the multisig checked/burn legs, against each
+pinned token program in turn: one 2-of-3 multisig
+is mint authority, freeze authority, and source
+owner, and the checked variants and burns the
+earlier legs did not sample are threshold-checked
+-- MintToChecked, ApproveChecked, Burn, and
+BurnChecked. One member, a member plus a
+nonmember, and one member listed twice cannot
+mint checked; two members with the wrong decimals
+cannot either, and two members with the mint's
+decimals mint. ApproveChecked is refused the same
+three ways (one member, duplicate member, wrong
+decimals under two members) before two members
+approve a single-key delegate. The delegate
+cannot burn past the delegated amount, burns
+part of it unchecked, cannot burn checked with
+the wrong decimals, and burning the remaining
+delegated amount checked clears the delegate,
+after which it cannot burn at all. Burn and
+BurnChecked under the multisig owner are refused
+below threshold and, checked, with the wrong
+decimals or past the balance; two members burn
+both ways, supply falling with the source. Two
+members freeze the source, and MintToChecked
+into it and BurnChecked out of it are refused
+while frozen; after thaw, two other members
+mint checked again. Every refusal leaves the
+multisig, mint, source, and destination bytes and
+lamports unchanged, exact modeled bytes and
+lamports after every case, including the stale
+delegate slot bytes after the delegate clears
+(SPL Token leaves them, Token-2022 zeroes them).
+Burn under a multisig delegate, approving a
+different delegate over a set one, and mints
+carrying extensions are not exercised.
+
+Then the versioned-transaction leg: a real Address Lookup
+Table (the runtime's native program at its canonical id,
+not a preloaded ELF) is created, extended, and frozen on
+the local validator, its account bytes parsed and checked
+after every step, and a v0 transaction then executes the
+pinned SPL Token and Memo programs with the token source
+and destination resolved as writable lookup entries and
+the mint as a readonly one. Program ids and signers stay
+static keys, as v0 sanitization requires; a lookup index
+past the end of the table is refused before landing.
+Wrong-authority extension and extension after freeze are
+refused with the table bytes unchanged. Deactivation and
+close are not exercised: a deactivated table stays usable
+through its cooldown, so a same-run refusal would not be
+evidence about deactivation. One table, three addresses,
+one v0 transaction shape; not an audit.
 
 Backends: Surfpool offline (default when present; LiteSVM-based
 local validator replacement, RPC transactions processed
@@ -281,6 +508,104 @@ def build_transaction(fee_payer, signers, instructions, blockhash):
         msg += _compact_u16(len(data)) + data
     by_pubkey = {kp.pubkey: kp for kp in signers}
     sigs = [by_pubkey[k].sign(msg) for k in keys[:num_signers]]
+    return _compact_u16(len(sigs)) + b"".join(sigs) + msg
+
+
+def build_v0_transaction(fee_payer, signers, instructions,
+                         lookups, blockhash):
+    """Signed v0 transaction bytes. Pure.
+
+    instructions use the build_transaction shape. lookups is
+    [(table_pubkey, [(table_index, pubkey), ...] writable,
+    [(table_index, pubkey), ...] readonly)]; the index is the
+    entry's position in the on-chain table, the pubkey is
+    what the caller expects to resolve there. Accounts named
+    in a lookup are loaded addresses, appended after the
+    static keys (all writable first, then readonly); every
+    other account, every program id, and every signer is a
+    static key. That split is not a style choice: v0
+    sanitization refuses signer and program-id accounts
+    resolved through a lookup table, so naming one here is a
+    ValueError instead of a transaction the validator would
+    reject for a reason the caller did not intend. A table
+    index past the end of the real table is deliberately
+    still encodable: refusing it is the validator's job, and
+    the lookup leg checks that it does."""
+    loaded_writable = []
+    loaded_readonly = []
+    seen_loaded = set()
+    for _table, writable, readonly in lookups:
+        for entries, bucket in ((writable, loaded_writable),
+                                (readonly, loaded_readonly)):
+            for _index, pubkey in entries:
+                if pubkey in seen_loaded:
+                    raise ValueError(
+                        "account named twice in lookups")
+                seen_loaded.add(pubkey)
+                bucket.append(pubkey)
+    metas = {}
+
+    def note(pubkey, signer, writable):
+        old = metas.get(pubkey, (False, False))
+        metas[pubkey] = (old[0] or signer, old[1] or writable)
+
+    note(fee_payer.pubkey, True, True)
+    for program_id, accounts, _ in instructions:
+        if program_id in seen_loaded:
+            raise ValueError(
+                "program id cannot resolve via lookup table")
+        note(program_id, False, False)
+        for pubkey, signer, writable in accounts:
+            if pubkey in seen_loaded:
+                if signer:
+                    raise ValueError(
+                        "signer cannot resolve via lookup "
+                        "table")
+                continue
+            note(pubkey, signer, writable)
+    if fee_payer.pubkey in seen_loaded:
+        raise ValueError("fee payer cannot resolve via "
+                         "lookup table")
+
+    def rank(item):
+        pubkey, (signer, writable) = item
+        return (0 if pubkey == fee_payer.pubkey else 1,
+                0 if signer else 2, 0 if writable else 1)
+
+    static_keys = [k for k, _ in sorted(metas.items(),
+                                        key=rank)]
+    index = {k: i for i, k in enumerate(static_keys)}
+    for offset, pubkey in enumerate(
+            loaded_writable + loaded_readonly):
+        index[pubkey] = len(static_keys) + offset
+    num_signers = sum(1 for k in static_keys if metas[k][0])
+    num_ro_signed = sum(1 for k in static_keys
+                        if metas[k][0] and not metas[k][1])
+    num_ro_unsigned = sum(1 for k in static_keys
+                          if not metas[k][0]
+                          and not metas[k][1])
+    # 0x80 is the version prefix: version 0 with the high bit
+    # set, where a legacy message starts with its header.
+    msg = b"\x80" + bytes([num_signers, num_ro_signed,
+                           num_ro_unsigned])
+    msg += _compact_u16(len(static_keys)) \
+        + b"".join(static_keys) + blockhash
+    msg += _compact_u16(len(instructions))
+    for program_id, accounts, data in instructions:
+        msg += bytes([index[program_id]])
+        msg += _compact_u16(len(accounts))
+        msg += bytes(index[a[0]] for a in accounts)
+        msg += _compact_u16(len(data)) + data
+    msg += _compact_u16(len(lookups))
+    for table, writable, readonly in lookups:
+        msg += table
+        msg += _compact_u16(len(writable)) \
+            + bytes(i for i, _pk in writable)
+        msg += _compact_u16(len(readonly)) \
+            + bytes(i for i, _pk in readonly)
+    by_pubkey = {kp.pubkey: kp for kp in signers}
+    sigs = [by_pubkey[k].sign(msg)
+            for k in static_keys[:num_signers]]
     return _compact_u16(len(sigs)) + b"".join(sigs) + msg
 
 
@@ -548,7 +873,8 @@ def parse_tx_evidence(result):
                 "compute_units": None, "err": None,
                 "log_tail": [], "cpi": cpi_log_evidence([]),
                 "inner_instruction_count": None,
-                "inner_max_stack_height": None}
+                "inner_max_stack_height": None,
+                "version": None, "loaded_addresses": None}
     meta = result.get("meta") or {}
     logs = meta.get("logMessages") or []
     inner = [ix for group in meta.get("innerInstructions") or []
@@ -563,7 +889,12 @@ def parse_tx_evidence(result):
             "inner_instruction_count": len(inner),
             "inner_max_stack_height": max(
                 (ix.get("stackHeight") or 0 for ix in inner),
-                default=0)}
+                default=0),
+            # "legacy" or 0 for a versioned transaction, and
+            # the addresses the runtime resolved through its
+            # lookup tables, where the backend reports them.
+            "version": result.get("version"),
+            "loaded_addresses": meta.get("loadedAddresses")}
 
 
 # --- pinned real Memo ELF leg --------------------------------------
@@ -704,14 +1035,15 @@ def _memo_leg(url, payer):
     }
 
 
-# --- pinned real token + Associated Token legs --------------------
+# --- pinned real token + Associated Token + lookup table legs ---
 # Same fixture rule as Memo: the deployed account bytes at the
 # canonical ids, checked in only because their sha256 equals
 # the pin in the checked-in receipt (spl-token-2026-12-23 /
 # spl-token-2022-2026-12-26-behavior /
-# associated-token-2026-12-24); run() re-asserts every pin
-# before preloading, so a swapped fixture fails instead of
-# executing. Anyone can re-fetch the accounts and compare.
+# associated-token-2026-12-24 /
+# address-lookup-table-2026-12-26); run() re-asserts every
+# pin before preloading, so a swapped fixture fails instead
+# of executing. Anyone can re-fetch the accounts and compare.
 
 TOKEN_FIXTURE = HERE / "fixtures" / "spl-token.so"
 TOKEN_ELF_SHA256 = ("8190d3f7ceb6cb7a7a8d8924bff89f9f611e15ce1"
@@ -723,6 +1055,13 @@ ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
 ATA_FIXTURE = HERE / "fixtures" / "associated-token.so"
 ATA_ELF_SHA256 = ("6804554e69fd3a58caa191dc4a58f4c67223d30ca28"
                   "ab8987f39fc18d2f7374d")
+LOOKUP_TABLE_PROGRAM_ID = \
+    "AddressLookupTab1e1111111111111111111111111"
+LOOKUP_TABLE_FIXTURE = HERE / "fixtures" / \
+    "address-lookup-table.so"
+LOOKUP_TABLE_ELF_SHA256 = (
+    "e264e1537c5ee1252aae1fa476c25000b641357bc6af4efab65f"
+    "314160a99570")
 
 # Every pinned ELF preloaded at its canonical id, Memo first:
 # (label, program_id, fixture, pin_sha256).
@@ -735,6 +1074,8 @@ PRELOADED_PROGRAMS = [
      TOKEN_2022_FIXTURE, TOKEN_2022_ELF_SHA256),
     ("associated-token", ATA_PROGRAM_ID, ATA_FIXTURE,
      ATA_ELF_SHA256),
+    ("address-lookup-table", LOOKUP_TABLE_PROGRAM_ID,
+     LOOKUP_TABLE_FIXTURE, LOOKUP_TABLE_ELF_SHA256),
 ]
 
 
@@ -1230,8 +1571,9 @@ def _ata_leg(url, payer, mint_pubkey,
                 "mint's token program and the System program "
                 "at depth 2; the token account-size answer "
                 "arrives as return data in the log. "
-                "RecoverNested and ATAs for mints carrying "
-                "extensions are not exercised; not an audit",
+                "RecoverNested runs in its own leg; ATAs "
+                "for mints carrying extensions are not "
+                "exercised; not an audit",
         "token_program_id": token_program_id,
         "ata_address": chain.b58encode(address),
         "ata_bump": bump,
@@ -1270,6 +1612,4629 @@ def _ata_leg(url, payer, mint_pubkey,
                      and account_data == expected_bytes,
     })
     return leg
+
+
+# --- pinned Associated Token RecoverNested leg --------------------
+# A nested ATA is an ATA whose owner is another ATA: tokens
+# sent there cannot move by any key signature, because the
+# owner is a PDA of the ATA program. RecoverNested (data
+# [2]) is the recovery path: the program re-derives all
+# three ATA addresses from the wallet and the two mints,
+# then CPIs into the token program to transfer the full
+# nested balance to the wallet's ATA for the nested mint
+# and close the nested account to the wallet, signing both
+# CPIs with the owner ATA's PDA seeds. The wallet account
+# is writable (it receives the rent); the program also
+# requires the wallet's signature, so each case is signed
+# by the wallet it names, with a separate fee payer.
+# Amounts are chosen so the destination's final balance
+# proves addition onto a pre-existing balance, not an
+# overwrite, and the owner ATA's own balance proves the
+# recovery does not touch it.
+RECOVER_OWNER_AMOUNT = 111
+RECOVER_NESTED_AMOUNT = 424_242
+RECOVER_DESTINATION_AMOUNT = 7
+
+
+def recover_nested_instruction(nested, nested_mint,
+                               destination, owner_ata,
+                               owner_mint, wallet,
+                               token_program_id=
+                               behavior.TOKEN_PROGRAM_ID,
+                               wallet_signer=True):
+    """RecoverNested instruction tuple. Pure. Account
+    order and flags are the program's interface: nested
+    ATA, nested mint, destination ATA, owner ATA, owner
+    mint, wallet, token program."""
+    return (chain.b58decode(ATA_PROGRAM_ID),
+            [(nested, False, True),
+             (nested_mint, False, False),
+             (destination, False, True),
+             (owner_ata, False, False),
+             (owner_mint, False, False),
+             (wallet, wallet_signer, True),
+             (chain.b58decode(token_program_id),
+              False, False)],
+            b"\x02")
+
+
+def recover_nested_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signer)
+    rows. Pure. signer names the wallet key that signs
+    the case ("mallory" only where mallory is the named
+    wallet), so a refusal is the derivation mismatch,
+    not a missing wallet signature.
+
+    addresses maps nested/nested_mint/destination/
+    owner_ata/owner_mint/wallet/mallory to pubkeys. Each
+    derivation refusal changes exactly one account from
+    the correct instruction, so the refusal is
+    attributable to that one derivation mismatch; the
+    unsigned refusal changes none and drops only the
+    wallet's signer flag, and the wrong-token-program
+    refusal changes only the token program account to
+    the other pinned token program, under which none of
+    the three ATA addresses derive (the token program
+    is a derivation seed). The correct instruction runs
+    last because it closes the nested account."""
+    wrong_token_program_id = (
+        behavior.TOKEN_PROGRAM_ID
+        if token_program_id
+        == behavior.TOKEN_2022_PROGRAM_ID
+        else behavior.TOKEN_2022_PROGRAM_ID)
+    base = {role: addresses[role] for role in (
+        "nested", "nested_mint", "destination", "owner_ata",
+        "owner_mint", "wallet")}
+    rows = []
+    for label, override, reason in (
+            ("recover-wrong-wallet",
+             {"wallet": addresses["mallory"]},
+             "destination and owner ATA do not derive "
+             "from this wallet"),
+            ("recover-wrong-destination",
+             {"destination": addresses["owner_ata"]},
+             "destination is not the wallet's ATA for "
+             "the nested mint"),
+            ("recover-wrong-owner-mint",
+             {"owner_mint": addresses["nested_mint"]},
+             "owner ATA does not derive from the wallet "
+             "and this mint"),
+            ("recover-wrong-nested-mint",
+             {"nested_mint": addresses["owner_mint"]},
+             "nested and destination ATAs do not derive "
+             "for this mint")):
+        signer = ("mallory" if label == "recover-wrong-wallet"
+                  else "wallet")
+        rows.append((label,
+                     recover_nested_instruction(
+                         **{**base, **override},
+                         token_program_id=token_program_id),
+                     False, reason, signer))
+    rows.append(("recover-unsigned-wallet",
+                 recover_nested_instruction(
+                     **base,
+                     token_program_id=token_program_id,
+                     wallet_signer=False),
+                 False, "the wallet must sign the recovery",
+                 "none"))
+    rows.append(("recover-wrong-token-program",
+                 recover_nested_instruction(
+                     **base,
+                     token_program_id=wrong_token_program_id),
+                 False,
+                 "the ATA addresses do not derive under "
+                 "the other token program",
+                 "wallet"))
+    rows.append(("recover-nested",
+                 recover_nested_instruction(
+                     **base,
+                     token_program_id=token_program_id),
+                 True, None, "wallet"))
+    return rows
+
+
+def _recover_nested_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Recover a funded nested ATA on the validator.
+
+    Setup creates two mints and three ATAs through the
+    pinned programs (owner ATA for the wallet, nested ATA
+    owned by the owner ATA, destination ATA for the
+    wallet), funds each with a distinct modeled balance,
+    then runs recover_nested_cases signed by the fee
+    payer plus the wallet each case names. Bytes and lamports of the nested,
+    destination, and owner accounts plus the wallet's
+    lamports are read back after every case: refusals
+    must leave the snapshot identical, and the recovery
+    must close the nested account, add its full balance
+    to the destination's exact modeled bytes, leave the
+    owner ATA byte-identical, and move the nested rent
+    to the wallet. Run for both pinned token programs:
+    the Token-2022 accounts carry the 5-byte
+    ImmutableOwner tail (170 bytes), modeled exactly.
+    Both mints are extension-free; a destination created
+    by the recovery itself and a zero-balance nested
+    account are not exercised."""
+    ata_key = chain.b58decode(ATA_PROGRAM_ID)
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    # Distinct throwaway keys per token program, so the
+    # Token-2022 mints are not the SPL leg's mint accounts
+    # (those are already owned by SPL Token). The SPL
+    # names are unchanged from the first RecoverNested
+    # leg, so its addresses are too.
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-recover-nested{suffix}-{name}".encode()
+        ).digest())
+
+    wallet = throwaway("wallet")
+    mallory = throwaway("mallory")
+    mint_kps = {"owner_mint": throwaway("owner-mint"),
+                "nested_mint": throwaway("nested-mint")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    send_step("fund-wallet", [payer], [(
+        system_key,
+        [(payer.pubkey, True, True),
+         (wallet.pubkey, False, True)],
+        struct.pack("<IQ", 2, 1_000_000))])
+    for role, kp in mint_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [behavior.MINT_LEN])
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, behavior.MINT_LEN)
+            + token_key)])
+        send_step(f"initialize-{role}", [payer], [(
+            token_key, [(kp.pubkey, False, True)],
+            bytes([20, behavior.DECIMALS]) + payer.pubkey
+            + b"\x00")])
+    owner_mint = mint_kps["owner_mint"].pubkey
+    nested_mint = mint_kps["nested_mint"].pubkey
+    owner_ata, _bump = ata_address(
+        wallet.pubkey, owner_mint, token_program_id)
+    nested, _bump = ata_address(
+        owner_ata, nested_mint, token_program_id)
+    destination, _bump = ata_address(
+        wallet.pubkey, nested_mint, token_program_id)
+    for step, address, owner, mint in (
+            ("create-owner-ata", owner_ata, wallet.pubkey,
+             owner_mint),
+            ("create-nested-ata", nested, owner_ata,
+             nested_mint),
+            ("create-destination-ata", destination,
+             wallet.pubkey, nested_mint)):
+        send_step(step, [payer], [(
+            ata_key,
+            [(payer.pubkey, True, True),
+             (address, False, True),
+             (owner, False, False),
+             (mint, False, False),
+             (system_key, False, False),
+             (token_key, False, False)],
+            b"\x00")])
+    for step, mint, dest, amount in (
+            ("mint-owner-amount", owner_mint, owner_ata,
+             RECOVER_OWNER_AMOUNT),
+            ("mint-nested-amount", nested_mint, nested,
+             RECOVER_NESTED_AMOUNT),
+            ("mint-destination-amount", nested_mint,
+             destination, RECOVER_DESTINATION_AMOUNT)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+
+    # Exact modeled account bytes: the 165-byte base
+    # account, plus for Token-2022 the ImmutableOwner
+    # tail the ATA program initializes (account type 2,
+    # TLV type 7, length 0), as in the ATA leg.
+    expected_tail = (bytes([2]) + struct.pack("<HH", 7, 0)
+                     if is_2022 else b"")
+
+    def modeled(mint, owner, amount):
+        return behavior.encode_account({
+            "initialized": True, "mint": mint, "owner": owner,
+            "amount": amount, "delegate": None, "state": 1,
+            "is_native": None, "delegated_amount": 0,
+            "close_authority": None}) + expected_tail
+
+    expected_before = {
+        "nested": modeled(nested_mint, owner_ata,
+                          RECOVER_NESTED_AMOUNT),
+        "destination": modeled(
+            nested_mint, wallet.pubkey,
+            RECOVER_DESTINATION_AMOUNT),
+        "owner_ata": modeled(owner_mint, wallet.pubkey,
+                             RECOVER_OWNER_AMOUNT),
+    }
+    expected_destination_after = modeled(
+        nested_mint, wallet.pubkey,
+        RECOVER_DESTINATION_AMOUNT + RECOVER_NESTED_AMOUNT)
+    watched = {"nested": nested, "destination": destination,
+               "owner_ata": owner_ata, "wallet": wallet.pubkey}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    before = snapshot()
+    pre_state_match = all(
+        before[role][1] == expected_before[role]
+        for role in expected_before)
+    addresses = {
+        "nested": nested, "nested_mint": nested_mint,
+        "destination": destination, "owner_ata": owner_ata,
+        "owner_mint": owner_mint, "wallet": wallet.pubkey,
+        "mallory": mallory.pubkey}
+    rows = []
+    signer_kps = {"wallet": wallet, "mallory": mallory}
+    for label, instruction, expect_ok, reason, signer in \
+            recover_nested_cases(addresses,
+                                 token_program_id):
+        signers = [payer] if signer == "none" else \
+            [payer, signer_kps[signer]]
+        sig, status = _send(url, payer, signers,
+                            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "signer": signer,
+            "unchanged": after == before,
+            "evidence": _tx_evidence(url, sig),
+        })
+        if expect_ok:
+            final = after
+    success = rows[-1]
+    cpi = success["evidence"]["cpi"]
+    nested_lamports_before = before["nested"][0]
+    wallet_delta = final["wallet"][0] - before["wallet"][0]
+    destination_after = final["destination"][1]
+    leg = {
+        "note": "pinned Associated Token and "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at their canonical "
+                "ids, as in the ATA legs; the nested "
+                "account's owner is the owner ATA (a PDA), "
+                "so only RecoverNested can move its "
+                "balance. The wallet signs every case it "
+                "is named in and the fee payer is a "
+                "separate key; the ATA program signs the "
+                "transfer and close CPIs with the owner "
+                "ATA's PDA seeds. Both mints are "
+                "extension-free; a destination created by "
+                "the recovery itself and a zero-balance "
+                "nested account are not exercised; "
+                "not an audit",
+        "token_program_id": token_program_id,
+        "account_data_len": behavior.ACCOUNT_LEN
+                            + len(expected_tail),
+        "extension_tail_hex": expected_tail.hex(),
+        "wallet": wallet.address,
+        "wallet_signed": True,
+        "owner_mint": chain.b58encode(owner_mint),
+        "nested_mint": chain.b58encode(nested_mint),
+        "owner_ata": chain.b58encode(owner_ata),
+        "nested_ata": chain.b58encode(nested),
+        "destination_ata": chain.b58encode(destination),
+        "owner_amount": RECOVER_OWNER_AMOUNT,
+        "nested_amount": RECOVER_NESTED_AMOUNT,
+        "destination_amount_before":
+            RECOVER_DESTINATION_AMOUNT,
+        "destination_amount_after":
+            RECOVER_DESTINATION_AMOUNT
+            + RECOVER_NESTED_AMOUNT,
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "nested_closed": final["nested"] == (0, None),
+        "nested_lamports_before": nested_lamports_before,
+        "wallet_lamports_delta": wallet_delta,
+        "destination_bytes_match":
+            destination_after == expected_destination_after,
+        "destination_decoded": behavior.decode_account(
+            destination_after) if destination_after else None,
+        "owner_ata_unchanged":
+            final["owner_ata"] == before["owner_ata"]
+            and final["owner_ata"][1]
+            == expected_before["owner_ata"],
+        "cpi_max_depth": cpi["max_depth"],
+        "cpi_inner_program_ids": cpi["inner_program_ids"],
+        "inner_instruction_count":
+            success["evidence"]["inner_instruction_count"],
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                for r in rows)
+        and all(r["unchanged"] for r in rows[:-1])
+        and not success["unchanged"]
+        and leg["nested_closed"]
+        and wallet_delta == nested_lamports_before > 0
+        and leg["destination_bytes_match"]
+        and leg["owner_ata_unchanged"]
+        and cpi["max_depth"] == 2
+        and cpi["inner_program_ids"] == [token_program_id]
+        and leg["inner_instruction_count"] == 2)
+    return leg
+
+
+# --- pinned token multisig authority legs -------------------------
+# A token account whose owner is a multisig account can
+# only move under that multisig: the token program reads
+# the 355-byte multisig state (u8 threshold m, u8 member
+# count n, u8 initialized, then 11 signer slots of 32
+# bytes, unused slots zero) and counts how many distinct
+# members signed the instruction. InitializeMultisig2
+# (data [19, m], no rent sysvar) writes that state; the
+# member accounts it lists need not sign the
+# initialization. The sampled authority path is
+# TransferChecked out of a multisig-owned source: one
+# member, a member plus a nonmember, a second member
+# listed but unsigned, and one member listed twice must
+# all fall short of the 2-of-3 threshold, and a wrong
+# authority account must be refused even with two
+# members signing, because the authority account is not
+# the source's owner. Two different member pairs then
+# succeed, so no single member is required either. A
+# second, 4-of-3 multisig pins the threshold check
+# itself: a zero threshold is refused, but a threshold
+# above the member count is not -- the account
+# initializes with m=4, n=3 modeled byte for byte, and
+# its source cannot move with all three members
+# signing, nor with a duplicate listing padding the
+# signer entries to four. Funds sent to such a source
+# have no sampled way out; that is the pinned bytes'
+# behavior, stated as observed, not as a claim about
+# other versions.
+MULTISIG_LEN = 355
+MULTISIG_MAX_SIGNERS = 11
+MULTISIG_M = 2
+MULTISIG_OVER_M = 4
+MULTISIG_SRC_AMOUNT = 1_000_000
+MULTISIG_OVER_SRC_AMOUNT = 555_555
+MULTISIG_DST_AMOUNT_BEFORE = 7
+MULTISIG_REFUSAL_AMOUNT = 111_111
+MULTISIG_FIRST_AMOUNT = 123_457
+MULTISIG_SECOND_AMOUNT = 234_569
+
+
+def multisig_bytes(m, members, initialized=True):
+    """Exact modeled multisig account bytes. Pure."""
+    if not initialized:
+        return bytes(MULTISIG_LEN)
+    return (bytes([m, len(members), 1])
+            + b"".join(members)
+            + bytes(32 * (MULTISIG_MAX_SIGNERS
+                          - len(members))))
+
+
+def multisig_decode(data):
+    """Decoded multisig header and member slots. Pure."""
+    if not data or len(data) != MULTISIG_LEN:
+        return None
+    return {
+        "m": data[0], "n": data[1],
+        "initialized": bool(data[2]),
+        "members": [chain.b58encode(
+            data[3 + 32 * i:3 + 32 * (i + 1)])
+            for i in range(data[1])],
+    }
+
+
+def initialize_multisig_instruction(
+        multisig, members, m,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """InitializeMultisig2 instruction tuple. Pure. The
+    listed members are readonly non-signers: naming a
+    member does not require its signature."""
+    return (chain.b58decode(token_program_id),
+            [(multisig, False, True)]
+            + [(member, False, False) for member in members],
+            bytes([19, m]))
+
+
+def multisig_transfer_instruction(
+        src, mint, dst, authority, signer_accounts, amount,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """TransferChecked instruction tuple. Pure.
+    signer_accounts is [(pubkey, signer)] in the order
+    the accounts are listed after the authority; a listed
+    account with signer False is present but unsigned,
+    and the same pubkey may be listed twice."""
+    return (chain.b58decode(token_program_id),
+            [(src, False, True), (mint, False, False),
+             (dst, False, True), (authority, False, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([12]) + struct.pack("<Q", amount)
+            + bytes([behavior.DECIMALS]))
+
+
+def multisig_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. signers names the member/nonmember
+    roles that actually sign the transaction (the fee
+    payer always signs separately); model is the exact
+    state after the case: whether each multisig is
+    initialized and the source, over-threshold source,
+    and destination amounts. Each refusal differs from a
+    succeeding instruction in one respect -- threshold,
+    repetition, signer set, or authority account -- so
+    the refusal is attributable to that one difference.
+    The one case expected to succeed against intuition
+    is the 4-of-3 initialization: the pinned bytes
+    accept a threshold above the member count, and the
+    two refusals after it show the resulting source
+    cannot move."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    src, mint, dst = (addresses["src"], addresses["mint"],
+                      addresses["dst"])
+    multisig = addresses["multisig"]
+    over_multisig = addresses["over_multisig"]
+    over_src = addresses["over_src"]
+    mallory = addresses["mallory"]
+    before = {"multisig_initialized": False,
+              "over_multisig_initialized": False,
+              "src_amount": MULTISIG_SRC_AMOUNT,
+              "over_src_amount": MULTISIG_OVER_SRC_AMOUNT,
+              "dst_amount": MULTISIG_DST_AMOUNT_BEFORE}
+    over_live = {**before,
+                 "over_multisig_initialized": True}
+    live = {**over_live, "multisig_initialized": True}
+    after_first = {
+        **live,
+        "src_amount": MULTISIG_SRC_AMOUNT
+                      - MULTISIG_FIRST_AMOUNT,
+        "dst_amount": MULTISIG_DST_AMOUNT_BEFORE
+                      + MULTISIG_FIRST_AMOUNT}
+    after_second = {
+        **after_first,
+        "src_amount": after_first["src_amount"]
+                      - MULTISIG_SECOND_AMOUNT,
+        "dst_amount": after_first["dst_amount"]
+                      + MULTISIG_SECOND_AMOUNT}
+
+    def transfer(source, authority, signer_accounts, amount):
+        return multisig_transfer_instruction(
+            source, mint, dst, authority, signer_accounts,
+            amount, token_program_id)
+
+    a, b, c = members
+    return [
+        ("initialize-multisig-threshold-zero",
+         initialize_multisig_instruction(
+             multisig, members, 0, token_program_id),
+         False, "a zero threshold is refused",
+         (), before),
+        ("initialize-multisig-threshold-above-members",
+         initialize_multisig_instruction(
+             over_multisig, members, MULTISIG_OVER_M,
+             token_program_id),
+         True, None, (), over_live),
+        ("transfer-over-threshold-all-members",
+         transfer(over_src, over_multisig,
+                  [(a, True), (b, True), (c, True)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "all three members still fall short of "
+                "the 4-of-3 threshold",
+         ("member_a", "member_b", "member_c"), over_live),
+        ("transfer-over-threshold-duplicate-member",
+         transfer(over_src, over_multisig,
+                  [(a, True), (a, True), (b, True),
+                   (c, True)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "a duplicate listing does not pad three "
+                "distinct members to four",
+         ("member_a", "member_b", "member_c"), over_live),
+        ("initialize-multisig",
+         initialize_multisig_instruction(
+             multisig, members, MULTISIG_M,
+             token_program_id),
+         True, None, (), live),
+        ("reinitialize-multisig",
+         initialize_multisig_instruction(
+             multisig, members, MULTISIG_M,
+             token_program_id),
+         False, "multisig is already initialized",
+         (), live),
+        ("transfer-one-member",
+         transfer(src, multisig, [(a, True)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), live),
+        ("transfer-member-and-nonmember",
+         transfer(src, multisig,
+                  [(a, True), (mallory, True)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), live),
+        ("transfer-unsigned-second-member",
+         transfer(src, multisig, [(a, True), (b, False)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "a listed member who does not sign does "
+                "not count toward the threshold",
+         ("member_a",), live),
+        ("transfer-duplicate-member",
+         transfer(src, multisig, [(a, True), (a, True)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_a",), live),
+        ("transfer-wrong-authority",
+         transfer(src, mallory, [(a, True), (b, True)],
+                  MULTISIG_REFUSAL_AMOUNT),
+         False, "the authority account is not the "
+                "source account's owner",
+         ("member_a", "member_b"), live),
+        ("transfer-two-members",
+         transfer(src, multisig, [(a, True), (b, True)],
+                  MULTISIG_FIRST_AMOUNT),
+         True, None, ("member_a", "member_b"), after_first),
+        ("transfer-other-two-members",
+         transfer(src, multisig, [(b, True), (c, True)],
+                  MULTISIG_SECOND_AMOUNT),
+         True, None, ("member_b", "member_c"),
+         after_second),
+    ]
+
+
+def _multisig_leg(url, payer,
+                  token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """2-of-3 multisig authority on the validator.
+
+    Setup creates an extension-free mint, two 355-byte
+    multisig accounts (left uninitialized for the cases:
+    the 2-of-3 and the 4-of-3), a source token account
+    owned by each, and a destination owned by a separate
+    throwaway, and funds both sources and the destination
+    with distinct modeled balances. The multisig_cases
+    sequence then runs as signed transactions with the
+    validator payer as fee payer and mint authority;
+    bytes and lamports of both multisigs, both sources,
+    and the destination are read back after every case
+    and compared to the exact modeled state, refusals
+    included. Run for both pinned token programs; the
+    plain (non-ATA) token accounts are 165 bytes under
+    each, since neither mint carries extensions.
+    InitializeMultisig2 only; multisig as mint/freeze
+    and delegate/close authority are the next legs."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig{suffix}-{name}".encode()
+        ).digest())
+
+    member_kps = {role: throwaway(role) for role in
+                  ("member_a", "member_b", "member_c")}
+    mallory = throwaway("mallory")
+    dst_owner = throwaway("destination-owner")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("mint", "multisig", "over_multisig",
+                     "src", "over_src", "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"mint": behavior.MINT_LEN,
+              "multisig": MULTISIG_LEN,
+              "over_multisig": MULTISIG_LEN,
+              "src": behavior.ACCOUNT_LEN,
+              "over_src": behavior.ACCOUNT_LEN,
+              "dst": behavior.ACCOUNT_LEN}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    mint = account_kps["mint"].pubkey
+    multisig = account_kps["multisig"].pubkey
+    over_multisig = account_kps["over_multisig"].pubkey
+    src = account_kps["src"].pubkey
+    over_src = account_kps["over_src"].pubkey
+    dst = account_kps["dst"].pubkey
+    send_step("initialize-mint", [payer], [(
+        token_key, [(mint, False, True)],
+        bytes([20, behavior.DECIMALS]) + payer.pubkey
+        + b"\x00")])
+    for step, account, owner in (
+            ("initialize-src", src, multisig),
+            ("initialize-over-src", over_src, over_multisig),
+            ("initialize-dst", dst, dst_owner.pubkey)):
+        send_step(step, [payer], [(
+            token_key,
+            [(account, False, True), (mint, False, False)],
+            bytes([18]) + owner)])
+    for step, dest, amount in (
+            ("mint-src-amount", src, MULTISIG_SRC_AMOUNT),
+            ("mint-over-src-amount", over_src,
+             MULTISIG_OVER_SRC_AMOUNT),
+            ("mint-dst-amount", dst,
+             MULTISIG_DST_AMOUNT_BEFORE)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+
+    def modeled_account(owner, amount):
+        return behavior.encode_account({
+            "initialized": True, "mint": mint,
+            "owner": owner, "amount": amount,
+            "delegate": None, "state": 1, "is_native": None,
+            "delegated_amount": 0, "close_authority": None})
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(
+                MULTISIG_M, members,
+                initialized=model["multisig_initialized"]),
+            "over_multisig": multisig_bytes(
+                MULTISIG_OVER_M, members,
+                initialized=model[
+                    "over_multisig_initialized"]),
+            "src": modeled_account(multisig,
+                                   model["src_amount"]),
+            "over_src": modeled_account(
+                over_multisig, model["over_src_amount"]),
+            "dst": modeled_account(dst_owner.pubkey,
+                                   model["dst_amount"]),
+        }
+
+    watched = {"multisig": multisig,
+               "over_multisig": over_multisig,
+               "src": src, "over_src": over_src, "dst": dst}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        "multisig": multisig, "over_multisig": over_multisig,
+        "mint": mint, "src": src, "over_src": over_src,
+        "dst": dst, "mallory": mallory.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory}
+    previous = snapshot()
+    pre_model = {"multisig_initialized": False,
+                 "over_multisig_initialized": False,
+                 "src_amount": MULTISIG_SRC_AMOUNT,
+                 "over_src_amount": MULTISIG_OVER_SRC_AMOUNT,
+                 "dst_amount": MULTISIG_DST_AMOUNT_BEFORE}
+    pre_state_match = all(
+        previous[role][1] == modeled_state(pre_model)[role]
+        for role in watched)
+    rows = []
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_cases(addresses,
+                                    token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+    final = previous
+    final_model = rows[-1]["model"]
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; the source account's "
+                "owner is a 2-of-3 multisig account, so "
+                "TransferChecked needs two distinct member "
+                "signatures, and a second source is owned "
+                "by a 4-of-3 multisig the pinned bytes "
+                "initialize without refusing the threshold "
+                "above the member count, leaving that "
+                "source unable to move with all members "
+                "signing. The fee payer is a separate "
+                "key and signs no case as a member. "
+                "InitializeMultisig2 only; other member "
+                "counts and mints carrying extensions "
+                "are not exercised; not an audit",
+        "token_program_id": token_program_id,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "over_multisig_m": MULTISIG_OVER_M,
+        "over_multisig_n": len(members),
+        "over_multisig_account":
+            chain.b58encode(over_multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "over_src": chain.b58encode(over_src),
+        "dst": chain.b58encode(dst),
+        "src_owner": chain.b58encode(multisig),
+        "over_src_owner": chain.b58encode(over_multisig),
+        "src_amount_before": MULTISIG_SRC_AMOUNT,
+        "over_src_amount": MULTISIG_OVER_SRC_AMOUNT,
+        "dst_amount_before": MULTISIG_DST_AMOUNT_BEFORE,
+        "first_amount": MULTISIG_FIRST_AMOUNT,
+        "second_amount": MULTISIG_SECOND_AMOUNT,
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "multisig_bytes_match":
+            final["multisig"][1]
+            == multisig_bytes(MULTISIG_M, members),
+        "over_multisig_bytes_match":
+            final["over_multisig"][1]
+            == multisig_bytes(MULTISIG_OVER_M, members),
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "over_multisig_decoded":
+            multisig_decode(final["over_multisig"][1]),
+        "src_bytes_match":
+            final["src"][1] == modeled_state(final_model)["src"],
+        "over_src_bytes_match":
+            final["over_src"][1]
+            == modeled_state(final_model)["over_src"],
+        "dst_bytes_match":
+            final["dst"][1] == modeled_state(final_model)["dst"],
+        "src_decoded": behavior.decode_account(final["src"][1])
+                       if final["src"][1] else None,
+        "over_src_decoded":
+            behavior.decode_account(final["over_src"][1])
+            if final["over_src"][1] else None,
+        "dst_decoded": behavior.decode_account(final["dst"][1])
+                       if final["dst"][1] else None,
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"])
+        and leg["multisig_bytes_match"]
+        and leg["over_multisig_bytes_match"]
+        and leg["src_bytes_match"]
+        and leg["over_src_bytes_match"]
+        and leg["dst_bytes_match"])
+    return leg
+
+
+# --- pinned token multisig mint/freeze authority legs -------------
+# The same 2-of-3 multisig account, named as a mint's
+# mint authority and freeze authority instead of as a
+# token account's owner. The token program validates
+# the authority account the same way in each sampled
+# instruction -- MintTo, FreezeAccount, ThawAccount,
+# and SetAuthority (mint authority) -- counting
+# distinct member signatures against the threshold
+# stored in the multisig account. The two authorities
+# are separate fields: rotating the mint authority to
+# a single key leaves the freeze authority with the
+# multisig, sampled by freezing and thawing again
+# after the rotation, and the former multisig is then
+# refused as a mint authority even with two members
+# signing, because it is no longer the named
+# authority. Refusals leave the multisig, mint,
+# source, and destination bytes and lamports
+# unchanged; the exact modeled bytes are compared
+# after every case.
+MULTISIG_AUTHORITY_REFUSAL_AMOUNT = 111_111
+MULTISIG_AUTHORITY_FIRST_MINT = 500_000
+MULTISIG_AUTHORITY_SECOND_MINT = 250_000
+MULTISIG_AUTHORITY_ROTATED_MINT = 60_000
+
+
+def multisig_mint_instruction(
+        mint, dst, authority, signer_accounts, amount,
+        token_program_id=behavior.TOKEN_PROGRAM_ID,
+        authority_signer=False):
+    """MintTo instruction tuple. Pure. signer_accounts
+    is [(pubkey, signer)] listed after the authority,
+    as in multisig_transfer_instruction;
+    authority_signer flags the authority account
+    itself as a signer, the single-key form."""
+    return (chain.b58decode(token_program_id),
+            [(mint, False, True), (dst, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([7]) + struct.pack("<Q", amount))
+
+
+def multisig_freeze_instruction(
+        account, mint, authority, signer_accounts,
+        token_program_id=behavior.TOKEN_PROGRAM_ID,
+        thaw=False):
+    """FreezeAccount (thaw=False) or ThawAccount
+    instruction tuple. Pure."""
+    return (chain.b58decode(token_program_id),
+            [(account, False, True), (mint, False, False),
+             (authority, False, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([11 if thaw else 10]))
+
+
+def multisig_set_mint_authority_instruction(
+        mint, authority, signer_accounts, new_authority,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """SetAuthority (authority type 0, mint tokens)
+    instruction tuple. Pure. The new authority is a
+    one-byte COption tag plus the pubkey in the
+    instruction data."""
+    return (chain.b58decode(token_program_id),
+            [(mint, False, True), (authority, False, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([6, 0, 1]) + new_authority)
+
+
+def multisig_authority_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. The multisig is already
+    initialized 2-of-3 and is both the mint and freeze
+    authority before the first case; model is the
+    exact state after the case: supply, source and
+    destination amounts, source state (1 initialized,
+    2 frozen), and which key holds the mint authority
+    (the freeze authority stays with the multisig in
+    every model). Each refusal differs from a
+    succeeding instruction in one respect -- signer
+    set, repetition, frozen state, or a rotated
+    authority -- so the refusal is attributable to
+    that one difference."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b, c = members
+    multisig = addresses["multisig"]
+    mint, src, dst = (addresses["mint"], addresses["src"],
+                      addresses["dst"])
+    mallory = addresses["mallory"]
+    holder = addresses["holder"]
+    new_authority = addresses["new_authority"]
+    before = {"supply": 0, "src_amount": 0,
+              "dst_amount": 0, "src_state": 1,
+              "mint_authority": "multisig",
+              "freeze_authority": "multisig"}
+    after_first = {
+        **before,
+        "supply": MULTISIG_AUTHORITY_FIRST_MINT,
+        "src_amount": MULTISIG_AUTHORITY_FIRST_MINT}
+    after_second = {
+        **after_first,
+        "supply": (MULTISIG_AUTHORITY_FIRST_MINT
+                   + MULTISIG_AUTHORITY_SECOND_MINT),
+        "src_amount": (MULTISIG_AUTHORITY_FIRST_MINT
+                       + MULTISIG_AUTHORITY_SECOND_MINT)}
+    frozen = {**after_second, "src_state": 2}
+    rotated = {**after_second,
+               "mint_authority": "new_authority"}
+    after_rotated_mint = {
+        **rotated,
+        "supply": (rotated["supply"]
+                   + MULTISIG_AUTHORITY_ROTATED_MINT),
+        "src_amount": (rotated["src_amount"]
+                       + MULTISIG_AUTHORITY_ROTATED_MINT)}
+    frozen_after_rotation = {**after_rotated_mint,
+                             "src_state": 2}
+
+    def mint_to(authority, signer_accounts, amount,
+                authority_signer=False):
+        return multisig_mint_instruction(
+            mint, src, authority, signer_accounts, amount,
+            token_program_id,
+            authority_signer=authority_signer)
+
+    def freeze(signer_accounts, thaw=False):
+        return multisig_freeze_instruction(
+            src, mint, multisig, signer_accounts,
+            token_program_id, thaw=thaw)
+
+    def rotate(signer_accounts):
+        return multisig_set_mint_authority_instruction(
+            mint, multisig, signer_accounts,
+            new_authority, token_program_id)
+
+    refusal = MULTISIG_AUTHORITY_REFUSAL_AMOUNT
+    return [
+        ("mint-one-member",
+         mint_to(multisig, [(a, True)], refusal),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), before),
+        ("mint-member-and-nonmember",
+         mint_to(multisig, [(a, True), (mallory, True)],
+                 refusal),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), before),
+        ("mint-duplicate-member",
+         mint_to(multisig, [(a, True), (a, True)], refusal),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_a",), before),
+        ("mint-two-members",
+         mint_to(multisig, [(a, True), (b, True)],
+                 MULTISIG_AUTHORITY_FIRST_MINT),
+         True, None, ("member_a", "member_b"), after_first),
+        ("mint-other-two-members",
+         mint_to(multisig, [(b, True), (c, True)],
+                 MULTISIG_AUTHORITY_SECOND_MINT),
+         True, None, ("member_b", "member_c"),
+         after_second),
+        ("freeze-one-member",
+         freeze([(a, True)]),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), after_second),
+        ("freeze-two-members",
+         freeze([(a, True), (c, True)]),
+         True, None, ("member_a", "member_c"), frozen),
+        ("transfer-from-frozen",
+         multisig_transfer_instruction(
+             src, mint, dst, holder, [(holder, True)], 1,
+             token_program_id),
+         False, "the source account is frozen",
+         ("holder",), frozen),
+        ("thaw-one-member",
+         freeze([(b, True)], thaw=True),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_b",), frozen),
+        ("thaw-two-members",
+         freeze([(a, True), (b, True)], thaw=True),
+         True, None, ("member_a", "member_b"),
+         after_second),
+        ("set-mint-authority-one-member",
+         rotate([(c, True)]),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_c",), after_second),
+        ("set-mint-authority-two-members",
+         rotate([(a, True), (c, True)]),
+         True, None, ("member_a", "member_c"), rotated),
+        ("mint-by-former-multisig",
+         mint_to(multisig, [(a, True), (b, True)], refusal),
+         False, "the multisig is no longer the mint "
+                "authority",
+         ("member_a", "member_b"), rotated),
+        ("mint-by-new-authority",
+         mint_to(new_authority, [],
+                 MULTISIG_AUTHORITY_ROTATED_MINT,
+                 authority_signer=True),
+         True, None, ("new_authority",),
+         after_rotated_mint),
+        ("freeze-after-mint-rotation-two-members",
+         freeze([(b, True), (c, True)]),
+         True, None, ("member_b", "member_c"),
+         frozen_after_rotation),
+        ("thaw-after-mint-rotation-two-members",
+         freeze([(a, True), (c, True)], thaw=True),
+         True, None, ("member_a", "member_c"),
+         after_rotated_mint),
+    ]
+
+
+def _multisig_authority_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """2-of-3 multisig as mint and freeze authority on
+    the validator.
+
+    Setup creates a 355-byte multisig account, an
+    extension-free mint, and source/destination token
+    accounts owned by a separate holder; initializes
+    the multisig 2-of-3, then the mint with the
+    multisig as both mint and freeze authority, then
+    both token accounts at zero. The
+    multisig_authority_cases sequence then runs as
+    signed transactions with the validator payer as
+    fee payer only; bytes and lamports of the
+    multisig, mint, source, and destination are read
+    back after every case and compared to the exact
+    modeled state, refusals included. Run for both
+    pinned token programs; the plain (non-ATA) token
+    accounts are 165 bytes under each, since the mint
+    carries no extensions. Multisig as delegate/close
+    authority is the next leg; rotating the freeze
+    authority and clearing either authority are not
+    exercised."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-authority{suffix}-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role) for role in
+                  ("member_a", "member_b", "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    new_authority = throwaway("new-authority")
+    account_kps = {
+        role: throwaway(role)
+        for role in ("multisig", "mint", "src", "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              "src": behavior.ACCOUNT_LEN,
+              "dst": behavior.ACCOUNT_LEN}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            token_program_id)])
+    send_step("initialize-mint", [payer], [(
+        token_key, [(mint, False, True)],
+        bytes([20, behavior.DECIMALS]) + multisig
+        + b"\x01" + multisig)])
+    for step, account in (("initialize-src", src),
+                          ("initialize-dst", dst)):
+        send_step(step, [payer], [(
+            token_key,
+            [(account, False, True), (mint, False, False)],
+            bytes([18]) + holder.pubkey)])
+
+    def modeled_account(amount, state):
+        return behavior.encode_account({
+            "initialized": True, "mint": mint,
+            "owner": holder.pubkey, "amount": amount,
+            "delegate": None, "state": state,
+            "is_native": None, "delegated_amount": 0,
+            "close_authority": None})
+
+    def modeled_state(model):
+        mint_authority = (
+            multisig
+            if model["mint_authority"] == "multisig"
+            else new_authority.pubkey)
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": model["supply"],
+                "mint_authority": mint_authority,
+                "freeze_authority": multisig}),
+            "src": modeled_account(model["src_amount"],
+                                   model["src_state"]),
+            "dst": modeled_account(model["dst_amount"], 1),
+        }
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        "multisig": multisig, "mint": mint, "src": src,
+        "dst": dst, "mallory": mallory.pubkey,
+        "holder": holder.pubkey,
+        "new_authority": new_authority.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder,
+                  "new_authority": new_authority}
+    previous = snapshot()
+    pre_model = {"supply": 0, "src_amount": 0,
+                 "dst_amount": 0, "src_state": 1,
+                 "mint_authority": "multisig",
+                 "freeze_authority": "multisig"}
+    pre_state_match = all(
+        previous[role][1] == modeled_state(pre_model)[role]
+        for role in watched)
+    rows = []
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_authority_cases(
+                addresses, token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+    final = previous
+    final_model = rows[-1]["model"]
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; one 2-of-3 "
+                "multisig account is both the mint "
+                "authority and the freeze authority, so "
+                "MintTo, FreezeAccount, ThawAccount, and "
+                "SetAuthority (mint authority) each need "
+                "two distinct member signatures. After "
+                "the mint authority rotates to a single "
+                "key the former multisig cannot mint and "
+                "the new authority can, while the freeze "
+                "authority stays with the multisig. The "
+                "fee payer is a separate key and signs "
+                "no case as a member. Rotating the "
+                "freeze authority, clearing either "
+                "authority, and mints carrying "
+                "extensions are not exercised; not an "
+                "audit",
+        "token_program_id": token_program_id,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "src_owner": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "new_authority": chain.b58encode(
+            new_authority.pubkey),
+        "mint_authority_before": chain.b58encode(multisig),
+        "mint_authority_after": chain.b58encode(
+            new_authority.pubkey),
+        "freeze_authority": chain.b58encode(multisig),
+        "first_mint": MULTISIG_AUTHORITY_FIRST_MINT,
+        "second_mint": MULTISIG_AUTHORITY_SECOND_MINT,
+        "rotated_mint": MULTISIG_AUTHORITY_ROTATED_MINT,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "src_state_after": final_model["src_state"],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "multisig_bytes_match":
+            final["multisig"][1]
+            == multisig_bytes(MULTISIG_M, members),
+        "mint_bytes_match":
+            final["mint"][1]
+            == modeled_state(final_model)["mint"],
+        "src_bytes_match":
+            final["src"][1] == modeled_state(final_model)["src"],
+        "dst_bytes_match":
+            final["dst"][1] == modeled_state(final_model)["dst"],
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1])
+                        if final["mint"][1] else None,
+        "src_decoded": behavior.decode_account(final["src"][1])
+                       if final["src"][1] else None,
+        "dst_decoded": behavior.decode_account(final["dst"][1])
+                       if final["dst"][1] else None,
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"])
+        and leg["multisig_bytes_match"]
+        and leg["mint_bytes_match"]
+        and leg["src_bytes_match"]
+        and leg["dst_bytes_match"])
+    return leg
+
+
+# --- pinned token multisig delegate/close authority legs ----------
+# The same 2-of-3 multisig account, named in the two
+# remaining authority fields of a token account the
+# holder owns: first as delegate (Approve by the
+# holder, TransferChecked under the multisig,
+# Revoke by the holder), then as close authority
+# (SetAuthority type 3 by the holder, CloseAccount
+# under the multisig, SetAuthority type 3 under the
+# multisig rotating it to a single key). The
+# delegate path is capped twice over: two distinct
+# members must sign, and the amount cannot exceed
+# the remaining delegated amount even when the
+# source balance covers it. Setting a close
+# authority takes the account away from its owner
+# for closing: the holder alone is refused on the
+# empty account, and only the threshold (then, after
+# rotation, only the new single key) can close it.
+# Refusals leave the multisig, mint, source,
+# destination, and rent destination bytes and
+# lamports unchanged; the exact modeled bytes and
+# lamports are compared after every case, the final
+# close moving the source rent to the destination.
+MULTISIG_DELEGATE_SRC_AMOUNT = 1_000_000
+MULTISIG_DELEGATE_DST_AMOUNT_BEFORE = 7
+MULTISIG_DELEGATE_APPROVED_AMOUNT = 400_000
+MULTISIG_DELEGATE_REFUSAL_AMOUNT = 111_111
+MULTISIG_DELEGATE_FIRST_AMOUNT = 123_457
+MULTISIG_DELEGATE_SECOND_AMOUNT = 234_569
+
+
+def multisig_approve_instruction(
+        src, delegate, owner, amount,
+        token_program_id=behavior.TOKEN_PROGRAM_ID,
+        signer_accounts=(), owner_signer=True):
+    """Approve instruction tuple. Pure. The delegate
+    account is listed readonly and need not sign.
+    Single-key form: the owner signs. Multisig-owner
+    form: owner_signer False lists the multisig
+    account unsigned and signer_accounts
+    [(pubkey, signer)] after it, the member signers
+    the threshold is counted over."""
+    return (chain.b58decode(token_program_id),
+            [(src, False, True), (delegate, False, False),
+             (owner, owner_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([4]) + struct.pack("<Q", amount))
+
+
+def multisig_revoke_instruction(
+        src, owner,
+        token_program_id=behavior.TOKEN_PROGRAM_ID,
+        signer_accounts=(), owner_signer=True):
+    """Revoke instruction tuple. Pure. Multisig-owner
+    form as in multisig_approve_instruction."""
+    return (chain.b58decode(token_program_id),
+            [(src, False, True), (owner, owner_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([5]))
+
+
+def multisig_set_close_authority_instruction(
+        src, authority, signer_accounts, new_authority,
+        token_program_id=behavior.TOKEN_PROGRAM_ID,
+        authority_signer=False):
+    """SetAuthority (authority type 3, close account)
+    instruction tuple. Pure. signer_accounts is
+    [(pubkey, signer)] listed after the authority;
+    authority_signer flags the authority account
+    itself as a signer, the single-key form."""
+    return (chain.b58decode(token_program_id),
+            [(src, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([6, 3, 1]) + new_authority)
+
+
+def multisig_close_instruction(
+        src, rent_destination, authority, signer_accounts,
+        token_program_id=behavior.TOKEN_PROGRAM_ID,
+        authority_signer=False):
+    """CloseAccount instruction tuple. Pure."""
+    return (chain.b58decode(token_program_id),
+            [(src, False, True),
+             (rent_destination, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([9]))
+
+
+def multisig_delegate_close_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. The multisig is already
+    initialized 2-of-3; the holder owns the source
+    (funded) and destination (pre-existing balance)
+    and starts with no delegate and no close
+    authority. Model is the exact state after the
+    case: source and destination amounts, which key
+    holds the delegate and close authority fields,
+    the remaining delegated amount, the stale
+    delegate slot bytes after Revoke (the pinned SPL
+    Token bytes leave the cleared delegate pubkey in
+    the slot, Token-2022 zeroes it, as in the
+    behavior model), and whether the source is
+    closed. Each refusal differs from a succeeding
+    instruction in one respect -- signer set,
+    repetition, delegated cap, revoked delegate,
+    owner in place of the close authority, or a
+    rotated close authority -- so the refusal is
+    attributable to that one difference."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b, c = members
+    multisig = addresses["multisig"]
+    mint, src, dst = (addresses["mint"], addresses["src"],
+                      addresses["dst"])
+    rent_destination = addresses["rent_destination"]
+    mallory = addresses["mallory"]
+    holder = addresses["holder"]
+    new_authority = addresses["new_authority"]
+    supply = (MULTISIG_DELEGATE_SRC_AMOUNT
+              + MULTISIG_DELEGATE_DST_AMOUNT_BEFORE)
+    before = {"supply": supply,
+              "src_amount": MULTISIG_DELEGATE_SRC_AMOUNT,
+              "dst_amount":
+                  MULTISIG_DELEGATE_DST_AMOUNT_BEFORE,
+              "delegate": None, "delegated_amount": 0,
+              "delegate_stale": None,
+              "close_authority": None, "src_closed": False}
+    approved = {
+        **before, "delegate": "multisig",
+        "delegated_amount":
+            MULTISIG_DELEGATE_APPROVED_AMOUNT}
+    after_first = {
+        **approved,
+        "src_amount": (MULTISIG_DELEGATE_SRC_AMOUNT
+                       - MULTISIG_DELEGATE_FIRST_AMOUNT),
+        "dst_amount": (MULTISIG_DELEGATE_DST_AMOUNT_BEFORE
+                       + MULTISIG_DELEGATE_FIRST_AMOUNT),
+        "delegated_amount": (
+            MULTISIG_DELEGATE_APPROVED_AMOUNT
+            - MULTISIG_DELEGATE_FIRST_AMOUNT)}
+    after_second = {
+        **after_first,
+        "src_amount": (after_first["src_amount"]
+                       - MULTISIG_DELEGATE_SECOND_AMOUNT),
+        "dst_amount": (after_first["dst_amount"]
+                       + MULTISIG_DELEGATE_SECOND_AMOUNT),
+        "delegated_amount": (
+            after_first["delegated_amount"]
+            - MULTISIG_DELEGATE_SECOND_AMOUNT)}
+    revoked = {
+        **after_second, "delegate": None,
+        "delegated_amount": 0,
+        "delegate_stale": (
+            "multisig"
+            if token_program_id
+            == behavior.TOKEN_PROGRAM_ID else None)}
+    drained = {**revoked, "src_amount": 0,
+               "dst_amount": supply}
+    close_set = {**drained, "close_authority": "multisig"}
+    rotated = {**close_set,
+               "close_authority": "new_authority"}
+    closed = {**rotated, "src_closed": True}
+
+    def delegate_transfer(signer_accounts, amount):
+        return multisig_transfer_instruction(
+            src, mint, dst, multisig, signer_accounts,
+            amount, token_program_id)
+
+    def close(authority, signer_accounts,
+              authority_signer=False):
+        return multisig_close_instruction(
+            src, rent_destination, authority,
+            signer_accounts, token_program_id,
+            authority_signer=authority_signer)
+
+    refusal = MULTISIG_DELEGATE_REFUSAL_AMOUNT
+    return [
+        ("approve-multisig-delegate",
+         multisig_approve_instruction(
+             src, multisig, holder,
+             MULTISIG_DELEGATE_APPROVED_AMOUNT,
+             token_program_id),
+         True, None, ("holder",), approved),
+        ("delegate-transfer-one-member",
+         delegate_transfer([(a, True)], refusal),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), approved),
+        ("delegate-transfer-member-and-nonmember",
+         delegate_transfer(
+             [(a, True), (mallory, True)], refusal),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), approved),
+        ("delegate-transfer-duplicate-member",
+         delegate_transfer([(a, True), (a, True)], refusal),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_a",), approved),
+        ("delegate-transfer-two-members",
+         delegate_transfer(
+             [(a, True), (b, True)],
+             MULTISIG_DELEGATE_FIRST_AMOUNT),
+         True, None, ("member_a", "member_b"), after_first),
+        ("delegate-transfer-over-delegated-amount",
+         delegate_transfer(
+             [(b, True), (c, True)],
+             after_first["delegated_amount"] + 1),
+         False, "amount exceeds the remaining delegated "
+                "amount, though the balance covers it",
+         ("member_b", "member_c"), after_first),
+        ("delegate-transfer-other-two-members",
+         delegate_transfer(
+             [(b, True), (c, True)],
+             MULTISIG_DELEGATE_SECOND_AMOUNT),
+         True, None, ("member_b", "member_c"),
+         after_second),
+        ("revoke-delegate-by-holder",
+         multisig_revoke_instruction(
+             src, holder, token_program_id),
+         True, None, ("holder",), revoked),
+        ("delegate-transfer-after-revoke",
+         delegate_transfer([(a, True), (b, True)], refusal),
+         False, "the multisig is no longer the delegate",
+         ("member_a", "member_b"), revoked),
+        ("transfer-all-back-by-holder",
+         multisig_transfer_instruction(
+             src, mint, dst, holder, [(holder, True)],
+             after_second["src_amount"], token_program_id),
+         True, None, ("holder",), drained),
+        ("set-close-authority-by-holder",
+         multisig_set_close_authority_instruction(
+             src, holder, [], multisig, token_program_id,
+             authority_signer=True),
+         True, None, ("holder",), close_set),
+        ("close-by-holder",
+         close(holder, [], authority_signer=True),
+         False, "the holder is no longer the close "
+                "authority",
+         ("holder",), close_set),
+        ("close-one-member",
+         close(multisig, [(a, True)]),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), close_set),
+        ("close-member-and-nonmember",
+         close(multisig, [(a, True), (mallory, True)]),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), close_set),
+        ("close-duplicate-member",
+         close(multisig, [(a, True), (a, True)]),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_a",), close_set),
+        ("set-close-authority-one-member",
+         multisig_set_close_authority_instruction(
+             src, multisig, [(c, True)], new_authority,
+             token_program_id),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_c",), close_set),
+        ("set-close-authority-two-members",
+         multisig_set_close_authority_instruction(
+             src, multisig, [(a, True), (c, True)],
+             new_authority, token_program_id),
+         True, None, ("member_a", "member_c"), rotated),
+        ("close-by-former-multisig",
+         close(multisig, [(a, True), (b, True)]),
+         False, "the multisig is no longer the close "
+                "authority",
+         ("member_a", "member_b"), rotated),
+        ("close-by-new-authority",
+         close(new_authority, [], authority_signer=True),
+         True, None, ("new_authority",), closed),
+    ]
+
+
+def _multisig_delegate_close_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """2-of-3 multisig as delegate and close authority
+    on the validator.
+
+    Setup creates a 355-byte multisig account, an
+    extension-free mint (the validator payer is mint
+    authority, no freeze authority), and source and
+    destination token accounts owned by a separate
+    holder, funded with distinct modeled balances;
+    the rent destination starts nonexistent. The
+    multisig_delegate_close_cases sequence then runs
+    as signed transactions with the validator payer
+    as fee payer only; bytes and lamports of the
+    multisig, mint, source, destination, and rent
+    destination are read back after every case and
+    compared to the exact modeled state, refusals
+    included, the final close moving the source rent
+    to the rent destination. Run for both pinned
+    token programs; the plain (non-ATA) token
+    accounts are 165 bytes under each, since the mint
+    carries no extensions. ApproveChecked, Burn under
+    a multisig delegate, and clearing the close
+    authority are not exercised."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-delegate-close{suffix}-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role) for role in
+                  ("member_a", "member_b", "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    new_authority = throwaway("new-authority")
+    rent_destination = throwaway("rent-destination")
+    account_kps = {
+        role: throwaway(role)
+        for role in ("multisig", "mint", "src", "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              "src": behavior.ACCOUNT_LEN,
+              "dst": behavior.ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            token_program_id)])
+    send_step("initialize-mint", [payer], [(
+        token_key, [(mint, False, True)],
+        bytes([20, behavior.DECIMALS]) + payer.pubkey
+        + b"\x00")])
+    for step, account in (("initialize-src", src),
+                          ("initialize-dst", dst)):
+        send_step(step, [payer], [(
+            token_key,
+            [(account, False, True), (mint, False, False)],
+            bytes([18]) + holder.pubkey)])
+    for step, dest, amount in (
+            ("mint-src-amount", src,
+             MULTISIG_DELEGATE_SRC_AMOUNT),
+            ("mint-dst-amount", dst,
+             MULTISIG_DELEGATE_DST_AMOUNT_BEFORE)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+
+    def modeled_state(model):
+        close_authority = {
+            None: None, "multisig": multisig,
+            "new_authority": new_authority.pubkey}[
+                model["close_authority"]]
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": model["supply"],
+                "mint_authority": payer.pubkey,
+                "freeze_authority": None}),
+            "src": None if model["src_closed"] else
+                behavior.encode_account({
+                    "initialized": True, "mint": mint,
+                    "owner": holder.pubkey,
+                    "amount": model["src_amount"],
+                    "delegate": multisig
+                        if model["delegate"] else None,
+                    "delegate_stale": multisig
+                        if model["delegate_stale"] else None,
+                    "state": 1, "is_native": None,
+                    "delegated_amount":
+                        model["delegated_amount"],
+                    "close_authority": close_authority}),
+            "dst": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": holder.pubkey,
+                "amount": model["dst_amount"],
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None}),
+            "rent_destination":
+                b"" if model["src_closed"] else None,
+        }
+
+    def modeled_lamports(model):
+        return {
+            "multisig": rents["multisig"],
+            "mint": rents["mint"],
+            "src": 0 if model["src_closed"] else rents["src"],
+            "dst": rents["dst"],
+            "rent_destination":
+                rents["src"] if model["src_closed"] else 0,
+        }
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst,
+               "rent_destination": rent_destination.pubkey}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        "multisig": multisig, "mint": mint, "src": src,
+        "dst": dst,
+        "rent_destination": rent_destination.pubkey,
+        "mallory": mallory.pubkey,
+        "holder": holder.pubkey,
+        "new_authority": new_authority.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder,
+                  "new_authority": new_authority}
+    previous = snapshot()
+    supply = (MULTISIG_DELEGATE_SRC_AMOUNT
+              + MULTISIG_DELEGATE_DST_AMOUNT_BEFORE)
+    pre_model = {"supply": supply,
+                 "src_amount": MULTISIG_DELEGATE_SRC_AMOUNT,
+                 "dst_amount":
+                     MULTISIG_DELEGATE_DST_AMOUNT_BEFORE,
+                 "delegate": None, "delegated_amount": 0,
+                 "delegate_stale": None,
+                 "close_authority": None,
+                 "src_closed": False}
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_delegate_close_cases(
+                addresses, token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+    final = previous
+    final_model = rows[-1]["model"]
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; one 2-of-3 "
+                "multisig account is first the delegate "
+                "over a holder-owned source, so "
+                "TransferChecked under it needs two "
+                "distinct member signatures and cannot "
+                "exceed the remaining delegated amount, "
+                "and after Revoke it cannot move funds "
+                "at all. The holder then sets the "
+                "multisig as close authority of the "
+                "drained source, after which the holder "
+                "alone cannot close it; two members "
+                "rotate the close authority to a single "
+                "key, the former multisig cannot close, "
+                "and the new authority closes it, its "
+                "rent landing in a separate destination. "
+                "The fee payer is a separate key and "
+                "signs no case as a member. "
+                "ApproveChecked, Burn under a multisig "
+                "delegate, clearing the close authority, "
+                "and mints carrying extensions are not "
+                "exercised; not an audit",
+        "token_program_id": token_program_id,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "src_owner": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "delegate_account": chain.b58encode(multisig),
+        "close_authority_set_to":
+            chain.b58encode(multisig),
+        "close_authority_after":
+            chain.b58encode(new_authority.pubkey),
+        "new_authority": chain.b58encode(
+            new_authority.pubkey),
+        "rent_destination": chain.b58encode(
+            rent_destination.pubkey),
+        "approved_amount":
+            MULTISIG_DELEGATE_APPROVED_AMOUNT,
+        "first_amount": MULTISIG_DELEGATE_FIRST_AMOUNT,
+        "second_amount": MULTISIG_DELEGATE_SECOND_AMOUNT,
+        "src_amount_before": MULTISIG_DELEGATE_SRC_AMOUNT,
+        "dst_amount_before":
+            MULTISIG_DELEGATE_DST_AMOUNT_BEFORE,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "src_closed": final["src"] == (0, None),
+        "src_lamports_before_close": rents["src"],
+        "rent_destination_lamports_before": 0,
+        "rent_destination_lamports_after":
+            final["rent_destination"][0],
+        "rent_destination_lamports_delta":
+            final["rent_destination"][0],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "multisig_bytes_match":
+            final["multisig"][1]
+            == multisig_bytes(MULTISIG_M, members),
+        "mint_bytes_match":
+            final["mint"][1]
+            == modeled_state(final_model)["mint"],
+        "src_bytes_match":
+            final["src"][1]
+            == modeled_state(final_model)["src"],
+        "dst_bytes_match":
+            final["dst"][1] == modeled_state(final_model)["dst"],
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1])
+                        if final["mint"][1] else None,
+        "src_decoded": behavior.decode_account(final["src"][1])
+                       if final["src"][1] else None,
+        "dst_decoded": behavior.decode_account(final["dst"][1])
+                       if final["dst"][1] else None,
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"])
+        and leg["multisig_bytes_match"]
+        and leg["mint_bytes_match"]
+        and leg["src_bytes_match"]
+        and leg["dst_bytes_match"]
+        and leg["src_closed"]
+        and leg["rent_destination_lamports_delta"]
+            == leg["src_lamports_before_close"])
+    return leg
+
+
+# --- multisig-owner approve/revoke leg ---------------------------
+# The mirror of the delegate/close leg above: there the
+# multisig was the delegate over a holder-owned source and
+# the holder approved and revoked it. Here the multisig is
+# the source account's owner and a single key is the
+# delegate, so Approve and Revoke themselves are the
+# threshold-checked instructions: one member, a member plus
+# a nonmember, and one member listed twice are refused on
+# each, two distinct members succeed. Between them the
+# delegate spends alone under the approved amount, a second
+# Approve by two members replaces (does not add to) the
+# remaining delegated amount, and after Revoke the delegate
+# cannot move funds until two members approve it again;
+# spending that full re-approved amount clears the delegate
+# with no Revoke. The multisig then transfers the remainder
+# as owner. Refusals leave the multisig, mint, source, and
+# destination bytes and lamports unchanged; the exact
+# modeled bytes and lamports are compared after every case.
+MULTISIG_OWNER_DELEGATE_SRC_AMOUNT = 1_000_000
+MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE = 7
+MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT = 400_000
+MULTISIG_OWNER_DELEGATE_REFUSAL_AMOUNT = 111_111
+MULTISIG_OWNER_DELEGATE_FIRST_AMOUNT = 123_457
+MULTISIG_OWNER_DELEGATE_OVERWRITE_AMOUNT = 200_000
+MULTISIG_OWNER_DELEGATE_REAPPROVED_AMOUNT = 150_001
+
+
+def multisig_owner_delegate_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. The multisig is already
+    initialized 2-of-3 and owns the source (funded); the
+    destination is holder-owned with a pre-existing
+    balance; no delegate is set. Model is the exact
+    state after the case: source and destination
+    amounts, whether the single-key delegate is set,
+    the remaining delegated amount, and the stale
+    delegate slot bytes after the delegate is cleared
+    (the pinned SPL Token bytes leave the cleared
+    delegate pubkey in the slot, Token-2022 zeroes it,
+    as in the behavior model). Each refusal differs
+    from a succeeding instruction in one respect --
+    signer set, repetition, delegated cap, or revoked
+    delegate -- so the refusal is attributable to that
+    one difference."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b, c = members
+    multisig = addresses["multisig"]
+    mint, src, dst = (addresses["mint"], addresses["src"],
+                      addresses["dst"])
+    mallory = addresses["mallory"]
+    delegate = addresses["delegate"]
+    supply = (MULTISIG_OWNER_DELEGATE_SRC_AMOUNT
+              + MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE)
+    stale = ("delegate"
+             if token_program_id
+             == behavior.TOKEN_PROGRAM_ID else None)
+    before = {"supply": supply,
+              "src_amount":
+                  MULTISIG_OWNER_DELEGATE_SRC_AMOUNT,
+              "dst_amount":
+                  MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE,
+              "delegate": None, "delegated_amount": 0,
+              "delegate_stale": None}
+    approved = {
+        **before, "delegate": "delegate",
+        "delegated_amount":
+            MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT}
+    after_first = {
+        **approved,
+        "src_amount": (MULTISIG_OWNER_DELEGATE_SRC_AMOUNT
+                       - MULTISIG_OWNER_DELEGATE_FIRST_AMOUNT),
+        "dst_amount": (
+            MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE
+            + MULTISIG_OWNER_DELEGATE_FIRST_AMOUNT),
+        "delegated_amount": (
+            MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT
+            - MULTISIG_OWNER_DELEGATE_FIRST_AMOUNT)}
+    overwritten = {
+        **after_first,
+        "delegated_amount":
+            MULTISIG_OWNER_DELEGATE_OVERWRITE_AMOUNT}
+    revoked = {**overwritten, "delegate": None,
+               "delegated_amount": 0, "delegate_stale": stale}
+    reapproved = {
+        **revoked, "delegate": "delegate",
+        "delegated_amount":
+            MULTISIG_OWNER_DELEGATE_REAPPROVED_AMOUNT,
+        "delegate_stale": None}
+    full_spend = {
+        **reapproved,
+        "src_amount": (reapproved["src_amount"]
+                       - MULTISIG_OWNER_DELEGATE_REAPPROVED_AMOUNT),
+        "dst_amount": (reapproved["dst_amount"]
+                       + MULTISIG_OWNER_DELEGATE_REAPPROVED_AMOUNT),
+        "delegate": None, "delegated_amount": 0,
+        "delegate_stale": stale}
+    drained = {**full_spend, "src_amount": 0,
+               "dst_amount": supply}
+
+    def approve(signer_accounts, amount):
+        return multisig_approve_instruction(
+            src, delegate, multisig, amount,
+            token_program_id, signer_accounts,
+            owner_signer=False)
+
+    def revoke(signer_accounts):
+        return multisig_revoke_instruction(
+            src, multisig, token_program_id,
+            signer_accounts, owner_signer=False)
+
+    def delegate_transfer(amount):
+        return multisig_transfer_instruction(
+            src, mint, dst, delegate, [(delegate, True)],
+            amount, token_program_id)
+
+    def owner_transfer(signer_accounts, amount):
+        return multisig_transfer_instruction(
+            src, mint, dst, multisig, signer_accounts,
+            amount, token_program_id)
+
+    refusal = MULTISIG_OWNER_DELEGATE_REFUSAL_AMOUNT
+    return [
+        ("approve-one-member",
+         approve([(a, True)],
+                 MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), before),
+        ("approve-member-and-nonmember",
+         approve([(a, True), (mallory, True)],
+                 MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), before),
+        ("approve-duplicate-member",
+         approve([(a, True), (a, True)],
+                 MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_a",), before),
+        ("approve-two-members",
+         approve([(a, True), (b, True)],
+                 MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT),
+         True, None, ("member_a", "member_b"), approved),
+        ("delegate-transfer-over-delegated-amount",
+         delegate_transfer(
+             MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT + 1),
+         False, "amount exceeds the delegated amount, "
+                "though the balance covers it",
+         ("delegate",), approved),
+        ("delegate-transfer",
+         delegate_transfer(
+             MULTISIG_OWNER_DELEGATE_FIRST_AMOUNT),
+         True, None, ("delegate",), after_first),
+        ("approve-overwrite-two-members",
+         approve([(b, True), (c, True)],
+                 MULTISIG_OWNER_DELEGATE_OVERWRITE_AMOUNT),
+         True, None, ("member_b", "member_c"), overwritten),
+        ("delegate-transfer-over-overwritten-amount",
+         delegate_transfer(
+             MULTISIG_OWNER_DELEGATE_OVERWRITE_AMOUNT + 1),
+         False, "the second Approve replaced the "
+                "remaining delegated amount; it did not "
+                "add to it",
+         ("delegate",), overwritten),
+        ("revoke-one-member",
+         revoke([(a, True)]),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), overwritten),
+        ("revoke-member-and-nonmember",
+         revoke([(a, True), (mallory, True)]),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), overwritten),
+        ("revoke-duplicate-member",
+         revoke([(b, True), (b, True)]),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_b",), overwritten),
+        ("revoke-two-members",
+         revoke([(b, True), (c, True)]),
+         True, None, ("member_b", "member_c"), revoked),
+        ("delegate-transfer-after-revoke",
+         delegate_transfer(refusal),
+         False, "the delegate was revoked by the "
+                "multisig owner",
+         ("delegate",), revoked),
+        ("approve-again-two-members",
+         approve([(a, True), (c, True)],
+                 MULTISIG_OWNER_DELEGATE_REAPPROVED_AMOUNT),
+         True, None, ("member_a", "member_c"), reapproved),
+        ("delegate-transfer-full-delegated-amount",
+         delegate_transfer(
+             MULTISIG_OWNER_DELEGATE_REAPPROVED_AMOUNT),
+         True, None, ("delegate",), full_spend),
+        ("owner-transfer-one-member",
+         owner_transfer([(a, True)], refusal),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), full_spend),
+        ("owner-transfer-two-members",
+         owner_transfer([(a, True), (b, True)],
+                        full_spend["src_amount"]),
+         True, None, ("member_a", "member_b"), drained),
+    ]
+
+
+def _multisig_owner_delegate_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """2-of-3 multisig as account owner approving and
+    revoking a single-key delegate on the validator.
+
+    Setup creates a 355-byte multisig account, an
+    extension-free mint (the validator payer is mint
+    authority, no freeze authority), a source token
+    account owned by the multisig, and a destination
+    owned by a separate holder, funded with distinct
+    modeled balances. The
+    multisig_owner_delegate_cases sequence then runs
+    as signed transactions with the validator payer
+    as fee payer only; bytes and lamports of the
+    multisig, mint, source, and destination are read
+    back after every case and compared to the exact
+    modeled state, refusals included. Run for both
+    pinned token programs; the plain (non-ATA) token
+    accounts are 165 bytes under each, since the mint
+    carries no extensions. ApproveChecked, Burn by
+    the delegate, approving a different delegate over
+    a set one, and a multisig delegate (the previous
+    leg) are not exercised here."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-owner-delegate{suffix}-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role) for role in
+                  ("member_a", "member_b", "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    delegate = throwaway("delegate")
+    account_kps = {
+        role: throwaway(role)
+        for role in ("multisig", "mint", "src", "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              "src": behavior.ACCOUNT_LEN,
+              "dst": behavior.ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            token_program_id)])
+    send_step("initialize-mint", [payer], [(
+        token_key, [(mint, False, True)],
+        bytes([20, behavior.DECIMALS]) + payer.pubkey
+        + b"\x00")])
+    for step, account, owner in (
+            ("initialize-src", src, multisig),
+            ("initialize-dst", dst, holder.pubkey)):
+        send_step(step, [payer], [(
+            token_key,
+            [(account, False, True), (mint, False, False)],
+            bytes([18]) + owner)])
+    for step, dest, amount in (
+            ("mint-src-amount", src,
+             MULTISIG_OWNER_DELEGATE_SRC_AMOUNT),
+            ("mint-dst-amount", dst,
+             MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": model["supply"],
+                "mint_authority": payer.pubkey,
+                "freeze_authority": None}),
+            "src": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": multisig,
+                "amount": model["src_amount"],
+                "delegate": delegate.pubkey
+                    if model["delegate"] else None,
+                "delegate_stale": delegate.pubkey
+                    if model["delegate_stale"] else None,
+                "state": 1, "is_native": None,
+                "delegated_amount":
+                    model["delegated_amount"],
+                "close_authority": None}),
+            "dst": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": holder.pubkey,
+                "amount": model["dst_amount"],
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None}),
+        }
+
+    def modeled_lamports(model):
+        return dict(rents)
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        "multisig": multisig, "mint": mint, "src": src,
+        "dst": dst, "mallory": mallory.pubkey,
+        "delegate": delegate.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "delegate": delegate}
+    previous = snapshot()
+    supply = (MULTISIG_OWNER_DELEGATE_SRC_AMOUNT
+              + MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE)
+    pre_model = {"supply": supply,
+                 "src_amount":
+                     MULTISIG_OWNER_DELEGATE_SRC_AMOUNT,
+                 "dst_amount":
+                     MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE,
+                 "delegate": None, "delegated_amount": 0,
+                 "delegate_stale": None}
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_owner_delegate_cases(
+                addresses, token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+    final = previous
+    final_model = rows[-1]["model"]
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; one 2-of-3 "
+                "multisig account owns the source, so "
+                "Approve and Revoke of a single-key "
+                "delegate each need two distinct member "
+                "signatures. The delegate then spends "
+                "alone within the approved amount and "
+                "cannot exceed it; a second Approve "
+                "replaces the remaining delegated "
+                "amount rather than adding to it; after "
+                "Revoke the delegate cannot move funds "
+                "until two members approve it again, and "
+                "spending that full amount clears the "
+                "delegate with no Revoke. Two members "
+                "then transfer the remainder as owner. "
+                "The fee payer is a separate key and "
+                "signs no case as a member. "
+                "ApproveChecked, Burn by the delegate, "
+                "approving a different delegate over a "
+                "set one, and mints carrying extensions "
+                "are not exercised; not an audit",
+        "token_program_id": token_program_id,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "src_owner": chain.b58encode(multisig),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "delegate_account": chain.b58encode(delegate.pubkey),
+        "approved_amount":
+            MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT,
+        "first_amount":
+            MULTISIG_OWNER_DELEGATE_FIRST_AMOUNT,
+        "overwrite_amount":
+            MULTISIG_OWNER_DELEGATE_OVERWRITE_AMOUNT,
+        "reapproved_amount":
+            MULTISIG_OWNER_DELEGATE_REAPPROVED_AMOUNT,
+        "src_amount_before":
+            MULTISIG_OWNER_DELEGATE_SRC_AMOUNT,
+        "dst_amount_before":
+            MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "multisig_bytes_match":
+            final["multisig"][1]
+            == multisig_bytes(MULTISIG_M, members),
+        "mint_bytes_match":
+            final["mint"][1]
+            == modeled_state(final_model)["mint"],
+        "src_bytes_match":
+            final["src"][1]
+            == modeled_state(final_model)["src"],
+        "dst_bytes_match":
+            final["dst"][1] == modeled_state(final_model)["dst"],
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1])
+                        if final["mint"][1] else None,
+        "src_decoded": behavior.decode_account(final["src"][1])
+                       if final["src"][1] else None,
+        "dst_decoded": behavior.decode_account(final["dst"][1])
+                       if final["dst"][1] else None,
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"])
+        and leg["multisig_bytes_match"]
+        and leg["mint_bytes_match"]
+        and leg["src_bytes_match"]
+        and leg["dst_bytes_match"]
+        and final_model["src_amount"] == 0
+        and final_model["dst_amount"] == supply
+        and final_model["delegate"] is None
+        and final_model["delegated_amount"] == 0)
+    return leg
+
+
+# --- multisig set-authority variants leg -------------------------
+# The SetAuthority variants the earlier multisig legs
+# did not sample, against each pinned token program in
+# turn: one 2-of-3 multisig starts as mint authority,
+# freeze authority, and source account owner. Two
+# distinct members rotate the freeze authority (type
+# 1) to a single key -- one member, a member plus a
+# nonmember, and one member listed twice are refused
+# first -- after which the former multisig cannot
+# freeze and the new key freezes and thaws. Rotating
+# the account owner (type 2) is refused while the
+# source is frozen, even with two members. The
+# multisig then sets a close authority (type 3);
+# once set, the owner multisig cannot clear it even
+# with two members, only the close authority itself
+# clears it. Two members rotate the account owner to
+# a single key, after which the former multisig
+# cannot transfer and the new owner can. Two members
+# clear the mint authority (type 0 to none); the
+# former multisig can then neither mint nor set a
+# new mint authority, so the supply is fixed. The
+# freeze authority rotates back to the multisig by
+# the single key and two members clear it too;
+# afterwards the multisig can neither freeze nor set
+# a new freeze authority. Refusals leave the
+# multisig, mint, source, and destination bytes and
+# lamports unchanged; the exact modeled bytes and
+# lamports are compared after every case, including
+# the stale pubkey bytes a cleared COption slot
+# leaves behind (the pinned SPL Token bytes leave
+# them, Token-2022 zeroes them, as with the cleared
+# delegate slot in the earlier legs). Clearing the
+# account owner (no none form is sampled),
+# Token-2022 extension authorities (types 4 and
+# up), and mints carrying extensions are not
+# exercised.
+MULTISIG_SET_AUTHORITY_SRC_AMOUNT = 1_000_000
+MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE = 7
+MULTISIG_SET_AUTHORITY_REFUSAL_AMOUNT = 111_111
+MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT = 123_457
+
+
+def multisig_set_authority_instruction(
+        account, authority, signer_accounts,
+        authority_type, new_authority,
+        token_program_id=behavior.TOKEN_PROGRAM_ID,
+        authority_signer=False):
+    """SetAuthority instruction tuple. Pure.
+    authority_type is 0 (mint tokens), 1 (freeze
+    account), 2 (account owner), or 3 (close
+    account); new_authority is a pubkey or None to
+    clear the authority. The new authority is a
+    one-byte COption tag plus the pubkey when
+    present in the instruction data. signer_accounts
+    is [(pubkey, signer)] listed after the
+    authority; authority_signer flags the authority
+    account itself as a signer, the single-key
+    form."""
+    return (chain.b58decode(token_program_id),
+            [(account, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([6, authority_type])
+            + (b"\x00" if new_authority is None
+               else b"\x01" + new_authority))
+
+
+def multisig_set_authority_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. The multisig is already
+    initialized 2-of-3 and starts as the mint's mint
+    and freeze authority and the funded source's
+    owner; the destination is holder-owned with a
+    pre-existing balance. Model is the exact state
+    after the case: supply, source and destination
+    amounts, source state (1 initialized, 2 frozen),
+    which role holds each authority field, and the
+    stale pubkey slot bytes after an authority is
+    cleared (the pinned SPL Token bytes leave the
+    cleared pubkey in the slot, Token-2022 zeroes
+    it, as in the behavior model). Each refusal
+    differs from a succeeding instruction in one
+    respect -- signer set, repetition, frozen state,
+    a rotated authority, or a cleared authority --
+    so the refusal is attributable to that one
+    difference."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b, c = members
+    multisig = addresses["multisig"]
+    mint, src, dst = (addresses["mint"], addresses["src"],
+                      addresses["dst"])
+    mallory = addresses["mallory"]
+    holder = addresses["holder"]
+    freeze_key = addresses["freeze_key"]
+    close_key = addresses["close_key"]
+    supply = (MULTISIG_SET_AUTHORITY_SRC_AMOUNT
+              + MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE)
+    def stale(role):
+        return (role
+                if token_program_id
+                == behavior.TOKEN_PROGRAM_ID else None)
+    before = {"supply": supply,
+              "src_amount":
+                  MULTISIG_SET_AUTHORITY_SRC_AMOUNT,
+              "dst_amount":
+                  MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE,
+              "src_state": 1,
+              "mint_authority": "multisig",
+              "mint_authority_stale": None,
+              "freeze_authority": "multisig",
+              "freeze_authority_stale": None,
+              "src_owner": "multisig",
+              "close_authority": None,
+              "close_authority_stale": None}
+    freeze_rotated = {**before,
+                      "freeze_authority": "freeze_key"}
+    frozen = {**freeze_rotated, "src_state": 2}
+    close_set = {**freeze_rotated,
+                 "close_authority": "close_key"}
+    close_cleared = {
+        **close_set, "close_authority": None,
+        "close_authority_stale": stale("close_key")}
+    owner_rotated = {**close_cleared,
+                     "src_owner": "holder"}
+    after_transfer = {
+        **owner_rotated,
+        "src_amount": (
+            MULTISIG_SET_AUTHORITY_SRC_AMOUNT
+            - MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT),
+        "dst_amount": (
+            MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE
+            + MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT)}
+    mint_cleared = {
+        **after_transfer, "mint_authority": None,
+        "mint_authority_stale": stale("multisig")}
+    freeze_back = {**mint_cleared,
+                   "freeze_authority": "multisig"}
+    freeze_cleared = {
+        **freeze_back, "freeze_authority": None,
+        "freeze_authority_stale": stale("multisig")}
+
+    def set_authority(account, authority, signer_accounts,
+                      authority_type, new_authority,
+                      authority_signer=False):
+        return multisig_set_authority_instruction(
+            account, authority, signer_accounts,
+            authority_type, new_authority,
+            token_program_id,
+            authority_signer=authority_signer)
+
+    def freeze(authority, signer_accounts, thaw=False):
+        return multisig_freeze_instruction(
+            src, mint, authority, signer_accounts,
+            token_program_id, thaw=thaw)
+
+    refusal = MULTISIG_SET_AUTHORITY_REFUSAL_AMOUNT
+    return [
+        ("set-freeze-authority-one-member",
+         set_authority(mint, multisig, [(a, True)], 1,
+                       freeze_key),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), before),
+        ("set-freeze-authority-member-and-nonmember",
+         set_authority(mint, multisig,
+                       [(a, True), (mallory, True)], 1,
+                       freeze_key),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), before),
+        ("set-freeze-authority-duplicate-member",
+         set_authority(mint, multisig,
+                       [(a, True), (a, True)], 1,
+                       freeze_key),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_a",), before),
+        ("set-freeze-authority-two-members",
+         set_authority(mint, multisig,
+                       [(a, True), (b, True)], 1,
+                       freeze_key),
+         True, None, ("member_a", "member_b"),
+         freeze_rotated),
+        ("freeze-by-former-multisig",
+         freeze(multisig, [(a, True), (b, True)]),
+         False, "the multisig is no longer the freeze "
+                "authority",
+         ("member_a", "member_b"), freeze_rotated),
+        ("freeze-by-new-authority",
+         freeze(freeze_key, [(freeze_key, True)]),
+         True, None, ("freeze_key",), frozen),
+        ("set-account-owner-while-frozen",
+         set_authority(src, multisig,
+                       [(a, True), (b, True)], 2, holder),
+         False, "the source account is frozen, so its "
+                "owner cannot rotate",
+         ("member_a", "member_b"), frozen),
+        ("thaw-by-new-authority",
+         freeze(freeze_key, [(freeze_key, True)],
+                thaw=True),
+         True, None, ("freeze_key",), freeze_rotated),
+        ("set-close-authority-one-member",
+         set_authority(src, multisig, [(c, True)], 3,
+                       close_key),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_c",), freeze_rotated),
+        ("set-close-authority-two-members",
+         set_authority(src, multisig,
+                       [(a, True), (c, True)], 3,
+                       close_key),
+         True, None, ("member_a", "member_c"), close_set),
+        ("clear-close-authority-by-owner",
+         set_authority(src, multisig,
+                       [(a, True), (b, True)], 3, None),
+         False, "once a close authority is set, the "
+                "owner multisig cannot clear it",
+         ("member_a", "member_b"), close_set),
+        ("clear-close-authority-by-close-authority",
+         set_authority(src, close_key, [], 3, None,
+                       authority_signer=True),
+         True, None, ("close_key",), close_cleared),
+        ("set-account-owner-one-member",
+         set_authority(src, multisig, [(a, True)], 2,
+                       holder),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), close_cleared),
+        ("set-account-owner-duplicate-member",
+         set_authority(src, multisig,
+                       [(b, True), (b, True)], 2, holder),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_b",), close_cleared),
+        ("set-account-owner-two-members",
+         set_authority(src, multisig,
+                       [(b, True), (c, True)], 2, holder),
+         True, None, ("member_b", "member_c"),
+         owner_rotated),
+        ("transfer-by-former-multisig-owner",
+         multisig_transfer_instruction(
+             src, mint, dst, multisig,
+             [(a, True), (b, True)], refusal,
+             token_program_id),
+         False, "the multisig is no longer the account "
+                "owner",
+         ("member_a", "member_b"), owner_rotated),
+        ("transfer-by-new-owner",
+         multisig_transfer_instruction(
+             src, mint, dst, holder, [(holder, True)],
+             MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT,
+             token_program_id),
+         True, None, ("holder",), after_transfer),
+        ("clear-mint-authority-one-member",
+         set_authority(mint, multisig, [(a, True)], 0,
+                       None),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), after_transfer),
+        ("clear-mint-authority-duplicate-member",
+         set_authority(mint, multisig,
+                       [(c, True), (c, True)], 0, None),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_c",), after_transfer),
+        ("clear-mint-authority-two-members",
+         set_authority(mint, multisig,
+                       [(a, True), (c, True)], 0, None),
+         True, None, ("member_a", "member_c"),
+         mint_cleared),
+        ("mint-by-former-multisig",
+         multisig_mint_instruction(
+             mint, src, multisig, [(a, True), (b, True)],
+             refusal, token_program_id),
+         False, "the mint authority was cleared; the "
+                "supply is fixed",
+         ("member_a", "member_b"), mint_cleared),
+        ("set-mint-authority-after-clear",
+         set_authority(mint, multisig,
+                       [(a, True), (b, True)], 0, holder),
+         False, "a cleared mint authority cannot be "
+                "set again",
+         ("member_a", "member_b"), mint_cleared),
+        ("set-freeze-authority-back-by-single-key",
+         set_authority(mint, freeze_key, [], 1, multisig,
+                       authority_signer=True),
+         True, None, ("freeze_key",), freeze_back),
+        ("clear-freeze-authority-one-member",
+         set_authority(mint, multisig, [(b, True)], 1,
+                       None),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_b",), freeze_back),
+        ("clear-freeze-authority-two-members",
+         set_authority(mint, multisig,
+                       [(b, True), (c, True)], 1, None),
+         True, None, ("member_b", "member_c"),
+         freeze_cleared),
+        ("freeze-after-clear",
+         freeze(multisig, [(a, True), (b, True)]),
+         False, "the freeze authority was cleared; the "
+                "account cannot be frozen",
+         ("member_a", "member_b"), freeze_cleared),
+        ("set-freeze-authority-after-clear",
+         set_authority(mint, multisig,
+                       [(a, True), (b, True)], 1,
+                       freeze_key),
+         False, "a cleared freeze authority cannot be "
+                "set again",
+         ("member_a", "member_b"), freeze_cleared),
+    ]
+
+
+def _multisig_set_authority_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """SetAuthority variants under a 2-of-3 multisig
+    on the validator.
+
+    Setup creates a 355-byte multisig account, an
+    extension-free mint naming the multisig as both
+    mint and freeze authority, a source token
+    account owned by the multisig, and a destination
+    owned by a separate holder; two members mint the
+    modeled balances in setup. The
+    multisig_set_authority_cases sequence then runs
+    as signed transactions with the validator payer
+    as fee payer only; bytes and lamports of the
+    multisig, mint, source, and destination are read
+    back after every case and compared to the exact
+    modeled state, refusals included. Run for both
+    pinned token programs; the plain (non-ATA) token
+    accounts are 165 bytes under each, since the mint
+    carries no extensions. Clearing the account
+    owner, Token-2022 extension authorities (types
+    4 and up), and mints carrying extensions are not
+    exercised here."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-set-authority{suffix}-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role) for role in
+                  ("member_a", "member_b", "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    freeze_key = throwaway("freeze-key")
+    close_key = throwaway("close-key")
+    account_kps = {
+        role: throwaway(role)
+        for role in ("multisig", "mint", "src", "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              "src": behavior.ACCOUNT_LEN,
+              "dst": behavior.ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    role_pubkeys = {
+        "multisig": multisig, "holder": holder.pubkey,
+        "freeze_key": freeze_key.pubkey,
+        "close_key": close_key.pubkey}
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            token_program_id)])
+    send_step("initialize-mint", [payer], [(
+        token_key, [(mint, False, True)],
+        bytes([20, behavior.DECIMALS]) + multisig
+        + b"\x01" + multisig)])
+    for step, account, owner in (
+            ("initialize-src", src, multisig),
+            ("initialize-dst", dst, holder.pubkey)):
+        send_step(step, [payer], [(
+            token_key,
+            [(account, False, True), (mint, False, False)],
+            bytes([18]) + owner)])
+    for step, dest, amount in (
+            ("mint-src-amount", src,
+             MULTISIG_SET_AUTHORITY_SRC_AMOUNT),
+            ("mint-dst-amount", dst,
+             MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE)):
+        send_step(step, [payer, member_kps["member_a"],
+                         member_kps["member_b"]], [
+            multisig_mint_instruction(
+                mint, dest, multisig,
+                [(members[0], True), (members[1], True)],
+                amount, token_program_id)])
+
+    def with_stale(data, slot_offset, stale_role):
+        # A cleared COption keeps a zero tag; the
+        # pinned SPL Token bytes leave the cleared
+        # pubkey in the slot, Token-2022 zeroes it.
+        # The model carries the stale role so the byte
+        # comparison stays exact.
+        if stale_role is None:
+            return data
+        return (data[:slot_offset]
+                + role_pubkeys[stale_role]
+                + data[slot_offset + 32:])
+
+    def modeled_state(model):
+        mint_bytes = behavior.encode_mint({
+            "initialized": True,
+            "decimals": behavior.DECIMALS,
+            "supply": model["supply"],
+            "mint_authority": role_pubkeys[
+                model["mint_authority"]]
+                if model["mint_authority"] else None,
+            "freeze_authority": role_pubkeys[
+                model["freeze_authority"]]
+                if model["freeze_authority"] else None})
+        mint_bytes = with_stale(
+            mint_bytes, 4, model["mint_authority_stale"])
+        mint_bytes = with_stale(
+            mint_bytes, 50, model["freeze_authority_stale"])
+        src_bytes = behavior.encode_account({
+            "initialized": True, "mint": mint,
+            "owner": role_pubkeys[model["src_owner"]],
+            "amount": model["src_amount"],
+            "delegate": None, "state": model["src_state"],
+            "is_native": None, "delegated_amount": 0,
+            "close_authority": role_pubkeys[
+                model["close_authority"]]
+                if model["close_authority"] else None})
+        src_bytes = with_stale(
+            src_bytes, 133, model["close_authority_stale"])
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": mint_bytes,
+            "src": src_bytes,
+            "dst": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": holder.pubkey,
+                "amount": model["dst_amount"],
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None}),
+        }
+
+    def modeled_lamports(model):
+        return dict(rents)
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        "multisig": multisig, "mint": mint, "src": src,
+        "dst": dst, "mallory": mallory.pubkey,
+        "holder": holder.pubkey,
+        "freeze_key": freeze_key.pubkey,
+        "close_key": close_key.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder, "freeze_key": freeze_key,
+                  "close_key": close_key}
+    previous = snapshot()
+    supply = (MULTISIG_SET_AUTHORITY_SRC_AMOUNT
+              + MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE)
+    pre_model = {"supply": supply,
+                 "src_amount":
+                     MULTISIG_SET_AUTHORITY_SRC_AMOUNT,
+                 "dst_amount":
+                     MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE,
+                 "src_state": 1,
+                 "mint_authority": "multisig",
+                 "mint_authority_stale": None,
+                 "freeze_authority": "multisig",
+                 "freeze_authority_stale": None,
+                 "src_owner": "multisig",
+                 "close_authority": None,
+                 "close_authority_stale": None}
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_set_authority_cases(
+                addresses, token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+    final = previous
+    final_model = rows[-1]["model"]
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; one 2-of-3 "
+                "multisig account starts as mint "
+                "authority, freeze authority, and "
+                "source owner. Two distinct members "
+                "rotate the freeze authority to a "
+                "single key, set then cannot clear a "
+                "close authority (only the close "
+                "authority itself clears it), rotate "
+                "the account owner to a single key "
+                "(refused while frozen), and clear "
+                "the mint and freeze authorities; a "
+                "cleared authority can neither act "
+                "nor be set again. The fee payer is a "
+                "separate key and signs no case as a "
+                "member. Clearing the account owner, "
+                "Token-2022 extension authorities "
+                "(types 4 and up), and mints carrying "
+                "extensions are not exercised; not an "
+                "audit",
+        "token_program_id": token_program_id,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "src_owner_before": chain.b58encode(multisig),
+        "src_owner_after": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "holder_account": chain.b58encode(holder.pubkey),
+        "freeze_authority_account":
+            chain.b58encode(freeze_key.pubkey),
+        "close_authority_account":
+            chain.b58encode(close_key.pubkey),
+        "transfer_amount":
+            MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT,
+        "src_amount_before":
+            MULTISIG_SET_AUTHORITY_SRC_AMOUNT,
+        "dst_amount_before":
+            MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "mint_authority_after":
+            final_model["mint_authority"],
+        "freeze_authority_after":
+            final_model["freeze_authority"],
+        "close_authority_after":
+            final_model["close_authority"],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "multisig_bytes_match":
+            final["multisig"][1]
+            == multisig_bytes(MULTISIG_M, members),
+        "mint_bytes_match":
+            final["mint"][1]
+            == modeled_state(final_model)["mint"],
+        "src_bytes_match":
+            final["src"][1]
+            == modeled_state(final_model)["src"],
+        "dst_bytes_match":
+            final["dst"][1] == modeled_state(final_model)["dst"],
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1])
+                        if final["mint"][1] else None,
+        "src_decoded": behavior.decode_account(final["src"][1])
+                       if final["src"][1] else None,
+        "dst_decoded": behavior.decode_account(final["dst"][1])
+                       if final["dst"][1] else None,
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"])
+        and leg["multisig_bytes_match"]
+        and leg["mint_bytes_match"]
+        and leg["src_bytes_match"]
+        and leg["dst_bytes_match"]
+        and final_model["mint_authority"] is None
+        and final_model["freeze_authority"] is None
+        and final_model["close_authority"] is None
+        and final_model["src_owner"] == "holder"
+        and final_model["src_state"] == 1
+        and final_model["supply"] == supply
+        and final_model["src_amount"]
+            + final_model["dst_amount"] == supply)
+    return leg
+
+
+# --- multisig checked/burn leg -----------------------------------
+# The checked variants and burns the earlier multisig
+# legs did not sample, against each pinned token
+# program in turn: one 2-of-3 multisig is mint
+# authority, freeze authority, and source account
+# owner. MintToChecked (data [14, amount, decimals])
+# and ApproveChecked ([13, amount, decimals], mint
+# account listed) need two distinct members and the
+# mint's decimals byte; the delegate they approve
+# burns unchecked (Burn, [8, amount]) within the
+# delegated amount and burns the remainder checked
+# (BurnChecked, [15, amount, decimals]), which
+# clears the delegate. Burn and BurnChecked under
+# the multisig owner need the threshold, and the
+# checked form also the decimals byte and a balance
+# covering the amount; supply falls with the source
+# on every burn. Frozen, the source refuses both
+# MintToChecked into it and BurnChecked out of it
+# even under two members. Refusals leave the
+# multisig, mint, source, and destination bytes and
+# lamports unchanged; the exact modeled bytes and
+# lamports are compared after every case, including
+# the stale delegate slot bytes after the delegate
+# clears (the pinned SPL Token bytes leave them,
+# Token-2022 zeroes them, as in the earlier legs).
+# Burn under a multisig delegate, approving a
+# different delegate over a set one, and mints
+# carrying extensions are not exercised.
+MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE = 7
+MULTISIG_CHECKED_BURN_MINTED_AMOUNT = 1_000_000
+MULTISIG_CHECKED_BURN_APPROVED_AMOUNT = 400_000
+MULTISIG_CHECKED_BURN_DELEGATE_BURN_AMOUNT = 123_457
+MULTISIG_CHECKED_BURN_DELEGATE_BURN_CHECKED_AMOUNT = (
+    MULTISIG_CHECKED_BURN_APPROVED_AMOUNT
+    - MULTISIG_CHECKED_BURN_DELEGATE_BURN_AMOUNT)
+MULTISIG_CHECKED_BURN_OWNER_BURN_AMOUNT = 100_001
+MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT = 200_003
+MULTISIG_CHECKED_BURN_REFUSAL_AMOUNT = 111_111
+
+
+def multisig_mint_checked_instruction(
+        mint, dst, authority, signer_accounts, amount,
+        token_program_id=behavior.TOKEN_PROGRAM_ID,
+        decimals=behavior.DECIMALS):
+    """MintToChecked instruction tuple. Pure.
+    signer_accounts is [(pubkey, signer)] listed
+    after the authority, as in
+    multisig_mint_instruction; the decimals byte
+    must match the mint's."""
+    return (chain.b58decode(token_program_id),
+            [(mint, False, True), (dst, False, True),
+             (authority, False, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([14]) + struct.pack("<Q", amount)
+            + bytes([decimals]))
+
+
+def multisig_approve_checked_instruction(
+        src, mint, delegate, owner, signer_accounts,
+        amount,
+        token_program_id=behavior.TOKEN_PROGRAM_ID,
+        decimals=behavior.DECIMALS):
+    """ApproveChecked instruction tuple. Pure. The
+    mint account is listed readonly between the
+    source and the delegate; signer_accounts is
+    [(pubkey, signer)] listed after the owner
+    multisig account, unsigned itself."""
+    return (chain.b58decode(token_program_id),
+            [(src, False, True), (mint, False, False),
+             (delegate, False, False),
+             (owner, False, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([13]) + struct.pack("<Q", amount)
+            + bytes([decimals]))
+
+
+def multisig_burn_instruction(
+        src, mint, authority, signer_accounts, amount,
+        token_program_id=behavior.TOKEN_PROGRAM_ID,
+        authority_signer=False, checked=False,
+        decimals=behavior.DECIMALS):
+    """Burn (checked=False) or BurnChecked
+    instruction tuple. Pure. signer_accounts is
+    [(pubkey, signer)] listed after the authority;
+    authority_signer flags the authority account
+    itself as a signer, the single-key delegate
+    form. The checked form appends the decimals
+    byte, which must match the mint's."""
+    return (chain.b58decode(token_program_id),
+            [(src, False, True), (mint, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([15 if checked else 8])
+            + struct.pack("<Q", amount)
+            + (bytes([decimals]) if checked else b""))
+
+
+def multisig_checked_burn_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. The multisig is already
+    initialized 2-of-3 and starts as the mint's mint
+    and freeze authority and the empty source's
+    owner; the destination is holder-owned with a
+    pre-existing balance. Model is the exact state
+    after the case: supply, source and destination
+    amounts, source state (1 initialized, 2 frozen),
+    whether the single-key delegate is set, the
+    remaining delegated amount, and the stale
+    delegate slot bytes after the delegate clears
+    (the pinned SPL Token bytes leave the cleared
+    delegate pubkey in the slot, Token-2022 zeroes
+    it, as in the behavior model). Each refusal
+    differs from a succeeding instruction in one
+    respect -- signer set, repetition, decimals
+    byte, delegated cap, cleared delegate, balance,
+    or frozen state -- so the refusal is
+    attributable to that one difference."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b, c = members
+    multisig = addresses["multisig"]
+    mint, src = addresses["mint"], addresses["src"]
+    mallory = addresses["mallory"]
+    delegate = addresses["delegate"]
+    stale = ("delegate"
+             if token_program_id
+             == behavior.TOKEN_PROGRAM_ID else None)
+    before = {"supply":
+                  MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE,
+              "src_amount": 0,
+              "dst_amount":
+                  MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE,
+              "src_state": 1,
+              "delegate": None, "delegated_amount": 0,
+              "delegate_stale": None}
+    minted = {
+        **before,
+        "supply": (before["supply"]
+                   + MULTISIG_CHECKED_BURN_MINTED_AMOUNT),
+        "src_amount": MULTISIG_CHECKED_BURN_MINTED_AMOUNT}
+    approved = {
+        **minted, "delegate": "delegate",
+        "delegated_amount":
+            MULTISIG_CHECKED_BURN_APPROVED_AMOUNT}
+    after_delegate_burn = {
+        **approved,
+        "supply": (approved["supply"]
+                   - MULTISIG_CHECKED_BURN_DELEGATE_BURN_AMOUNT),
+        "src_amount": (
+            approved["src_amount"]
+            - MULTISIG_CHECKED_BURN_DELEGATE_BURN_AMOUNT),
+        "delegated_amount": (
+            MULTISIG_CHECKED_BURN_APPROVED_AMOUNT
+            - MULTISIG_CHECKED_BURN_DELEGATE_BURN_AMOUNT)}
+    delegate_cleared = {
+        **after_delegate_burn,
+        "supply": (
+            after_delegate_burn["supply"]
+            - MULTISIG_CHECKED_BURN_DELEGATE_BURN_CHECKED_AMOUNT),
+        "src_amount": (
+            after_delegate_burn["src_amount"]
+            - MULTISIG_CHECKED_BURN_DELEGATE_BURN_CHECKED_AMOUNT),
+        "delegate": None, "delegated_amount": 0,
+        "delegate_stale": stale}
+    after_owner_burn = {
+        **delegate_cleared,
+        "supply": (delegate_cleared["supply"]
+                   - MULTISIG_CHECKED_BURN_OWNER_BURN_AMOUNT),
+        "src_amount": (
+            delegate_cleared["src_amount"]
+            - MULTISIG_CHECKED_BURN_OWNER_BURN_AMOUNT)}
+    after_owner_burn_checked = {
+        **after_owner_burn,
+        "supply": (
+            after_owner_burn["supply"]
+            - MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT),
+        "src_amount": (
+            after_owner_burn["src_amount"]
+            - MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT)}
+    frozen = {**after_owner_burn_checked, "src_state": 2}
+    reminted = {
+        **after_owner_burn_checked,
+        "supply": (after_owner_burn_checked["supply"]
+                   + MULTISIG_CHECKED_BURN_REFUSAL_AMOUNT),
+        "src_amount": (
+            after_owner_burn_checked["src_amount"]
+            + MULTISIG_CHECKED_BURN_REFUSAL_AMOUNT)}
+
+    def mint_checked(signer_accounts, amount,
+                     decimals=behavior.DECIMALS):
+        return multisig_mint_checked_instruction(
+            mint, src, multisig, signer_accounts, amount,
+            token_program_id, decimals=decimals)
+
+    def approve_checked(signer_accounts, amount,
+                        decimals=behavior.DECIMALS):
+        return multisig_approve_checked_instruction(
+            src, mint, delegate, multisig,
+            signer_accounts, amount, token_program_id,
+            decimals=decimals)
+
+    def burn(authority, signer_accounts, amount,
+             authority_signer=False, checked=False,
+             decimals=behavior.DECIMALS):
+        return multisig_burn_instruction(
+            src, mint, authority, signer_accounts,
+            amount, token_program_id,
+            authority_signer=authority_signer,
+            checked=checked, decimals=decimals)
+
+    def delegate_burn(amount, checked=False,
+                      decimals=behavior.DECIMALS):
+        return burn(delegate, [], amount,
+                    authority_signer=True,
+                    checked=checked, decimals=decimals)
+
+    def owner_burn(signer_accounts, amount,
+                   checked=False,
+                   decimals=behavior.DECIMALS):
+        return burn(multisig, signer_accounts, amount,
+                    checked=checked, decimals=decimals)
+
+    def freeze(signer_accounts, thaw=False):
+        return multisig_freeze_instruction(
+            src, mint, multisig, signer_accounts,
+            token_program_id, thaw=thaw)
+
+    refusal = MULTISIG_CHECKED_BURN_REFUSAL_AMOUNT
+    wrong = behavior.DECIMALS - 1
+    return [
+        ("mint-checked-one-member",
+         mint_checked([(a, True)],
+                      MULTISIG_CHECKED_BURN_MINTED_AMOUNT),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), before),
+        ("mint-checked-member-and-nonmember",
+         mint_checked([(a, True), (mallory, True)],
+                      MULTISIG_CHECKED_BURN_MINTED_AMOUNT),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), before),
+        ("mint-checked-duplicate-member",
+         mint_checked([(a, True), (a, True)],
+                      MULTISIG_CHECKED_BURN_MINTED_AMOUNT),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_a",), before),
+        ("mint-checked-wrong-decimals",
+         mint_checked([(a, True), (b, True)],
+                      MULTISIG_CHECKED_BURN_MINTED_AMOUNT,
+                      decimals=wrong),
+         False, "the decimals byte does not match the "
+                "mint, though two members signed",
+         ("member_a", "member_b"), before),
+        ("mint-checked-two-members",
+         mint_checked([(a, True), (b, True)],
+                      MULTISIG_CHECKED_BURN_MINTED_AMOUNT),
+         True, None, ("member_a", "member_b"), minted),
+        ("approve-checked-one-member",
+         approve_checked(
+             [(a, True)],
+             MULTISIG_CHECKED_BURN_APPROVED_AMOUNT),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), minted),
+        ("approve-checked-duplicate-member",
+         approve_checked(
+             [(b, True), (b, True)],
+             MULTISIG_CHECKED_BURN_APPROVED_AMOUNT),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_b",), minted),
+        ("approve-checked-wrong-decimals",
+         approve_checked(
+             [(b, True), (c, True)],
+             MULTISIG_CHECKED_BURN_APPROVED_AMOUNT,
+             decimals=wrong),
+         False, "the decimals byte does not match the "
+                "mint, though two members signed",
+         ("member_b", "member_c"), minted),
+        ("approve-checked-two-members",
+         approve_checked(
+             [(a, True), (c, True)],
+             MULTISIG_CHECKED_BURN_APPROVED_AMOUNT),
+         True, None, ("member_a", "member_c"), approved),
+        ("burn-by-delegate-over-delegated-amount",
+         delegate_burn(
+             MULTISIG_CHECKED_BURN_APPROVED_AMOUNT + 1),
+         False, "amount exceeds the delegated amount, "
+                "though the balance covers it",
+         ("delegate",), approved),
+        ("burn-by-delegate",
+         delegate_burn(
+             MULTISIG_CHECKED_BURN_DELEGATE_BURN_AMOUNT),
+         True, None, ("delegate",), after_delegate_burn),
+        ("burn-checked-by-delegate-wrong-decimals",
+         delegate_burn(
+             MULTISIG_CHECKED_BURN_DELEGATE_BURN_CHECKED_AMOUNT,
+             checked=True, decimals=wrong),
+         False, "the decimals byte does not match the "
+                "mint",
+         ("delegate",), after_delegate_burn),
+        ("burn-checked-by-delegate-full-delegated-amount",
+         delegate_burn(
+             MULTISIG_CHECKED_BURN_DELEGATE_BURN_CHECKED_AMOUNT,
+             checked=True),
+         True, None, ("delegate",), delegate_cleared),
+        ("burn-by-former-delegate",
+         delegate_burn(refusal),
+         False, "burning the full delegated amount "
+                "cleared the delegate",
+         ("delegate",), delegate_cleared),
+        ("burn-one-member",
+         owner_burn([(a, True)],
+                    MULTISIG_CHECKED_BURN_OWNER_BURN_AMOUNT),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), delegate_cleared),
+        ("burn-member-and-nonmember",
+         owner_burn([(a, True), (mallory, True)],
+                    MULTISIG_CHECKED_BURN_OWNER_BURN_AMOUNT),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), delegate_cleared),
+        ("burn-duplicate-member",
+         owner_burn([(c, True), (c, True)],
+                    MULTISIG_CHECKED_BURN_OWNER_BURN_AMOUNT),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_c",), delegate_cleared),
+        ("burn-two-members",
+         owner_burn([(a, True), (b, True)],
+                    MULTISIG_CHECKED_BURN_OWNER_BURN_AMOUNT),
+         True, None, ("member_a", "member_b"),
+         after_owner_burn),
+        ("burn-checked-one-member",
+         owner_burn(
+             [(b, True)],
+             MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT,
+             checked=True),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_b",), after_owner_burn),
+        ("burn-checked-wrong-decimals",
+         owner_burn(
+             [(b, True), (c, True)],
+             MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT,
+             checked=True, decimals=wrong),
+         False, "the decimals byte does not match the "
+                "mint, though two members signed",
+         ("member_b", "member_c"), after_owner_burn),
+        ("burn-checked-over-balance",
+         owner_burn([(a, True), (c, True)],
+                    after_owner_burn["src_amount"] + 1,
+                    checked=True),
+         False, "amount exceeds the source balance, "
+                "though two members signed",
+         ("member_a", "member_c"), after_owner_burn),
+        ("burn-checked-two-members",
+         owner_burn(
+             [(b, True), (c, True)],
+             MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT,
+             checked=True),
+         True, None, ("member_b", "member_c"),
+         after_owner_burn_checked),
+        ("freeze-two-members",
+         freeze([(a, True), (c, True)]),
+         True, None, ("member_a", "member_c"), frozen),
+        ("mint-checked-to-frozen",
+         mint_checked([(a, True), (b, True)], refusal),
+         False, "the destination account is frozen",
+         ("member_a", "member_b"), frozen),
+        ("burn-checked-while-frozen",
+         owner_burn([(a, True), (b, True)], refusal,
+                    checked=True),
+         False, "the source account is frozen",
+         ("member_a", "member_b"), frozen),
+        ("thaw-two-members",
+         freeze([(b, True), (c, True)], thaw=True),
+         True, None, ("member_b", "member_c"),
+         after_owner_burn_checked),
+        ("mint-checked-other-two-members",
+         mint_checked([(b, True), (c, True)], refusal),
+         True, None, ("member_b", "member_c"), reminted),
+    ]
+
+
+def _multisig_checked_burn_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Checked variants and burns under a 2-of-3
+    multisig on the validator.
+
+    Setup creates a 355-byte multisig account, an
+    extension-free mint naming the multisig as both
+    mint and freeze authority, an empty source token
+    account owned by the multisig, and a destination
+    owned by a separate holder; two members mint the
+    destination's pre-existing balance in setup. The
+    multisig_checked_burn_cases sequence then runs
+    as signed transactions with the validator payer
+    as fee payer only; bytes and lamports of the
+    multisig, mint, source, and destination are read
+    back after every case and compared to the exact
+    modeled state, refusals included. Run for both
+    pinned token programs; the plain (non-ATA) token
+    accounts are 165 bytes under each, since the mint
+    carries no extensions. Burn under a multisig
+    delegate, approving a different delegate over a
+    set one, and mints carrying extensions are not
+    exercised here."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-checked-burn{suffix}-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role) for role in
+                  ("member_a", "member_b", "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    delegate = throwaway("delegate")
+    account_kps = {
+        role: throwaway(role)
+        for role in ("multisig", "mint", "src", "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              "src": behavior.ACCOUNT_LEN,
+              "dst": behavior.ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            token_program_id)])
+    send_step("initialize-mint", [payer], [(
+        token_key, [(mint, False, True)],
+        bytes([20, behavior.DECIMALS]) + multisig
+        + b"\x01" + multisig)])
+    for step, account, owner in (
+            ("initialize-src", src, multisig),
+            ("initialize-dst", dst, holder.pubkey)):
+        send_step(step, [payer], [(
+            token_key,
+            [(account, False, True), (mint, False, False)],
+            bytes([18]) + owner)])
+    send_step(
+        "mint-dst-amount",
+        [payer, member_kps["member_a"],
+         member_kps["member_b"]], [
+            multisig_mint_instruction(
+                mint, dst, multisig,
+                [(members[0], True), (members[1], True)],
+                MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE,
+                token_program_id)])
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": model["supply"],
+                "mint_authority": multisig,
+                "freeze_authority": multisig}),
+            "src": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": multisig,
+                "amount": model["src_amount"],
+                "delegate": delegate.pubkey
+                    if model["delegate"] else None,
+                "delegate_stale": delegate.pubkey
+                    if model["delegate_stale"] else None,
+                "state": model["src_state"],
+                "is_native": None,
+                "delegated_amount":
+                    model["delegated_amount"],
+                "close_authority": None}),
+            "dst": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": holder.pubkey,
+                "amount": model["dst_amount"],
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None}),
+        }
+
+    def modeled_lamports(model):
+        return dict(rents)
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        "multisig": multisig, "mint": mint, "src": src,
+        "dst": dst, "mallory": mallory.pubkey,
+        "delegate": delegate.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "delegate": delegate}
+    previous = snapshot()
+    pre_model = {"supply":
+                     MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE,
+                 "src_amount": 0,
+                 "dst_amount":
+                     MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE,
+                 "src_state": 1,
+                 "delegate": None, "delegated_amount": 0,
+                 "delegate_stale": None}
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_checked_burn_cases(
+                addresses, token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+    final = previous
+    final_model = rows[-1]["model"]
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; one 2-of-3 "
+                "multisig account is mint authority, "
+                "freeze authority, and source owner, so "
+                "MintToChecked, ApproveChecked, Burn, "
+                "and BurnChecked each need two distinct "
+                "member signatures, and the checked "
+                "forms also the mint's decimals byte. "
+                "The approved single-key delegate burns "
+                "within its delegated amount and clears "
+                "by burning the remainder checked; "
+                "owner burns drop the supply with the "
+                "source; frozen, the source refuses "
+                "MintToChecked in and BurnChecked out. "
+                "The fee payer is a separate key and "
+                "signs no case as a member. Burn under "
+                "a multisig delegate, approving a "
+                "different delegate over a set one, "
+                "and mints carrying extensions are not "
+                "exercised; not an audit",
+        "token_program_id": token_program_id,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "src_owner": chain.b58encode(multisig),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "holder_account": chain.b58encode(holder.pubkey),
+        "delegate_account": chain.b58encode(delegate.pubkey),
+        "minted_amount":
+            MULTISIG_CHECKED_BURN_MINTED_AMOUNT,
+        "approved_amount":
+            MULTISIG_CHECKED_BURN_APPROVED_AMOUNT,
+        "delegate_burn_amount":
+            MULTISIG_CHECKED_BURN_DELEGATE_BURN_AMOUNT,
+        "delegate_burn_checked_amount":
+            MULTISIG_CHECKED_BURN_DELEGATE_BURN_CHECKED_AMOUNT,
+        "owner_burn_amount":
+            MULTISIG_CHECKED_BURN_OWNER_BURN_AMOUNT,
+        "owner_burn_checked_amount":
+            MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT,
+        "src_amount_before": 0,
+        "dst_amount_before":
+            MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "delegate_after": final_model["delegate"],
+        "delegated_amount_after":
+            final_model["delegated_amount"],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "multisig_bytes_match":
+            final["multisig"][1]
+            == multisig_bytes(MULTISIG_M, members),
+        "mint_bytes_match":
+            final["mint"][1]
+            == modeled_state(final_model)["mint"],
+        "src_bytes_match":
+            final["src"][1]
+            == modeled_state(final_model)["src"],
+        "dst_bytes_match":
+            final["dst"][1] == modeled_state(final_model)["dst"],
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1])
+                        if final["mint"][1] else None,
+        "src_decoded": behavior.decode_account(final["src"][1])
+                       if final["src"][1] else None,
+        "dst_decoded": behavior.decode_account(final["dst"][1])
+                       if final["dst"][1] else None,
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"])
+        and leg["multisig_bytes_match"]
+        and leg["mint_bytes_match"]
+        and leg["src_bytes_match"]
+        and leg["dst_bytes_match"]
+        and final_model["delegate"] is None
+        and final_model["delegated_amount"] == 0
+        and final_model["src_state"] == 1
+        and final_model["supply"]
+            == final_model["src_amount"]
+            + final_model["dst_amount"])
+    return leg
+
+
+# --- pinned real Address Lookup Table leg -------------------------
+# Model of the lookup-table program's sampled surface. Table
+# account layout, modeled byte for byte: a 56-byte meta
+# (u32 discriminant 1, u64 deactivation slot, u64
+# last-extended slot, u8 last-extended start index, u8
+# authority tag, 32 authority bytes -- zeroed when frozen --
+# and 2 padding bytes), then the addresses, 32 bytes each,
+# in append order. Duplicates are appended verbatim: the
+# program does not deduplicate, sampled below. The table
+# address is the PDA of [authority, recent_slot] under the
+# program. Slot-stamped fields take the executing
+# transaction's slot, which the leg reads from
+# getTransaction, so the model stays exact instead of
+# range-checking a clock read. Refusals leave the modeled
+# bytes untouched. Combined-invalid inputs (two faults at
+# once) are not sampled, so the check order inside
+# lookup_table_apply is only asserted one fault at a time.
+LOOKUP_TABLE_META_LEN = 56
+LOOKUP_TABLE_NEVER_DEACTIVATED = 2 ** 64 - 1
+# Close is modeled as refused inside this many slots after
+# deactivation. The leg samples only the immediate refusal;
+# a successful close after the cooldown, and the exact
+# boundary, are not exercised.
+LOOKUP_TABLE_CLOSE_COOLDOWN_SLOTS = 512
+
+
+def lookup_table_address(authority_pubkey, recent_slot):
+    """Canonical table address: PDA of [authority,
+    recent_slot as u64 LE] under the lookup-table program."""
+    return find_program_address(
+        [authority_pubkey, struct.pack("<Q", recent_slot)],
+        chain.b58decode(LOOKUP_TABLE_PROGRAM_ID))
+
+
+def lookup_table_absent_state():
+    return {"exists": False, "authority": None, "addresses": (),
+            "deactivation_slot": LOOKUP_TABLE_NEVER_DEACTIVATED,
+            "last_extended_slot": 0,
+            "last_extended_slot_start_index": 0}
+
+
+def lookup_table_bytes(state):
+    """Exact modeled table account bytes, or None when the
+    model says no account exists. Pure."""
+    if not state["exists"]:
+        return None
+    authority = state["authority"]
+    return (struct.pack(
+                "<IQQBB", 1, state["deactivation_slot"],
+                state["last_extended_slot"],
+                state["last_extended_slot_start_index"],
+                1 if authority is not None else 0)
+            + (authority if authority is not None else bytes(32))
+            + bytes(2)
+            + b"".join(state["addresses"]))
+
+
+def lookup_table_decode(data):
+    """Table account bytes -> fields. Pure; raises ValueError
+    on a shape the model cannot produce."""
+    if data is None or len(data) < LOOKUP_TABLE_META_LEN \
+            or (len(data) - LOOKUP_TABLE_META_LEN) % 32:
+        raise ValueError("not a lookup table account shape")
+    disc, deactivation, last_extended = struct.unpack_from(
+        "<IQQ", data, 0)
+    if disc != 1:
+        raise ValueError(f"lookup table discriminant {disc}")
+    authority = data[22:54] if data[21] else None
+    return {
+        "deactivation_slot": deactivation,
+        "last_extended_slot": last_extended,
+        "last_extended_slot_start_index": data[20],
+        "authority": chain.b58encode(authority)
+                     if authority is not None else None,
+        "addresses": [
+            chain.b58encode(data[56 + 32 * i:56 + 32 * (i + 1)])
+            for i in range((len(data) - 56) // 32)],
+    }
+
+
+# v0 execution leg helpers (same program/layout as above).
+ALT_PROGRAM_ID = LOOKUP_TABLE_PROGRAM_ID
+ALT_META_LEN = LOOKUP_TABLE_META_LEN
+_ALT_ACTIVE = LOOKUP_TABLE_NEVER_DEACTIVATED
+
+
+def create_lookup_table_instruction(table_pubkey,
+                                    authority_pubkey,
+                                    payer_pubkey, recent_slot,
+                                    bump):
+    return (chain.b58decode(ALT_PROGRAM_ID),
+            [(table_pubkey, False, True),
+             (authority_pubkey, True, False),
+             (payer_pubkey, True, True),
+             (chain.b58decode(SYSTEM_PROGRAM), False, False)],
+            struct.pack("<IQB", 0, recent_slot, bump))
+
+
+def extend_lookup_table_instruction(table_pubkey,
+                                    authority_pubkey,
+                                    payer_pubkey, addresses):
+    return (chain.b58decode(ALT_PROGRAM_ID),
+            [(table_pubkey, False, True),
+             (authority_pubkey, True, False),
+             (payer_pubkey, True, True),
+             (chain.b58decode(SYSTEM_PROGRAM), False, False)],
+            struct.pack("<IQ", 2, len(addresses))
+            + b"".join(addresses))
+
+
+def freeze_lookup_table_instruction(table_pubkey,
+                                    authority_pubkey):
+    return (chain.b58decode(ALT_PROGRAM_ID),
+            [(table_pubkey, False, True),
+             (authority_pubkey, True, False)],
+            struct.pack("<I", 1))
+
+
+def parse_lookup_table(data):
+    """Table account bytes -> metadata + addresses. Pure.
+    Raises ValueError on a length the layout cannot produce,
+    so a truncated or padded read fails instead of parsing
+    as a shorter table."""
+    if data is None or len(data) < ALT_META_LEN \
+            or (len(data) - ALT_META_LEN) % 32:
+        raise ValueError(
+            f"lookup table data length "
+            f"{None if data is None else len(data)} is not "
+            f"{ALT_META_LEN} + 32*n")
+    state_type, deactivation_slot, last_extended_slot = \
+        struct.unpack_from("<IQQ", data, 0)
+    authority = None
+    if data[21]:
+        authority = chain.b58encode(data[22:54])
+    return {
+        "state_type": state_type,
+        "deactivation_slot": deactivation_slot,
+        "active": deactivation_slot == _ALT_ACTIVE,
+        "last_extended_slot": last_extended_slot,
+        "last_extended_start_index": data[20],
+        "authority": authority,
+        "addresses": [
+            chain.b58encode(data[ALT_META_LEN + 32 * i:
+                                 ALT_META_LEN + 32 * (i + 1)])
+            for i in range((len(data) - ALT_META_LEN) // 32)],
+        "data_len": len(data),
+    }
+
+
+def lookup_table_apply(state, op, claimed_authority,
+                       authority_is_signer, execution_slot,
+                       addresses=(), recent_slot=None, bump=None,
+                       table_address=None,
+                       has_payer_accounts=True):
+    """One modeled instruction against a table state. Pure.
+
+    Returns {ok, error_kind, state, cpi_depth,
+    inner_program_ids}: the state after the instruction
+    (unchanged on refusal), and the CPI shape the logs must
+    show -- a successful create/extend CPIs into the System
+    program at depth 2 (account creation / rent top-up),
+    everything else stays at depth 1. The create authority
+    need not sign (the payer does); every other instruction
+    requires the authority's signature. Error kinds are the
+    program's, compared exactly by the leg. A wrong-bump
+    create splits two ways, both modeled: if the seeds with
+    the supplied bump hash on-curve, derivation itself
+    fails with the program's custom error 1 (reported as
+    "Custom" by instruction_error_kind); if they hash
+    off-curve to some other address, the table-address
+    mismatch is InvalidArgument."""
+    def refused(kind):
+        return {"ok": False, "error_kind": kind, "state": state,
+                "cpi_depth": 1, "inner_program_ids": []}
+
+    def accepted(new_state, cpi_depth=1):
+        return {"ok": True, "error_kind": None,
+                "state": new_state, "cpi_depth": cpi_depth,
+                "inner_program_ids": [SYSTEM_PROGRAM]
+                if cpi_depth == 2 else []}
+
+    if op == "create":
+        candidate = hashlib.sha256(
+            claimed_authority
+            + struct.pack("<Q", recent_slot)
+            + bytes([bump])
+            + chain.b58decode(LOOKUP_TABLE_PROGRAM_ID)
+            + b"ProgramDerivedAddress").digest()
+        if _is_on_curve(candidate):
+            return refused("Custom")
+        if candidate != table_address:
+            return refused("InvalidArgument")
+        if recent_slot > execution_slot:
+            return refused("InvalidInstructionData")
+        if state["exists"]:
+            # Re-create of a live table is a no-op success,
+            # not a refusal and not a reset.
+            return accepted(state)
+        return accepted(
+            {"exists": True, "authority": claimed_authority,
+             "addresses": (),
+             "deactivation_slot":
+                 LOOKUP_TABLE_NEVER_DEACTIVATED,
+             "last_extended_slot": 0,
+             "last_extended_slot_start_index": 0},
+            cpi_depth=2)
+    if not authority_is_signer:
+        return refused("MissingRequiredSignature")
+    if state["authority"] is None:
+        # Frozen (or absent): immutable to every instruction.
+        return refused("Immutable")
+    if claimed_authority != state["authority"]:
+        return refused("IncorrectAuthority")
+    deactivated = state["deactivation_slot"] \
+        != LOOKUP_TABLE_NEVER_DEACTIVATED
+    if op == "extend":
+        if not addresses:
+            return refused("InvalidInstructionData")
+        if deactivated:
+            return refused("InvalidArgument")
+        if not has_payer_accounts:
+            # Sampled with the table at exact rent exemption,
+            # so the extend needs the payer/system accounts
+            # for the rent top-up. Omitting them with a
+            # lamport surplus already in the table is not
+            # sampled.
+            return refused("NotEnoughAccountKeys")
+        start = state["last_extended_slot_start_index"] \
+            if execution_slot == state["last_extended_slot"] \
+            else len(state["addresses"])
+        return accepted(
+            {**state,
+             "addresses": state["addresses"] + tuple(addresses),
+             "last_extended_slot": execution_slot,
+             "last_extended_slot_start_index": start},
+            cpi_depth=2)
+    if op == "freeze":
+        if deactivated:
+            return refused("InvalidArgument")
+        return accepted({**state, "authority": None})
+    if op == "deactivate":
+        if deactivated:
+            return refused("InvalidArgument")
+        return accepted({**state,
+                         "deactivation_slot": execution_slot})
+    if op == "close":
+        if not deactivated or execution_slot \
+                - state["deactivation_slot"] \
+                <= LOOKUP_TABLE_CLOSE_COOLDOWN_SLOTS:
+            return refused("InvalidArgument")
+        return accepted(lookup_table_absent_state())
+    raise ValueError(f"unknown lookup table op {op!r}")
+
+
+def lookup_table_cases(payer_pubkey, mallory_pubkey,
+                       recent_slot):
+    """The 27 sampled instructions. Pure.
+
+    Returns (rows, tables, addresses): tables maps a role to
+    (address, bump, recent_slot); addresses holds the three
+    deterministic throwaway addresses the extends append
+    (table entries need not be live accounts). Each row is
+    {name, instruction, table, data, accounts, signers,
+    model}: accounts are (role, signer, writable) over
+    payer/mallory/table roles/system, signers the roles that
+    sign besides the fee payer, and model the kwargs
+    lookup_table_apply is driven with at the executing
+    transaction's slot. Expected outcomes come from the
+    model, never hand-written per row. Table A is the
+    payer's and ends deactivated; table B is mallory's,
+    created without her signature, and ends frozen."""
+    future_slot = recent_slot + 100_000
+    tables = {}
+    for role, authority, slot in (
+            ("table_a", payer_pubkey, recent_slot),
+            ("table_b", mallory_pubkey, recent_slot),
+            ("table_future", payer_pubkey, future_slot)):
+        address, bump = lookup_table_address(authority, slot)
+        tables[role] = (address, bump, slot)
+    addresses = {
+        name: hashlib.sha256(
+            f"meridian lookup table address {name}"
+            .encode()).digest()
+        for name in ("x", "y", "z")}
+    x, y, z = (addresses[name] for name in ("x", "y", "z"))
+    pubkeys = {"payer": payer_pubkey, "mallory": mallory_pubkey}
+
+    def row(name, instruction, table, data, accounts, signers,
+            **model):
+        return {"name": name, "instruction": instruction,
+                "table": table, "data": data,
+                "accounts": accounts, "signers": signers,
+                "model": model}
+
+    def create_row(name, table, authority_role,
+                   authority_signer=True, bump_delta=0):
+        address, bump, slot = tables[table]
+        bump = (bump + bump_delta) % 256
+        return row(
+            name, "CreateLookupTable", table,
+            struct.pack("<IQB", 0, slot, bump),
+            [(table, False, True),
+             (authority_role, authority_signer, False),
+             ("payer", True, True), ("system", False, False)],
+            [authority_role] if authority_signer
+            and authority_role != "payer" else [],
+            op="create",
+            claimed_authority=pubkeys[authority_role],
+            authority_is_signer=authority_signer,
+            recent_slot=slot, bump=bump, table_address=address)
+
+    def extend_row(name, table, authority_role, new_addresses,
+                   authority_signer=True,
+                   has_payer_accounts=True):
+        accounts = [(table, False, True),
+                    (authority_role, authority_signer, False)]
+        if has_payer_accounts:
+            accounts += [("payer", True, True),
+                         ("system", False, False)]
+        return row(
+            name, "ExtendLookupTable", table,
+            struct.pack("<IQ", 2, len(new_addresses))
+            + b"".join(new_addresses),
+            accounts,
+            [authority_role] if authority_signer
+            and authority_role != "payer" else [],
+            op="extend",
+            claimed_authority=pubkeys[authority_role],
+            authority_is_signer=authority_signer,
+            addresses=tuple(new_addresses),
+            has_payer_accounts=has_payer_accounts)
+
+    def simple_row(name, instruction, variant, table,
+                   authority_role, authority_signer=True,
+                   recipient=False):
+        accounts = [(table, False, True),
+                    (authority_role, authority_signer, False)]
+        if recipient:
+            accounts.append(("payer", False, True))
+        return row(
+            name, instruction, table,
+            struct.pack("<I", variant), accounts,
+            [authority_role] if authority_signer
+            and authority_role != "payer" else [],
+            op=instruction.replace("LookupTable", "").lower(),
+            claimed_authority=pubkeys[authority_role],
+            authority_is_signer=authority_signer)
+
+    rows = [
+        create_row("create_wrong_bump", "table_a", "payer",
+                   bump_delta=1),
+        create_row("create", "table_a", "payer"),
+        create_row("create_again", "table_a", "payer"),
+        extend_row("extend_wrong_authority", "table_a",
+                   "mallory", [x]),
+        extend_row("extend_empty", "table_a", "payer", []),
+        extend_row("extend_without_payer_accounts", "table_a",
+                   "payer", [x], has_payer_accounts=False),
+        extend_row("extend_xy", "table_a", "payer", [x, y]),
+        extend_row("extend_duplicate_x", "table_a", "payer",
+                   [x]),
+        simple_row("close_before_deactivate",
+                   "CloseLookupTable", 4, "table_a", "payer",
+                   recipient=True),
+        simple_row("close_wrong_authority",
+                   "CloseLookupTable", 4, "table_a", "mallory",
+                   recipient=True),
+        simple_row("deactivate_wrong_authority",
+                   "DeactivateLookupTable", 3, "table_a",
+                   "mallory"),
+        simple_row("deactivate", "DeactivateLookupTable", 3,
+                   "table_a", "payer"),
+        simple_row("deactivate_again",
+                   "DeactivateLookupTable", 3, "table_a",
+                   "payer"),
+        extend_row("extend_after_deactivate", "table_a",
+                   "payer", [z]),
+        simple_row("freeze_after_deactivate",
+                   "FreezeLookupTable", 1, "table_a", "payer"),
+        simple_row("close_immediately_after_deactivate",
+                   "CloseLookupTable", 4, "table_a", "payer",
+                   recipient=True),
+        create_row("create_future_slot", "table_future",
+                   "payer"),
+        create_row("create_b_unsigned_authority", "table_b",
+                   "mallory", authority_signer=False),
+        extend_row("extend_b_unsigned_authority", "table_b",
+                   "mallory", [x], authority_signer=False),
+        extend_row("extend_b_xy", "table_b", "mallory",
+                   [x, y]),
+        simple_row("freeze_b_wrong_authority",
+                   "FreezeLookupTable", 1, "table_b", "payer"),
+        simple_row("freeze_b_unsigned_authority",
+                   "FreezeLookupTable", 1, "table_b", "mallory",
+                   authority_signer=False),
+        simple_row("freeze_b", "FreezeLookupTable", 1,
+                   "table_b", "mallory"),
+        simple_row("freeze_b_again", "FreezeLookupTable", 1,
+                   "table_b", "mallory"),
+        extend_row("extend_frozen_b", "table_b", "mallory",
+                   [z]),
+        simple_row("deactivate_frozen_b",
+                   "DeactivateLookupTable", 3, "table_b",
+                   "mallory"),
+        simple_row("close_frozen_b", "CloseLookupTable", 4,
+                   "table_b", "mallory", recipient=True),
+    ]
+    return rows, tables, addresses
+
+
+def _read_account_full(url, pubkey):
+    """(lamports, owner, data) at processed commitment, or
+    (0, None, None) when absent/closed."""
+    value = _rpc(url, "getAccountInfo", [
+        chain.b58encode(pubkey),
+        {"encoding": "base64", "commitment": "processed"}])["value"]
+    if value is None or value["lamports"] == 0:
+        return 0, None, None
+    return (value["lamports"], value["owner"],
+            base64.b64decode(value["data"][0]))
+
+
+def _lookup_table_leg(url, payer):
+    """Execute the preloaded pinned Address Lookup Table ELF
+    through the 27-case model, exact table bytes, owner, and
+    rent lamports read back after every case.
+
+    Preload happens at validator start (see run()); this leg
+    only sends transactions and reads state back. The payer
+    is table A's authority and pays every fee and rent;
+    mallory is table B's authority and the wrong-authority
+    signer. Slot-stamped model fields use each
+    transaction's slot from getTransaction."""
+    alt_key = chain.b58decode(LOOKUP_TABLE_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    mallory = Keypair()
+    sig, status = _send(url, payer, [payer], [(
+        system_key,
+        [(payer.pubkey, True, True),
+         (mallory.pubkey, False, True)],
+        struct.pack("<IQ", 2, 100_000_000))])
+    setup = [{"step": "fund-mallory", "sig": sig,
+              "err": status.get("err")}]
+    recent_slot = _rpc(url, "getSlot",
+                       [{"commitment": "processed"}])
+    rows, tables, addresses = lookup_table_cases(
+        payer.pubkey, mallory.pubkey, recent_slot)
+    roles = {"payer": payer.pubkey, "mallory": mallory.pubkey,
+             "system": system_key}
+    roles.update({role: address for role, (address, _b, _s)
+                  in tables.items()})
+    keypairs = {"payer": payer, "mallory": mallory}
+    states = {role: lookup_table_absent_state()
+              for role in tables}
+    rent_by_len = {}
+
+    def expected_lamports(model_bytes):
+        if model_bytes is None:
+            return 0
+        if len(model_bytes) not in rent_by_len:
+            rent_by_len[len(model_bytes)] = _rpc(
+                url, "getMinimumBalanceForRentExemption",
+                [len(model_bytes)])
+        return rent_by_len[len(model_bytes)]
+
+    case_rows = []
+    for case in rows:
+        resolved = [(roles[role], signer, writable)
+                    for role, signer, writable
+                    in case["accounts"]]
+        signers = [payer] + [keypairs[role]
+                             for role in case["signers"]]
+        slot_before = _rpc(url, "getSlot",
+                           [{"commitment": "processed"}])
+        sig, status = _send(url, payer, signers,
+                            [(alt_key, resolved,
+                              case["data"])])
+        err = status.get("err")
+        evidence = _tx_evidence(url, sig)
+        execution_slot = evidence["slot"] \
+            if evidence["available"] else slot_before
+        model = lookup_table_apply(
+            states[case["table"]],
+            execution_slot=execution_slot, **case["model"])
+        states[case["table"]] = model["state"]
+        model_bytes = lookup_table_bytes(model["state"])
+        lamports, owner, actual = _read_account_full(
+            url, roles[case["table"]])
+        state_match = actual == model_bytes
+        lamports_match = lamports \
+            == expected_lamports(model_bytes)
+        owner_match = owner == (
+            LOOKUP_TABLE_PROGRAM_ID
+            if model_bytes is not None else None)
+        cpi = evidence["cpi"]
+        cpi_match = cpi["max_depth"] == model["cpi_depth"] \
+            and cpi["inner_program_ids"] \
+            == model["inner_program_ids"]
+        case_rows.append({
+            "name": case["name"],
+            "instruction": case["instruction"],
+            "table": case["table"],
+            "expect_ok": model["ok"],
+            "expect_error_kind": model["error_kind"],
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "execution_slot": execution_slot,
+            "state_match": state_match,
+            "lamports_match": lamports_match,
+            "owner_match": owner_match,
+            "cpi_match": cpi_match,
+            "model_sha256": None if model_bytes is None
+                            else hashlib.sha256(
+                                model_bytes).hexdigest(),
+            "actual_sha256": None if actual is None
+                             else hashlib.sha256(
+                                 actual).hexdigest(),
+            "account_data_len": None if actual is None
+                                else len(actual),
+            "account_lamports": lamports,
+            "expected_lamports":
+                expected_lamports(model_bytes),
+            "agree": (err is None) == model["ok"]
+                     and instruction_error_kind(err)
+                     == model["error_kind"]
+                     and state_match and lamports_match
+                     and owner_match and cpi_match
+                     and evidence["available"]
+                     and (evidence["compute_units"] or 0) > 0,
+            "evidence": evidence,
+        })
+    finals = {}
+    for role in ("table_a", "table_b"):
+        lamports, owner, data = _read_account_full(
+            url, roles[role])
+        address, bump, slot = tables[role]
+        finals[role] = {
+            "address": chain.b58encode(address),
+            "bump": bump,
+            "recent_slot": slot,
+            "owner": owner,
+            "lamports": lamports,
+            "decoded": lookup_table_decode(data)
+                       if data is not None else None,
+        }
+    leg = _preloaded_readback(
+        url, LOOKUP_TABLE_PROGRAM_ID, LOOKUP_TABLE_FIXTURE,
+        LOOKUP_TABLE_ELF_SHA256,
+        "local validator pinned Address Lookup Table "
+        "(preload)")
+    leg.update({
+        "note": "preloaded into genesis state at the "
+                "canonical id, not deployed through the "
+                "upgradeable loader: the ELF is sBPF v0 and "
+                "the current upgradeable loader refuses "
+                "pre-v3 deploys. On mainnet the program "
+                "sits under the upgradeable loader with no "
+                "upgrade authority (receipt address-lookup-"
+                "table-2026-12-26), so the local authority "
+                "read agrees on none while the loader "
+                "wrapping is the preload's, not mainnet's. "
+                "Sampled: create/extend/freeze/deactivate "
+                "and the refusal shapes in the case list, "
+                "duplicate addresses appended verbatim, "
+                "re-create as a no-op, create without the "
+                "authority's signature. Not exercised: "
+                "close after the deactivation cooldown "
+                "(only the immediate refusal), the "
+                "256-address cap, extend without payer "
+                "accounts when the table already holds a "
+                "lamport surplus, combined-invalid inputs, "
+                "and v0 transactions resolving accounts "
+                "through a table; not an audit",
+        "recent_slot": recent_slot,
+        "setup": setup,
+        "addresses": {name: chain.b58encode(pubkey)
+                      for name, pubkey in addresses.items()},
+        "cases": case_rows,
+        "table_a": finals["table_a"],
+        "table_b": finals["table_b"],
+        "all_agree": all(s["err"] is None for s in setup)
+                     and all(r["agree"] for r in case_rows),
+    })
+    return leg
+
+
+def _v0_lookup_leg(url, payer):
+    """Create, extend, and freeze a real lookup table, then
+    execute the pinned SPL Token and Memo programs in one v0
+    transaction whose token source/destination resolve as
+    writable lookup entries and whose mint resolves as a
+    readonly one.
+
+    The token accounts are this leg's own (fresh mint, src
+    funded by MintTo, empty dst), so the v0 transfer's exact
+    before/after account bytes are predictable through
+    behavior.encode_account. Refusals: extension signed by
+    the wrong authority and extension after freeze land and
+    error with the table bytes unchanged; a v0 transaction
+    naming a lookup index past the end of the table is
+    refused at send time and never lands, with the token
+    bytes unchanged. Deactivation/close are not exercised
+    (a deactivated table stays usable through its cooldown,
+    so no same-run refusal could evidence them)."""
+    token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+    memo_key = chain.b58decode(memo_bridge.MEMO_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    mallory = Keypair()
+    mint_kp, src_kp, dst_kp = Keypair(), Keypair(), Keypair()
+    decimals = behavior.DECIMALS
+    minted, moved = 1_000_000, 250_000
+
+    def account_bytes(amount):
+        return behavior.encode_account({
+            "initialized": True, "mint": mint_kp.pubkey,
+            "owner": payer.pubkey, "amount": amount,
+            "delegate": None, "state": 1, "is_native": None,
+            "delegated_amount": 0, "close_authority": None})
+
+    # Token setup over legacy transactions: create and
+    # initialize the mint and both accounts, mint to src.
+    setup = []
+    for label, kp, space in (
+            ("create-mint", mint_kp, behavior.MINT_LEN),
+            ("create-src", src_kp, behavior.ACCOUNT_LEN),
+            ("create-dst", dst_kp, behavior.ACCOUNT_LEN)):
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [space])
+        sig, status = _send(url, payer, [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, space) + token_key)])
+        setup.append({"step": label, "sig": sig,
+                      "err": status.get("err")})
+    for label, accounts, data in (
+            ("initialize-mint",
+             [(mint_kp.pubkey, False, True)],
+             bytes([20, decimals]) + payer.pubkey
+             + b"\x01" + payer.pubkey),
+            ("initialize-src",
+             [(src_kp.pubkey, False, True),
+              (mint_kp.pubkey, False, False)],
+             bytes([18]) + payer.pubkey),
+            ("initialize-dst",
+             [(dst_kp.pubkey, False, True),
+              (mint_kp.pubkey, False, False)],
+             bytes([18]) + payer.pubkey),
+            ("mint-to-src",
+             [(mint_kp.pubkey, False, True),
+              (src_kp.pubkey, False, True),
+              (payer.pubkey, True, False)],
+             bytes([7]) + struct.pack("<Q", minted))):
+        sig, status = _send(url, payer, [payer],
+                            [(token_key, accounts, data)])
+        setup.append({"step": label, "sig": sig,
+                      "err": status.get("err")})
+    _lamports, src_before = _read_account(url, src_kp.pubkey)
+    _lamports, dst_before = _read_account(url, dst_kp.pubkey)
+
+    # Table lifecycle. recent_slot must be in the slot-hash
+    # history when the create lands; the current processed
+    # slot is, and the PDA is derived from it.
+    recent_slot = _rpc(url, "getSlot",
+                       [{"commitment": "processed"}])
+    table_pubkey, bump = lookup_table_address(
+        payer.pubkey, recent_slot)
+    table_address = chain.b58encode(table_pubkey)
+    addresses = [src_kp.pubkey, dst_kp.pubkey, mint_kp.pubkey]
+    steps = []
+
+    def table_state():
+        value = _rpc(url, "getAccountInfo", [table_address, {
+            "encoding": "base64",
+            "commitment": "processed"}])["value"]
+        if value is None:
+            return None, None, None
+        data = base64.b64decode(value["data"][0])
+        return value, data, parse_lookup_table(data)
+
+    sig, status = _send(url, payer, [payer], [
+        create_lookup_table_instruction(
+            table_pubkey, payer.pubkey, payer.pubkey,
+            recent_slot, bump)])
+    value, created_data, created = table_state()
+    steps.append({"step": "createLookupTable", "sig": sig,
+                  "err": status.get("err"),
+                  "evidence": _tx_evidence(url, sig)})
+    # Wrong authority cannot extend, even with the real
+    # payer paying: landed, refused, bytes unchanged.
+    sig, status = _send(url, payer, [payer, mallory], [
+        extend_lookup_table_instruction(
+            table_pubkey, mallory.pubkey, payer.pubkey,
+            addresses)])
+    _value, after_wrong_authority, _parsed = table_state()
+    steps.append({
+        "step": "extendWrongAuthority", "sig": sig,
+        "err": status.get("err"),
+        "error_kind": instruction_error_kind(
+            status.get("err")),
+        "unchanged": after_wrong_authority == created_data,
+        "evidence": _tx_evidence(url, sig)})
+    sig, status = _send(url, payer, [payer], [
+        extend_lookup_table_instruction(
+            table_pubkey, payer.pubkey, payer.pubkey,
+            addresses)])
+    _value, _extended_data, extended = table_state()
+    steps.append({"step": "extendLookupTable", "sig": sig,
+                  "err": status.get("err"),
+                  "evidence": _tx_evidence(url, sig)})
+    # Addresses extended in a slot are usable from the next
+    # slot on; wait until the processed slot passes the
+    # extension slot before freezing and spending through
+    # the table, so the v0 leg is not racing activation.
+    activation_slot = None
+    for _ in range(60):
+        slot = _rpc(url, "getSlot",
+                    [{"commitment": "processed"}])
+        if extended and slot > extended["last_extended_slot"]:
+            activation_slot = slot
+            break
+        time.sleep(0.5)
+    sig, status = _send(url, payer, [payer], [
+        freeze_lookup_table_instruction(
+            table_pubkey, payer.pubkey)])
+    _value, frozen_data, frozen = table_state()
+    steps.append({"step": "freezeLookupTable", "sig": sig,
+                  "err": status.get("err"),
+                  "evidence": _tx_evidence(url, sig)})
+
+    # The v0 transaction: TransferChecked on the pinned SPL
+    # Token ELF with src/dst writable through the table and
+    # the mint readonly through it, plus a Memo instruction
+    # in the same transaction. Program ids and the payer
+    # signer are static keys, as sanitization requires.
+    lookups = [(table_pubkey,
+                [(0, src_kp.pubkey), (1, dst_kp.pubkey)],
+                [(2, mint_kp.pubkey)])]
+    instructions = [
+        (token_key,
+         [(src_kp.pubkey, False, True),
+          (mint_kp.pubkey, False, False),
+          (dst_kp.pubkey, False, True),
+          (payer.pubkey, True, False)],
+         bytes([12]) + struct.pack("<Q", moved)
+         + bytes([decimals])),
+        (memo_key, [(payer.pubkey, True, False)],
+         b"v0 lookup transfer"),
+    ]
+    sig, status = _send_v0(url, payer, [payer], instructions,
+                           lookups)
+    v0_evidence = _tx_evidence(url, sig)
+    _lamports, src_after = _read_account(url, src_kp.pubkey)
+    _lamports, dst_after = _read_account(url, dst_kp.pubkey)
+    loaded = v0_evidence.get("loaded_addresses") or {}
+    steps.append({"step": "v0TransferCheckedAndMemo",
+                  "sig": sig, "err": status.get("err"),
+                  "evidence": v0_evidence})
+
+    # Frozen means frozen: extension now lands and errors,
+    # table bytes unchanged.
+    sig, status = _send(url, payer, [payer], [
+        extend_lookup_table_instruction(
+            table_pubkey, payer.pubkey, payer.pubkey,
+            [mallory.pubkey])])
+    _value, after_frozen_extend, _parsed = table_state()
+    steps.append({
+        "step": "extendAfterFreeze", "sig": sig,
+        "err": status.get("err"),
+        "error_kind": instruction_error_kind(
+            status.get("err")),
+        "unchanged": after_frozen_extend == frozen_data,
+        "evidence": _tx_evidence(url, sig)})
+
+    # An index past the end of the table never lands: the
+    # send itself is refused, and the token bytes the
+    # transaction would have moved are unchanged.
+    oor_rejected = None
+    try:
+        _send_v0(url, payer, [payer], instructions,
+                 [(table_pubkey,
+                   [(0, src_kp.pubkey), (9, dst_kp.pubkey)],
+                   [(2, mint_kp.pubkey)])])
+    except RuntimeError as exc:
+        oor_rejected = str(exc)
+    _lamports, src_final = _read_account(url, src_kp.pubkey)
+    _lamports, dst_final = _read_account(url, dst_kp.pubkey)
+    _value, table_final_data, table_final = table_state()
+
+    expected_addresses = [chain.b58encode(a) for a in addresses]
+    return {
+        "program_id": ALT_PROGRAM_ID,
+        "note": "native runtime program at its canonical "
+                "id, created/extended/frozen on the local "
+                "validator; no ELF is preloaded or pinned "
+                "for it. The v0 transaction executes the "
+                "pinned SPL Token and Memo bytes with "
+                "src/dst resolved writable and the mint "
+                "readonly through the frozen table; program "
+                "ids and the signer are static keys, as v0 "
+                "sanitization requires. Deactivation and "
+                "close are not exercised: a deactivated "
+                "table stays usable through its cooldown, "
+                "so a same-run refusal would not evidence "
+                "them. One table, three addresses, one v0 "
+                "shape; not an audit",
+        "table_address": table_address,
+        "table_bump": bump,
+        "recent_slot": recent_slot,
+        "activation_slot": activation_slot,
+        "setup": setup,
+        "steps": steps,
+        "created": created,
+        "extended": extended,
+        "frozen": frozen,
+        "final": table_final,
+        "table_owner": (value or {}).get("owner"),
+        "expected_addresses": expected_addresses,
+        "mint": mint_kp.address,
+        "src": src_kp.address,
+        "dst": dst_kp.address,
+        "minted": minted,
+        "moved": moved,
+        "src_amount_before": behavior.decode_account(
+            src_before)["amount"] if src_before else None,
+        "dst_amount_before": behavior.decode_account(
+            dst_before)["amount"] if dst_before else None,
+        "src_amount_after": behavior.decode_account(
+            src_after)["amount"] if src_after else None,
+        "dst_amount_after": behavior.decode_account(
+            dst_after)["amount"] if dst_after else None,
+        "token_bytes_match": (
+            src_before == account_bytes(minted)
+            and dst_before == account_bytes(0)
+            and src_after == account_bytes(minted - moved)
+            and dst_after == account_bytes(moved)),
+        "v0_version": v0_evidence.get("version"),
+        "loaded_addresses": loaded,
+        "loaded_match": (
+            loaded.get("writable")
+            == [src_kp.address, dst_kp.address]
+            and loaded.get("readonly") == [mint_kp.address]),
+        "out_of_range_index": 9,
+        "out_of_range_rejected": oor_rejected,
+        "unchanged_after_out_of_range": (
+            oor_rejected is not None
+            and src_final == src_after
+            and dst_final == dst_after
+            and table_final_data == frozen_data),
+        "all_agree": bool(
+            all(s["err"] is None for s in setup)
+            and [s["err"] is None for s in steps]
+            == [True, False, True, True, True, False]
+            and steps[1]["unchanged"]
+            and steps[5]["unchanged"]
+            and created is not None
+            and created["state_type"] == 1
+            and created["active"]
+            and created["authority"] == payer.address
+            and created["addresses"] == []
+            and created["data_len"] == ALT_META_LEN
+            and extended is not None
+            and extended["addresses"] == expected_addresses
+            and extended["authority"] == payer.address
+            and extended["last_extended_start_index"] == 0
+            and extended["data_len"]
+            == ALT_META_LEN + 32 * len(addresses)
+            and activation_slot is not None
+            and frozen is not None
+            and frozen["authority"] is None
+            and frozen["active"]
+            and frozen["addresses"] == expected_addresses
+            and (value or {}).get("owner") == ALT_PROGRAM_ID
+            and src_before == account_bytes(minted)
+            and dst_before == account_bytes(0)
+            and src_after == account_bytes(minted - moved)
+            and dst_after == account_bytes(moved)
+            and v0_evidence.get("version") == 0
+            and loaded.get("writable")
+            == [src_kp.address, dst_kp.address]
+            and loaded.get("readonly") == [mint_kp.address]
+            and oor_rejected is not None
+            and src_final == src_after
+            and dst_final == dst_after
+            and table_final_data == frozen_data),
+    }
 
 
 def _tx_evidence(url, sig, tries=20):
@@ -1380,6 +6345,23 @@ def _send(url, fee_payer, signers, instructions):
         [{"commitment": "processed"}])["value"]["blockhash"])
     tx = build_transaction(fee_payer, signers, instructions,
                            blockhash)
+    sig = _rpc(url, "sendTransaction",
+               [base64.b64encode(tx).decode(),
+                {"encoding": "base64", "skipPreflight": True,
+                 "preflightCommitment": "processed"}])
+    return sig, _confirm(url, sig)
+
+
+def _send_v0(url, fee_payer, signers, instructions, lookups):
+    """Send a v0 transaction; same confirmation path as
+    _send. A lookup index the table does not contain is
+    refused by the RPC send itself (RuntimeError from
+    chain.rpc), before any signature exists to confirm."""
+    blockhash = chain.b58decode(_rpc(
+        url, "getLatestBlockhash",
+        [{"commitment": "processed"}])["value"]["blockhash"])
+    tx = build_v0_transaction(fee_payer, signers, instructions,
+                              lookups, blockhash)
     sig = _rpc(url, "sendTransaction",
                [base64.b64encode(tx).decode(),
                 {"encoding": "base64", "skipPreflight": True,
@@ -1508,8 +6490,9 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                    "--gossip-port", str(gossip_port),
                    "--account", payer.address,
                    str(tmp / "payer-account.json")]
-            # Genesis preload of the pinned Memo, token, and
-            # Associated Token bytes at their canonical ids,
+            # Genesis preload of the pinned Memo, token,
+            # Associated Token, and Address Lookup Table
+            # bytes at their canonical ids,
             # upgrades disabled; the upgradeable loader
             # refuses these v0 ELFs.
             for _label, program_id, fixture, _pin in \
@@ -1866,12 +6849,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                         "not a permanent interface promise",
             }
             # Pinned real Memo, SPL Token, SPL Token-2022,
-            # and Associated Token ELFs, preloaded at their
-            # canonical ids at validator start, executed and
-            # tied back. Each ATA leg creates the associated
-            # account for the mint its token leg initialized,
-            # so its CPI into that token program runs against
-            # live token state.
+            # Associated Token, and Address Lookup Table
+            # ELFs, preloaded at their canonical ids at
+            # validator start, executed and tied back. Each
+            # ATA leg creates the associated account for the
+            # mint its token leg initialized, so its CPI into
+            # that token program runs against live token
+            # state.
             preload = (
                 "surfpool surfnet_setAccount cheatcode"
                 if backend == "surfpool" else
@@ -1903,6 +6887,59 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 url, payer, mint_2022_pubkey,
                 behavior.TOKEN_2022_PROGRAM_ID)
             ata_2022["preload"] = preload
+            recover_nested = _recover_nested_leg(url, payer)
+            recover_nested["preload"] = preload
+            recover_nested_2022 = _recover_nested_leg(
+                url, payer, behavior.TOKEN_2022_PROGRAM_ID)
+            recover_nested_2022["preload"] = preload
+            multisig = _multisig_leg(url, payer)
+            multisig["preload"] = preload
+            multisig_2022 = _multisig_leg(
+                url, payer, behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_2022["preload"] = preload
+            multisig_authority = _multisig_authority_leg(
+                url, payer)
+            multisig_authority["preload"] = preload
+            multisig_authority_2022 = \
+                _multisig_authority_leg(
+                    url, payer,
+                    behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_authority_2022["preload"] = preload
+            multisig_delegate_close = \
+                _multisig_delegate_close_leg(url, payer)
+            multisig_delegate_close["preload"] = preload
+            multisig_delegate_close_2022 = \
+                _multisig_delegate_close_leg(
+                    url, payer,
+                    behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_delegate_close_2022["preload"] = preload
+            multisig_owner_delegate = \
+                _multisig_owner_delegate_leg(url, payer)
+            multisig_owner_delegate["preload"] = preload
+            multisig_owner_delegate_2022 = \
+                _multisig_owner_delegate_leg(
+                    url, payer,
+                    behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_owner_delegate_2022["preload"] = preload
+            multisig_set_authority = \
+                _multisig_set_authority_leg(url, payer)
+            multisig_set_authority["preload"] = preload
+            multisig_set_authority_2022 = \
+                _multisig_set_authority_leg(
+                    url, payer,
+                    behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_set_authority_2022["preload"] = preload
+            multisig_checked_burn = \
+                _multisig_checked_burn_leg(url, payer)
+            multisig_checked_burn["preload"] = preload
+            multisig_checked_burn_2022 = \
+                _multisig_checked_burn_leg(
+                    url, payer,
+                    behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_checked_burn_2022["preload"] = preload
+            lookup_table = _lookup_table_leg(url, payer)
+            lookup_table["preload"] = preload
+            v0_lookup_table = _v0_lookup_leg(url, payer)
             # Per-transaction evidence where the backend
             # provides it: slot, fee, compute units, log tail
             # from getTransaction at confirmed commitment.
@@ -2015,6 +7052,34 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 "token_2022": token_2022,
                 "associated_token": associated_token,
                 "associated_token_2022": ata_2022,
+                "associated_token_recover_nested":
+                    recover_nested,
+                "associated_token_recover_nested_2022":
+                    recover_nested_2022,
+                "token_multisig": multisig,
+                "token_2022_multisig": multisig_2022,
+                "token_multisig_authority":
+                    multisig_authority,
+                "token_2022_multisig_authority":
+                    multisig_authority_2022,
+                "token_multisig_delegate_close":
+                    multisig_delegate_close,
+                "token_2022_multisig_delegate_close":
+                    multisig_delegate_close_2022,
+                "token_multisig_owner_delegate":
+                    multisig_owner_delegate,
+                "token_2022_multisig_owner_delegate":
+                    multisig_owner_delegate_2022,
+                "token_multisig_set_authority":
+                    multisig_set_authority,
+                "token_2022_multisig_set_authority":
+                    multisig_set_authority_2022,
+                "token_multisig_checked_burn":
+                    multisig_checked_burn,
+                "token_2022_multisig_checked_burn":
+                    multisig_checked_burn_2022,
+                "address_lookup_table": lookup_table,
+                "v0_lookup_table": v0_lookup_table,
             }
         finally:
             proc.terminate()
@@ -2087,6 +7152,865 @@ def _ata_leg_ok(leg, token_program_id):
         and leg.get("unchanged_after_refusal_and_idempotent"))
 
 
+def _recover_nested_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a RecoverNested leg against
+    one token program. Pure. Six refusals leave every
+    watched account unchanged; the recovery closes the
+    nested account, adds its full balance onto the
+    destination's, leaves the owner ATA untouched, and
+    moves the nested rent to the wallet, which signed.
+    The account length must match the token program:
+    170 bytes with the ImmutableOwner tail for
+    Token-2022, 165 for SPL Token."""
+    cases = leg.get("cases") or []
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("wallet_signed") is True
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("account_data_len") == (
+            behavior.ACCOUNT_LEN + 5 if is_2022
+            else behavior.ACCOUNT_LEN)
+        and leg.get("extension_tail_hex") == (
+            "0207000000" if is_2022 else "")
+        and [c.get("label") for c in cases] == [
+            "recover-wrong-wallet",
+            "recover-wrong-destination",
+            "recover-wrong-owner-mint",
+            "recover-wrong-nested-mint",
+            "recover-unsigned-wallet",
+            "recover-wrong-token-program",
+            "recover-nested"]
+        and [c.get("actual_ok") for c in cases]
+        == [False, False, False, False, False, False, True]
+        and all(c.get("unchanged") for c in cases[:-1])
+        and leg.get("nested_closed")
+        and leg.get("nested_lamports_before")
+        and leg.get("wallet_lamports_delta")
+        == leg.get("nested_lamports_before")
+        and leg.get("destination_bytes_match")
+        and leg.get("destination_amount_after")
+        == (leg.get("destination_amount_before") or 0)
+        + (leg.get("nested_amount") or 0)
+        and leg.get("owner_ata_unchanged")
+        and leg.get("cpi_max_depth") == 2
+        and leg.get("cpi_inner_program_ids")
+        == [token_program_id]
+        and leg.get("inner_instruction_count") == 2)
+
+
+def _multisig_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig authority leg
+    against one token program. Pure. The zero-threshold,
+    re-initialization, over-threshold, and five
+    2-of-3 transfer refusals leave every watched account
+    unchanged and state-matched; the 4-of-3
+    initialization succeeds (the pinned bytes do not
+    refuse a threshold above the member count), the
+    2-of-3 initialization succeeds, and the two
+    two-member transfers move the modeled amounts onto
+    the destination's pre-existing balance, while the
+    over-threshold source keeps its full balance."""
+    cases = leg.get("cases") or []
+    over = leg.get("over_multisig_decoded") or {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and leg.get("over_multisig_m") == MULTISIG_OVER_M
+        and leg.get("over_multisig_n") == 3
+        and over.get("m") == MULTISIG_OVER_M
+        and over.get("n") == 3
+        and over.get("initialized") is True
+        and over.get("members") == leg.get("members")
+        and len(leg.get("members") or []) == 3
+        and len(set(leg.get("members") or [])) == 3
+        and leg.get("src_owner")
+            == leg.get("multisig_account")
+        and leg.get("over_src_owner")
+            == leg.get("over_multisig_account")
+        and leg.get("multisig_account")
+            != leg.get("over_multisig_account")
+        and [c.get("label") for c in cases] == [
+            "initialize-multisig-threshold-zero",
+            "initialize-multisig-threshold-above-members",
+            "transfer-over-threshold-all-members",
+            "transfer-over-threshold-duplicate-member",
+            "initialize-multisig",
+            "reinitialize-multisig",
+            "transfer-one-member",
+            "transfer-member-and-nonmember",
+            "transfer-unsigned-second-member",
+            "transfer-duplicate-member",
+            "transfer-wrong-authority",
+            "transfer-two-members",
+            "transfer-other-two-members"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, True, False, False, True, False, False,
+            False, False, False, False, True, True]
+        and [c.get("error_kind") for c in cases] == [
+            "Custom", None, "MissingRequiredSignature",
+            "MissingRequiredSignature", None, "Custom",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", "Custom",
+            None, None]
+        and [c.get("signers") for c in cases] == [
+            [], [],
+            ["member_a", "member_b", "member_c"],
+            ["member_a", "member_b", "member_c"],
+            [], [], ["member_a"],
+            ["member_a", "mallory"], ["member_a"],
+            ["member_a"], ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["member_b", "member_c"]]
+        and all(c.get("state_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and leg.get("multisig_bytes_match")
+        and leg.get("over_multisig_bytes_match")
+        and leg.get("src_bytes_match")
+        and leg.get("over_src_bytes_match")
+        and leg.get("dst_bytes_match")
+        and leg.get("src_amount_before")
+            == MULTISIG_SRC_AMOUNT
+        and leg.get("over_src_amount")
+            == MULTISIG_OVER_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == MULTISIG_DST_AMOUNT_BEFORE
+        and leg.get("src_amount_after") == (
+            MULTISIG_SRC_AMOUNT - MULTISIG_FIRST_AMOUNT
+            - MULTISIG_SECOND_AMOUNT)
+        and leg.get("dst_amount_after") == (
+            MULTISIG_DST_AMOUNT_BEFORE
+            + MULTISIG_FIRST_AMOUNT
+            + MULTISIG_SECOND_AMOUNT)
+        and (leg.get("src_decoded") or {}).get("amount")
+            == leg.get("src_amount_after")
+        and (leg.get("over_src_decoded") or {}).get("amount")
+            == MULTISIG_OVER_SRC_AMOUNT
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == leg.get("dst_amount_after"))
+
+
+def _multisig_authority_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig mint/freeze
+    authority leg against one token program. Pure.
+    The threshold refusals on MintTo, FreezeAccount,
+    ThawAccount, and SetAuthority, the frozen-source
+    transfer, and the former multisig's mint attempt
+    leave every watched account unchanged and
+    state-matched; two different member pairs mint,
+    two members freeze and thaw, two members rotate
+    the mint authority to a single key that then
+    mints, and the multisig still freezes and thaws
+    after that rotation, so the freeze authority did
+    not move with the mint authority."""
+    cases = leg.get("cases") or []
+    mint_decoded = leg.get("mint_decoded") or {}
+    supply_after = (MULTISIG_AUTHORITY_FIRST_MINT
+                    + MULTISIG_AUTHORITY_SECOND_MINT
+                    + MULTISIG_AUTHORITY_ROTATED_MINT)
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(leg.get("members") or []) == 3
+        and len(set(leg.get("members") or [])) == 3
+        and leg.get("mint_authority_before")
+            == leg.get("multisig_account")
+        and leg.get("freeze_authority")
+            == leg.get("multisig_account")
+        and leg.get("mint_authority_after")
+            == leg.get("new_authority")
+        and leg.get("new_authority")
+            != leg.get("multisig_account")
+        and leg.get("new_authority")
+            not in (leg.get("members") or [])
+        and leg.get("src_owner") == leg.get("dst_owner")
+        and leg.get("src_owner")
+            != leg.get("multisig_account")
+        and [c.get("label") for c in cases] == [
+            "mint-one-member",
+            "mint-member-and-nonmember",
+            "mint-duplicate-member",
+            "mint-two-members",
+            "mint-other-two-members",
+            "freeze-one-member",
+            "freeze-two-members",
+            "transfer-from-frozen",
+            "thaw-one-member",
+            "thaw-two-members",
+            "set-mint-authority-one-member",
+            "set-mint-authority-two-members",
+            "mint-by-former-multisig",
+            "mint-by-new-authority",
+            "freeze-after-mint-rotation-two-members",
+            "thaw-after-mint-rotation-two-members"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, True, True, False, True,
+            False, False, True, False, True, False, True,
+            True, True]
+        and [c.get("error_kind") for c in cases] == [
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", None, None,
+            "MissingRequiredSignature", None, "Custom",
+            "MissingRequiredSignature", None,
+            "MissingRequiredSignature", None, "Custom",
+            None, None, None]
+        and [c.get("signers") for c in cases] == [
+            ["member_a"], ["member_a", "mallory"],
+            ["member_a"], ["member_a", "member_b"],
+            ["member_b", "member_c"], ["member_a"],
+            ["member_a", "member_c"], ["holder"],
+            ["member_b"], ["member_a", "member_b"],
+            ["member_c"], ["member_a", "member_c"],
+            ["member_a", "member_b"], ["new_authority"],
+            ["member_b", "member_c"],
+            ["member_a", "member_c"]]
+        and all(c.get("state_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and leg.get("multisig_bytes_match")
+        and leg.get("mint_bytes_match")
+        and leg.get("src_bytes_match")
+        and leg.get("dst_bytes_match")
+        and leg.get("first_mint")
+            == MULTISIG_AUTHORITY_FIRST_MINT
+        and leg.get("second_mint")
+            == MULTISIG_AUTHORITY_SECOND_MINT
+        and leg.get("rotated_mint")
+            == MULTISIG_AUTHORITY_ROTATED_MINT
+        and leg.get("supply_after") == supply_after
+        and leg.get("src_amount_after") == supply_after
+        and leg.get("dst_amount_after") == 0
+        and leg.get("src_state_after") == 1
+        and mint_decoded.get("supply") == supply_after
+        and mint_decoded.get("mint_authority")
+            == leg.get("new_authority")
+        and mint_decoded.get("freeze_authority")
+            == leg.get("multisig_account")
+        and (leg.get("src_decoded") or {}).get("amount")
+            == supply_after
+        and (leg.get("src_decoded") or {}).get("state") == 1
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == 0)
+
+
+def _multisig_delegate_close_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig delegate/close
+    authority leg against one token program. Pure.
+    The threshold refusals on delegate TransferChecked
+    and CloseAccount, the over-delegated-amount
+    transfer, the post-revoke delegate transfer, the
+    holder's close attempt after setting the close
+    authority, the one-member close-authority
+    rotation, and the former multisig's close attempt
+    leave every watched account unchanged and
+    state- and lamports-matched; two different member
+    pairs spend under the delegate within the
+    approved amount, the holder revokes and drains,
+    two members rotate the close authority to a
+    single key, and that key closes the empty source,
+    its rent landing in the rent destination."""
+    cases = leg.get("cases") or []
+    mint_decoded = leg.get("mint_decoded") or {}
+    supply = (MULTISIG_DELEGATE_SRC_AMOUNT
+              + MULTISIG_DELEGATE_DST_AMOUNT_BEFORE)
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(leg.get("members") or []) == 3
+        and len(set(leg.get("members") or [])) == 3
+        and leg.get("delegate_account")
+            == leg.get("multisig_account")
+        and leg.get("close_authority_set_to")
+            == leg.get("multisig_account")
+        and leg.get("close_authority_after")
+            == leg.get("new_authority")
+        and leg.get("new_authority")
+            != leg.get("multisig_account")
+        and leg.get("new_authority")
+            not in (leg.get("members") or [])
+        and leg.get("src_owner") == leg.get("dst_owner")
+        and leg.get("src_owner")
+            != leg.get("multisig_account")
+        and leg.get("rent_destination")
+            not in (leg.get("src"), leg.get("dst"),
+                    leg.get("multisig_account"))
+        and [c.get("label") for c in cases] == [
+            "approve-multisig-delegate",
+            "delegate-transfer-one-member",
+            "delegate-transfer-member-and-nonmember",
+            "delegate-transfer-duplicate-member",
+            "delegate-transfer-two-members",
+            "delegate-transfer-over-delegated-amount",
+            "delegate-transfer-other-two-members",
+            "revoke-delegate-by-holder",
+            "delegate-transfer-after-revoke",
+            "transfer-all-back-by-holder",
+            "set-close-authority-by-holder",
+            "close-by-holder",
+            "close-one-member",
+            "close-member-and-nonmember",
+            "close-duplicate-member",
+            "set-close-authority-one-member",
+            "set-close-authority-two-members",
+            "close-by-former-multisig",
+            "close-by-new-authority"]
+        and [c.get("actual_ok") for c in cases] == [
+            True, False, False, False, True, False, True,
+            True, False, True, True, False, False, False,
+            False, False, True, False, True]
+        and [c.get("error_kind") for c in cases] == [
+            None, "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", None, "Custom",
+            None, None, "Custom", None, None, "Custom",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", None, "Custom",
+            None]
+        and [c.get("signers") for c in cases] == [
+            ["holder"], ["member_a"],
+            ["member_a", "mallory"], ["member_a"],
+            ["member_a", "member_b"],
+            ["member_b", "member_c"],
+            ["member_b", "member_c"], ["holder"],
+            ["member_a", "member_b"], ["holder"],
+            ["holder"], ["holder"], ["member_a"],
+            ["member_a", "mallory"], ["member_a"],
+            ["member_c"], ["member_a", "member_c"],
+            ["member_a", "member_b"], ["new_authority"]]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and leg.get("multisig_bytes_match")
+        and leg.get("mint_bytes_match")
+        and leg.get("src_bytes_match")
+        and leg.get("dst_bytes_match")
+        and leg.get("approved_amount")
+            == MULTISIG_DELEGATE_APPROVED_AMOUNT
+        and leg.get("first_amount")
+            == MULTISIG_DELEGATE_FIRST_AMOUNT
+        and leg.get("second_amount")
+            == MULTISIG_DELEGATE_SECOND_AMOUNT
+        and leg.get("src_amount_before")
+            == MULTISIG_DELEGATE_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == MULTISIG_DELEGATE_DST_AMOUNT_BEFORE
+        and leg.get("supply_after") == supply
+        and leg.get("src_amount_after") == 0
+        and leg.get("dst_amount_after") == supply
+        and leg.get("src_closed") is True
+        and leg.get("src_decoded") is None
+        and mint_decoded.get("supply") == supply
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == supply
+        and leg.get("rent_destination_lamports_before") == 0
+        and leg.get("rent_destination_lamports_after")
+            == leg.get("src_lamports_before_close")
+        and leg.get("rent_destination_lamports_delta")
+            == leg.get("src_lamports_before_close")
+        and (leg.get("src_lamports_before_close") or 0) > 0)
+
+
+def _multisig_owner_delegate_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig-owner
+    approve/revoke leg against one token program.
+    Pure. The threshold refusals on Approve and
+    Revoke, the over-delegated and
+    over-overwritten-amount delegate transfers, the
+    post-revoke delegate transfer, and the one-member
+    owner transfer leave every watched account
+    unchanged and state- and lamports-matched; two
+    distinct members approve, overwrite, revoke, and
+    re-approve the single-key delegate, the delegate
+    spends within each approved amount (the full
+    re-approved amount clearing it), and two members
+    transfer the remainder as owner."""
+    cases = leg.get("cases") or []
+    mint_decoded = leg.get("mint_decoded") or {}
+    supply = (MULTISIG_OWNER_DELEGATE_SRC_AMOUNT
+              + MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE)
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(leg.get("members") or []) == 3
+        and len(set(leg.get("members") or [])) == 3
+        and leg.get("src_owner")
+            == leg.get("multisig_account")
+        and leg.get("dst_owner")
+            != leg.get("multisig_account")
+        and leg.get("delegate_account")
+            != leg.get("multisig_account")
+        and leg.get("delegate_account")
+            not in (leg.get("members") or [])
+        and [c.get("label") for c in cases] == [
+            "approve-one-member",
+            "approve-member-and-nonmember",
+            "approve-duplicate-member",
+            "approve-two-members",
+            "delegate-transfer-over-delegated-amount",
+            "delegate-transfer",
+            "approve-overwrite-two-members",
+            "delegate-transfer-over-overwritten-amount",
+            "revoke-one-member",
+            "revoke-member-and-nonmember",
+            "revoke-duplicate-member",
+            "revoke-two-members",
+            "delegate-transfer-after-revoke",
+            "approve-again-two-members",
+            "delegate-transfer-full-delegated-amount",
+            "owner-transfer-one-member",
+            "owner-transfer-two-members"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, True, False, True, True,
+            False, False, False, False, True, False, True,
+            True, False, True]
+        and [c.get("error_kind") for c in cases] == [
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", None, "Custom",
+            None, None, "Custom",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", None, "Custom",
+            None, None, "MissingRequiredSignature", None]
+        and [c.get("signers") for c in cases] == [
+            ["member_a"], ["member_a", "mallory"],
+            ["member_a"], ["member_a", "member_b"],
+            ["delegate"], ["delegate"],
+            ["member_b", "member_c"], ["delegate"],
+            ["member_a"], ["member_a", "mallory"],
+            ["member_b"], ["member_b", "member_c"],
+            ["delegate"], ["member_a", "member_c"],
+            ["delegate"], ["member_a"],
+            ["member_a", "member_b"]]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and leg.get("multisig_bytes_match")
+        and leg.get("mint_bytes_match")
+        and leg.get("src_bytes_match")
+        and leg.get("dst_bytes_match")
+        and leg.get("approved_amount")
+            == MULTISIG_OWNER_DELEGATE_APPROVED_AMOUNT
+        and leg.get("first_amount")
+            == MULTISIG_OWNER_DELEGATE_FIRST_AMOUNT
+        and leg.get("overwrite_amount")
+            == MULTISIG_OWNER_DELEGATE_OVERWRITE_AMOUNT
+        and leg.get("reapproved_amount")
+            == MULTISIG_OWNER_DELEGATE_REAPPROVED_AMOUNT
+        and leg.get("src_amount_before")
+            == MULTISIG_OWNER_DELEGATE_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == MULTISIG_OWNER_DELEGATE_DST_AMOUNT_BEFORE
+        and leg.get("supply_after") == supply
+        and leg.get("src_amount_after") == 0
+        and leg.get("dst_amount_after") == supply
+        and mint_decoded.get("supply") == supply
+        and (leg.get("src_decoded") or {}).get("amount") == 0
+        and (leg.get("src_decoded") or {}).get("delegate")
+            is None
+        and (leg.get("src_decoded") or {}).get(
+            "delegated_amount") == 0
+        and (leg.get("src_decoded") or {}).get("owner")
+            == leg.get("multisig_account")
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == supply)
+
+
+def _multisig_set_authority_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig set-authority
+    variants leg against one token program. Pure.
+    The threshold refusals on rotating the freeze
+    authority, setting the close authority, rotating
+    the account owner, and clearing the mint and
+    freeze authorities, the former-multisig freeze
+    and transfer, the frozen owner rotation, the
+    owner clearing a set close authority, and every
+    act-or-reset attempt after an authority is
+    cleared leave every watched account unchanged
+    and state- and lamports-matched; two distinct
+    members rotate, set, and clear each authority,
+    and the mint and freeze authorities end
+    cleared."""
+    cases = leg.get("cases") or []
+    mint_decoded = leg.get("mint_decoded") or {}
+    supply = (MULTISIG_SET_AUTHORITY_SRC_AMOUNT
+              + MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE)
+    src_after = (MULTISIG_SET_AUTHORITY_SRC_AMOUNT
+                 - MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT)
+    dst_after = (MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE
+                 + MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT)
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(leg.get("members") or []) == 3
+        and len(set(leg.get("members") or [])) == 3
+        and leg.get("src_owner_before")
+            == leg.get("multisig_account")
+        and leg.get("src_owner_after")
+            == leg.get("holder_account")
+        and leg.get("src_owner_after")
+            != leg.get("multisig_account")
+        and leg.get("dst_owner") == leg.get("holder_account")
+        and leg.get("freeze_authority_account")
+            != leg.get("multisig_account")
+        and leg.get("freeze_authority_account")
+            not in (leg.get("members") or [])
+        and leg.get("close_authority_account")
+            != leg.get("multisig_account")
+        and leg.get("close_authority_account")
+            not in (leg.get("members") or [])
+        and leg.get("freeze_authority_account")
+            != leg.get("close_authority_account")
+        and [c.get("label") for c in cases] == [
+            "set-freeze-authority-one-member",
+            "set-freeze-authority-member-and-nonmember",
+            "set-freeze-authority-duplicate-member",
+            "set-freeze-authority-two-members",
+            "freeze-by-former-multisig",
+            "freeze-by-new-authority",
+            "set-account-owner-while-frozen",
+            "thaw-by-new-authority",
+            "set-close-authority-one-member",
+            "set-close-authority-two-members",
+            "clear-close-authority-by-owner",
+            "clear-close-authority-by-close-authority",
+            "set-account-owner-one-member",
+            "set-account-owner-duplicate-member",
+            "set-account-owner-two-members",
+            "transfer-by-former-multisig-owner",
+            "transfer-by-new-owner",
+            "clear-mint-authority-one-member",
+            "clear-mint-authority-duplicate-member",
+            "clear-mint-authority-two-members",
+            "mint-by-former-multisig",
+            "set-mint-authority-after-clear",
+            "set-freeze-authority-back-by-single-key",
+            "clear-freeze-authority-one-member",
+            "clear-freeze-authority-two-members",
+            "freeze-after-clear",
+            "set-freeze-authority-after-clear"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, True, False, True, False,
+            True, False, True, False, True, False, False,
+            True, False, True, False, False, True, False,
+            False, True, False, True, False, False]
+        and [c.get("error_kind") for c in cases] == [
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", None, "Custom",
+            None, "Custom", None,
+            "MissingRequiredSignature", None, "Custom",
+            None, "MissingRequiredSignature",
+            "MissingRequiredSignature", None, "Custom",
+            None, "MissingRequiredSignature",
+            "MissingRequiredSignature", None, "Custom",
+            "Custom", None, "MissingRequiredSignature",
+            None, "Custom", "Custom"]
+        and [c.get("signers") for c in cases] == [
+            ["member_a"], ["member_a", "mallory"],
+            ["member_a"], ["member_a", "member_b"],
+            ["member_a", "member_b"], ["freeze_key"],
+            ["member_a", "member_b"], ["freeze_key"],
+            ["member_c"], ["member_a", "member_c"],
+            ["member_a", "member_b"], ["close_key"],
+            ["member_a"], ["member_b"],
+            ["member_b", "member_c"],
+            ["member_a", "member_b"], ["holder"],
+            ["member_a"], ["member_c"],
+            ["member_a", "member_c"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"], ["freeze_key"],
+            ["member_b"], ["member_b", "member_c"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"]]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and leg.get("multisig_bytes_match")
+        and leg.get("mint_bytes_match")
+        and leg.get("src_bytes_match")
+        and leg.get("dst_bytes_match")
+        and leg.get("transfer_amount")
+            == MULTISIG_SET_AUTHORITY_TRANSFER_AMOUNT
+        and leg.get("src_amount_before")
+            == MULTISIG_SET_AUTHORITY_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == MULTISIG_SET_AUTHORITY_DST_AMOUNT_BEFORE
+        and leg.get("supply_after") == supply
+        and leg.get("src_amount_after") == src_after
+        and leg.get("dst_amount_after") == dst_after
+        and leg.get("mint_authority_after") is None
+        and leg.get("freeze_authority_after") is None
+        and leg.get("close_authority_after") is None
+        and mint_decoded.get("supply") == supply
+        and mint_decoded.get("mint_authority") is None
+        and mint_decoded.get("freeze_authority") is None
+        and (leg.get("src_decoded") or {}).get("amount")
+            == src_after
+        and (leg.get("src_decoded") or {}).get("owner")
+            == leg.get("holder_account")
+        and (leg.get("src_decoded") or {}).get(
+            "close_authority") is None
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == dst_after)
+
+
+def _multisig_checked_burn_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig checked/burn
+    leg against one token program. Pure. The
+    threshold and wrong-decimals refusals on
+    MintToChecked and ApproveChecked, the delegate
+    burns past the delegated amount and with the
+    wrong decimals, the former delegate's burn, the
+    threshold, wrong-decimals, and over-balance
+    refusals on owner Burn/BurnChecked, and the
+    frozen MintToChecked/BurnChecked leave every
+    watched account unchanged and state- and
+    lamports-matched; two distinct members mint and
+    approve checked, the delegate burns itself
+    clear, two members burn both ways, and supply
+    ends as source plus destination."""
+    cases = leg.get("cases") or []
+    mint_decoded = leg.get("mint_decoded") or {}
+    src_after = (
+        MULTISIG_CHECKED_BURN_MINTED_AMOUNT
+        - MULTISIG_CHECKED_BURN_APPROVED_AMOUNT
+        - MULTISIG_CHECKED_BURN_OWNER_BURN_AMOUNT
+        - MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT
+        + MULTISIG_CHECKED_BURN_REFUSAL_AMOUNT)
+    supply = (src_after
+              + MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE)
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(leg.get("members") or []) == 3
+        and len(set(leg.get("members") or [])) == 3
+        and leg.get("src_owner") == leg.get("multisig_account")
+        and leg.get("dst_owner") == leg.get("holder_account")
+        and leg.get("dst_owner") != leg.get("multisig_account")
+        and leg.get("delegate_account")
+            != leg.get("multisig_account")
+        and leg.get("delegate_account")
+            not in (leg.get("members") or [])
+        and [c.get("label") for c in cases] == [
+            "mint-checked-one-member",
+            "mint-checked-member-and-nonmember",
+            "mint-checked-duplicate-member",
+            "mint-checked-wrong-decimals",
+            "mint-checked-two-members",
+            "approve-checked-one-member",
+            "approve-checked-duplicate-member",
+            "approve-checked-wrong-decimals",
+            "approve-checked-two-members",
+            "burn-by-delegate-over-delegated-amount",
+            "burn-by-delegate",
+            "burn-checked-by-delegate-wrong-decimals",
+            "burn-checked-by-delegate-full-delegated-amount",
+            "burn-by-former-delegate",
+            "burn-one-member",
+            "burn-member-and-nonmember",
+            "burn-duplicate-member",
+            "burn-two-members",
+            "burn-checked-one-member",
+            "burn-checked-wrong-decimals",
+            "burn-checked-over-balance",
+            "burn-checked-two-members",
+            "freeze-two-members",
+            "mint-checked-to-frozen",
+            "burn-checked-while-frozen",
+            "thaw-two-members",
+            "mint-checked-other-two-members"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, False, True, False,
+            False, False, True, False, True, False,
+            True, False, False, False, False, True,
+            False, False, False, True, True, False,
+            False, True, True]
+        and [c.get("error_kind") for c in cases] == [
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", "Custom", None,
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", "Custom", None,
+            "Custom", None, "Custom", None, "Custom",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", None,
+            "MissingRequiredSignature", "Custom",
+            "Custom", None, None, "Custom", "Custom",
+            None, None]
+        and [c.get("signers") for c in cases] == [
+            ["member_a"], ["member_a", "mallory"],
+            ["member_a"], ["member_a", "member_b"],
+            ["member_a", "member_b"], ["member_a"],
+            ["member_b"], ["member_b", "member_c"],
+            ["member_a", "member_c"], ["delegate"],
+            ["delegate"], ["delegate"], ["delegate"],
+            ["delegate"], ["member_a"],
+            ["member_a", "mallory"], ["member_c"],
+            ["member_a", "member_b"], ["member_b"],
+            ["member_b", "member_c"],
+            ["member_a", "member_c"],
+            ["member_b", "member_c"],
+            ["member_a", "member_c"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["member_b", "member_c"],
+            ["member_b", "member_c"]]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and leg.get("multisig_bytes_match")
+        and leg.get("mint_bytes_match")
+        and leg.get("src_bytes_match")
+        and leg.get("dst_bytes_match")
+        and leg.get("minted_amount")
+            == MULTISIG_CHECKED_BURN_MINTED_AMOUNT
+        and leg.get("approved_amount")
+            == MULTISIG_CHECKED_BURN_APPROVED_AMOUNT
+        and leg.get("delegate_burn_amount")
+            == MULTISIG_CHECKED_BURN_DELEGATE_BURN_AMOUNT
+        and leg.get("delegate_burn_checked_amount")
+            == MULTISIG_CHECKED_BURN_DELEGATE_BURN_CHECKED_AMOUNT
+        and leg.get("owner_burn_amount")
+            == MULTISIG_CHECKED_BURN_OWNER_BURN_AMOUNT
+        and leg.get("owner_burn_checked_amount")
+            == MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT
+        and leg.get("src_amount_before") == 0
+        and leg.get("dst_amount_before")
+            == MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE
+        and leg.get("supply_after") == supply
+        and leg.get("src_amount_after") == src_after
+        and leg.get("dst_amount_after")
+            == MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE
+        and leg.get("delegate_after") is None
+        and leg.get("delegated_amount_after") == 0
+        and mint_decoded.get("supply") == supply
+        and mint_decoded.get("mint_authority")
+            == leg.get("multisig_account")
+        and mint_decoded.get("freeze_authority")
+            == leg.get("multisig_account")
+        and (leg.get("src_decoded") or {}).get("amount")
+            == src_after
+        and (leg.get("src_decoded") or {}).get("owner")
+            == leg.get("multisig_account")
+        and (leg.get("src_decoded") or {}).get("delegate")
+            is None
+        and (leg.get("src_decoded") or {}).get(
+            "delegated_amount") == 0
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE)
+
+
+def _lookup_table_leg_ok(leg):
+    """Main-gate shape for the Address Lookup Table leg.
+    Pure. All 27 cases agree with the model byte for byte,
+    table A ends deactivated holding the duplicate address,
+    and table B ends frozen with no authority."""
+    table_a = (leg.get("table_a") or {}).get("decoded") or {}
+    table_b = (leg.get("table_b") or {}).get("decoded") or {}
+    addresses_a = table_a.get("addresses") or []
+    return bool(
+        leg.get("fixture_matches_pin")
+        and leg.get("all_agree")
+        and len(leg.get("cases", [])) == 27
+        and all(c.get("state_match")
+                and c.get("lamports_match")
+                and c.get("owner_match")
+                and c.get("cpi_match")
+                for c in leg.get("cases", []))
+        and leg.get("tie_verdict") == "match"
+        and leg.get("receipt_verdict") == "fresh"
+        and (leg.get("readback") or {}).get(
+            "bytecode_sha256") == leg.get("pin_sha256")
+        and (leg.get("readback") or {}).get(
+            "upgrade_authority") is None
+        and table_a.get("deactivation_slot")
+            not in (None, LOOKUP_TABLE_NEVER_DEACTIVATED)
+        and len(addresses_a) == 3
+        and addresses_a[0] == addresses_a[2]
+        and table_a.get("last_extended_slot_start_index") == 2
+        and table_b.get("authority") is None
+        and table_b.get("deactivation_slot")
+            == LOOKUP_TABLE_NEVER_DEACTIVATED
+        and len(table_b.get("addresses") or []) == 2)
+
+
+def _v0_lookup_leg_ok(leg):
+    steps = leg.get("steps") or []
+    return bool(
+        leg.get("all_agree")
+        and leg.get("program_id") == ALT_PROGRAM_ID
+        and leg.get("table_owner") == ALT_PROGRAM_ID
+        and [s.get("step") for s in steps] == [
+            "createLookupTable", "extendWrongAuthority",
+            "extendLookupTable", "freezeLookupTable",
+            "v0TransferCheckedAndMemo", "extendAfterFreeze"]
+        and [s.get("err") is None for s in steps]
+        == [True, False, True, True, True, False]
+        and steps[1].get("unchanged")
+        and steps[5].get("unchanged")
+        and (leg.get("created") or {}).get("addresses") == []
+        and (leg.get("extended") or {}).get("addresses")
+        == leg.get("expected_addresses")
+        and len(leg.get("expected_addresses") or []) == 3
+        and (leg.get("frozen") or {}).get("authority") is None
+        and (leg.get("frozen") or {}).get("active")
+        and leg.get("token_bytes_match")
+        and leg.get("src_amount_before") == leg.get("minted")
+        and leg.get("dst_amount_before") == 0
+        and leg.get("src_amount_after")
+        == leg.get("minted") - leg.get("moved")
+        and leg.get("dst_amount_after") == leg.get("moved")
+        and leg.get("v0_version") == 0
+        and leg.get("loaded_match")
+        and leg.get("out_of_range_rejected")
+        and leg.get("unchanged_after_out_of_range"))
+
+
 def main():
     out = run()
     print(json.dumps(out, indent=2))
@@ -2096,6 +8020,34 @@ def main():
     ata = out.get("associated_token") or {}
     token_2022 = out.get("token_2022") or {}
     ata_2022 = out.get("associated_token_2022") or {}
+    recover_nested = out.get(
+        "associated_token_recover_nested") or {}
+    recover_nested_2022 = out.get(
+        "associated_token_recover_nested_2022") or {}
+    multisig = out.get("token_multisig") or {}
+    multisig_2022 = out.get("token_2022_multisig") or {}
+    multisig_authority = out.get(
+        "token_multisig_authority") or {}
+    multisig_authority_2022 = out.get(
+        "token_2022_multisig_authority") or {}
+    multisig_delegate_close = out.get(
+        "token_multisig_delegate_close") or {}
+    multisig_delegate_close_2022 = out.get(
+        "token_2022_multisig_delegate_close") or {}
+    multisig_owner_delegate = out.get(
+        "token_multisig_owner_delegate") or {}
+    multisig_owner_delegate_2022 = out.get(
+        "token_2022_multisig_owner_delegate") or {}
+    multisig_set_authority = out.get(
+        "token_multisig_set_authority") or {}
+    multisig_set_authority_2022 = out.get(
+        "token_2022_multisig_set_authority") or {}
+    multisig_checked_burn = out.get(
+        "token_multisig_checked_burn") or {}
+    multisig_checked_burn_2022 = out.get(
+        "token_2022_multisig_checked_burn") or {}
+    lookup_table = out.get("address_lookup_table") or {}
+    v0_lookup_table = out.get("v0_lookup_table") or {}
     ok = out.get("level") == "test-validator" \
         and out["receipt"]["elf_hash_matches"] \
         and out["receipt"]["authority_is_deployer"] \
@@ -2141,6 +8093,41 @@ def main():
         and _ata_leg_ok(ata, behavior.TOKEN_PROGRAM_ID) \
         and _ata_leg_ok(ata_2022,
                         behavior.TOKEN_2022_PROGRAM_ID) \
+        and _recover_nested_leg_ok(recover_nested) \
+        and _recover_nested_leg_ok(
+            recover_nested_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_leg_ok(multisig) \
+        and _multisig_leg_ok(
+            multisig_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_authority_leg_ok(
+            multisig_authority) \
+        and _multisig_authority_leg_ok(
+            multisig_authority_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_delegate_close_leg_ok(
+            multisig_delegate_close) \
+        and _multisig_delegate_close_leg_ok(
+            multisig_delegate_close_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_owner_delegate_leg_ok(
+            multisig_owner_delegate) \
+        and _multisig_owner_delegate_leg_ok(
+            multisig_owner_delegate_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_set_authority_leg_ok(
+            multisig_set_authority) \
+        and _multisig_set_authority_leg_ok(
+            multisig_set_authority_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_checked_burn_leg_ok(
+            multisig_checked_burn) \
+        and _multisig_checked_burn_leg_ok(
+            multisig_checked_burn_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _lookup_table_leg_ok(lookup_table) \
+        and _v0_lookup_leg_ok(v0_lookup_table) \
         and (out.get("backend") != "agave"
              or ((life.get("tx_evidence") or {}).get(
                      "settle", {}).get("compute_units")
