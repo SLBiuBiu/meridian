@@ -3469,6 +3469,93 @@ theorem runFastTraceFuel_checkpoint_overlay_congr_packTrace
     runFastTraceFuel_trace_length_eq_of_running fp m
       s s' hfirst]
 
+/-- Checkpoint composition across three boundaries,
+    concrete form: if three successive fuel segments each
+    end still running, the whole `m + n + k + l` run is
+    the fourth segment from the third checkpoint, with
+    the four segment traces concatenating in order.
+    Composed from `runFastTraceFuel_append_three_running`
+    and `runFastTraceFuel_append_running`; this is the
+    three-boundary step a chunked kernel decide relies on
+    when a decided execution spans more than three chunks,
+    stated without abstraction so the checkpoint states
+    themselves chain. -/
+theorem runFastTraceFuel_append_four_running
+    (fp : FProg) (m n k l : Nat)
+    (s s' s'' s''' : FState)
+    (h1 : (runFastTraceFuel fp m s).1 = .running s')
+    (h2 : (runFastTraceFuel fp n s').1 = .running s'')
+    (h3 : (runFastTraceFuel fp k s'').1
+      = .running s''') :
+    runFastTraceFuel fp (m + n + k + l) s
+      = ((runFastTraceFuel fp l s''').1,
+          (runFastTraceFuel fp m s).2
+            ++ (runFastTraceFuel fp n s').2
+            ++ (runFastTraceFuel fp k s'').2
+            ++ (runFastTraceFuel fp l s''').2) := by
+  have hmnk := runFastTraceFuel_append_three_running fp
+    m n k s s' s'' h1 h2
+  have hfirst : (runFastTraceFuel fp (m + n + k) s).1
+      = .running s''' := by
+    rw [hmnk]
+    exact h3
+  have hwhole := runFastTraceFuel_append_running fp
+    (m + n + k) l s s''' hfirst
+  rw [hwhole, hmnk, List.append_assoc,
+    List.append_assoc]
+
+/-- Packed trace of a three-way concatenation: the
+    packed whole is the packed first segment, plus
+    `base ^ l1.length` times the packed second, plus
+    `base ^ (l1.length + l2.length)` times the packed
+    third, for every base. Composed from
+    `packTrace_append` at each boundary, so the packed
+    segments a chunk decide pins at successive
+    boundaries sit at exactly their fuel offsets in the
+    whole execution's packed trace, with no segment
+    shifted or overlapping another. -/
+theorem packTrace_append_three (base : Nat)
+    (l1 l2 l3 : List Nat) :
+    packTrace base (l1 ++ l2 ++ l3)
+      = packTrace base l1
+        + base ^ l1.length * packTrace base l2
+        + base ^ (l1.length + l2.length)
+          * packTrace base l3 := by
+  rw [packTrace_append base (l1 ++ l2) l3,
+    packTrace_append base l1 l2, List.length_append]
+
+/-- Packed trace across a concrete checkpoint: if the
+    first fuel segment ends still running in `s'`, the
+    packed trace of the whole `m + n` run is the packed
+    first segment plus `base ^ m` times the packed
+    continuation from `s'`, for every base. This is the
+    concrete-checkpoint counterpart of the iteration-18
+    substituted-checkpoint form
+    (`runFastTraceFuel_checkpoint_overlay_congr_packTrace`):
+    with no overlay substitution at the boundary, the
+    packed segment a chunk decide pins is exactly the
+    high part of the whole execution's packed trace at
+    the first segment's fuel offset. Composed from
+    `runFastTraceFuel_append_running`,
+    `runFastTraceFuel_trace_length_eq_of_running` and
+    `packTrace_append`. -/
+theorem runFastTraceFuel_append_running_packTrace
+    (fp : FProg) (m n : Nat) (s s' : FState)
+    (hfirst : (runFastTraceFuel fp m s).1
+      = .running s') (base : Nat) :
+    packTrace base (runFastTraceFuel fp (m + n) s).2
+      = packTrace base (runFastTraceFuel fp m s).2
+        + base ^ m
+          * packTrace base
+              (runFastTraceFuel fp n s').2 := by
+  have hsplit := runFastTraceFuel_append_running fp
+    m n s s' hfirst
+  rw [hsplit]
+  simp only []
+  rw [packTrace_append,
+    runFastTraceFuel_trace_length_eq_of_running fp m
+      s s' hfirst]
+
 /-- Trace composition across a checkpoint: if the first
     fuel segment ends still running in `s'`, the whole
     trace is the first segment's trace followed by the
