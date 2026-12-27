@@ -10,30 +10,57 @@ Usage:
   python3 tools/sync_counts.py           # stamp in place
   python3 tools/sync_counts.py --check   # exit 1 if any file stale
 """
+import os
 import pathlib
 import re
+import subprocess
 import sys
-import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TARGETS = ["README.md", "website/live/index.html", "website/index.html"]
 
+_COUNT_SNIPPET = (
+    "import sys, unittest;"
+    "loader = unittest.TestLoader();"
+    "suite = loader.discover('tests');"
+    "sys.stderr.write('\\n'.join(loader.errors));"
+    "sys.exit(1) if loader.errors else "
+    "print(suite.countTestCases())"
+)
+
+
+def count_interpreter(root=ROOT):
+    """Interpreter that can import every test module's deps.
+
+    The repo .venv when present (its packages are not visible to
+    system python), else the running interpreter."""
+    venv = root / ".venv" / "bin" / "python"
+    return str(venv) if venv.exists() else sys.executable
+
 
 def test_count(root=ROOT):
-    # System python silently drops test modules whose deps only
-    # exist in .venv, undercounting. Count with .venv when present.
-    venv = root / ".venv" / "bin" / "python"
-    if venv.exists() and pathlib.Path(sys.executable) != venv:
-        import subprocess
-        out = subprocess.run(
-            [str(venv), "-c",
-             "import unittest;"
-             "print(unittest.TestLoader().discover('tests')"
-             ".countTestCases())"],
-            cwd=root, capture_output=True, text=True, check=True)
-        return int(out.stdout.strip())
-    suite = unittest.TestLoader().discover(str(root / "tests"))
-    return suite.countTestCases()
+    # Always count in a subprocess with the repo root on
+    # PYTHONPATH, whichever interpreter launched this script.
+    # Counting in-process undercounted silently two ways:
+    # system python drops test modules whose deps only exist in
+    # .venv, and `.venv/bin/python tools/sync_counts.py` puts
+    # tools/ -- not the repo root -- on sys.path, so test
+    # modules importing repo packages failed to import and
+    # collapsed into FailedTest placeholders (638 counted
+    # against 641 real). A discovery error is now a hard
+    # failure naming the module, never a smaller count.
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(root), env["PYTHONPATH"]] if env.get("PYTHONPATH")
+        else [str(root)])
+    out = subprocess.run(
+        [count_interpreter(root), "-c", _COUNT_SNIPPET],
+        cwd=root, env=env, capture_output=True, text=True)
+    if out.returncode != 0:
+        raise RuntimeError(
+            "test discovery failed; refusing to stamp a count "
+            f"from a partial suite:\n{out.stderr.strip()}")
+    return int(out.stdout.strip())
 
 
 def receipt_count(root=ROOT):
