@@ -300,7 +300,39 @@ delegate slot bytes after the delegate clears
 (SPL Token leaves them, Token-2022 zeroes them).
 Burn under a multisig delegate, approving a
 different delegate over a set one, and mints
-carrying extensions are not exercised.
+carrying extensions are not exercised there.
+
+Then the multisig delegate burn / replacement
+legs, against each pinned token program in turn:
+the holder owns the funded source, approves a
+single-key delegate which burns part of its
+amount, then approves a 2-of-3 multisig as a
+different delegate over the set one -- the
+replacement amount replaces, not adds to, the
+remaining delegated amount, and the former
+delegate can then neither burn nor transfer.
+Burn and BurnChecked under the multisig delegate
+are refused below threshold (one member, a member
+plus a nonmember, one member listed twice), past
+the delegated amount, and, checked, with the
+wrong decimals; two different member pairs burn
+both ways, supply falling with the source. The
+holder freezes the source and both burn forms
+are refused under two members; after thaw,
+burning the full remaining delegated amount
+clears the multisig delegate, two members then
+cannot burn as delegate, and a re-approved
+multisig delegate clears again on a full checked
+burn. Every refusal leaves the multisig, mint,
+source, and destination bytes and lamports
+unchanged, exact modeled bytes and lamports
+after every case, including the stale delegate
+slot bytes after the delegate clears (SPL Token
+leaves them, Token-2022 zeroes them). The
+ApproveChecked form of delegate replacement, a
+multisig owner approving a different delegate
+over a set one, and mints carrying extensions
+are not exercised.
 
 Then the versioned-transaction leg: a real Address Lookup
 Table (the runtime's native program at its canonical id,
@@ -5348,6 +5380,616 @@ def _multisig_checked_burn_leg(
     return leg
 
 
+# --- multisig delegate burn / replacement leg --------------------
+# The two delegate shapes the earlier multisig legs
+# named as not exercised, against each pinned token
+# program in turn: Burn/BurnChecked under a multisig
+# delegate, and approving a different delegate over a
+# set one. The holder owns the funded source and is
+# the mint and freeze authority. The holder first
+# approves a single-key delegate, which burns part
+# of its amount, then approves the 2-of-3 multisig
+# as a different delegate over it: the replacement
+# amount replaces, not adds to, the remaining
+# delegated amount, and the former delegate can
+# then neither burn nor transfer. Burn and
+# BurnChecked under the multisig delegate need two
+# distinct members, the checked form also the
+# mint's decimals byte, and neither can exceed the
+# remaining delegated amount; supply falls with the
+# source on every burn. Frozen by the holder, the
+# source refuses both burn forms under two members.
+# Burning the full remaining delegated amount
+# clears the multisig delegate, after which two
+# members cannot burn as delegate; the holder
+# approves the multisig again and a checked burn
+# of the full amount clears it a second time.
+# Refusals leave the multisig, mint, source, and
+# destination bytes and lamports unchanged; the
+# exact modeled bytes and lamports are compared
+# after every case, including the stale delegate
+# slot bytes after the delegate clears (the pinned
+# SPL Token bytes leave them, Token-2022 zeroes
+# them, as in the earlier legs). The ApproveChecked
+# form of delegate replacement, a multisig owner
+# approving a different delegate over a set one,
+# and mints carrying extensions are not exercised.
+MULTISIG_DELEGATE_BURN_SRC_AMOUNT = 1_000_000
+MULTISIG_DELEGATE_BURN_DST_AMOUNT_BEFORE = 7
+MULTISIG_DELEGATE_BURN_FIRST_APPROVED_AMOUNT = 300_000
+MULTISIG_DELEGATE_BURN_FIRST_BURN_AMOUNT = 10_001
+MULTISIG_DELEGATE_BURN_APPROVED_AMOUNT = 400_000
+MULTISIG_DELEGATE_BURN_BURN_AMOUNT = 123_457
+MULTISIG_DELEGATE_BURN_BURN_CHECKED_AMOUNT = 76_543
+MULTISIG_DELEGATE_BURN_REMAINING_AMOUNT = (
+    MULTISIG_DELEGATE_BURN_APPROVED_AMOUNT
+    - MULTISIG_DELEGATE_BURN_BURN_AMOUNT
+    - MULTISIG_DELEGATE_BURN_BURN_CHECKED_AMOUNT)
+MULTISIG_DELEGATE_BURN_SECOND_APPROVED_AMOUNT = 50_000
+MULTISIG_DELEGATE_BURN_REFUSAL_AMOUNT = 111_111
+
+
+def multisig_delegate_burn_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. The multisig is already
+    initialized 2-of-3; the holder owns the source
+    (funded) and destination (pre-existing balance),
+    is the mint and freeze authority, and starts
+    with no delegate set. Model is the exact state
+    after the case: supply, source and destination
+    amounts, source state (1 initialized, 2 frozen),
+    which key holds the delegate field
+    ("first_delegate", "multisig", or None), the
+    remaining delegated amount, and the stale
+    delegate slot bytes after the delegate clears
+    (the pinned SPL Token bytes leave the cleared
+    delegate pubkey in the slot, Token-2022 zeroes
+    it, as in the behavior model). Each refusal
+    differs from a succeeding instruction in one
+    respect -- replaced or cleared delegate, signer
+    set, repetition, delegated cap, decimals byte,
+    or frozen state -- so the refusal is
+    attributable to that one difference."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b, c = members
+    multisig = addresses["multisig"]
+    mint, src, dst = (addresses["mint"], addresses["src"],
+                      addresses["dst"])
+    holder = addresses["holder"]
+    first = addresses["first_delegate"]
+    mallory = addresses["mallory"]
+    stale = ("multisig"
+             if token_program_id
+             == behavior.TOKEN_PROGRAM_ID else None)
+    supply = (MULTISIG_DELEGATE_BURN_SRC_AMOUNT
+              + MULTISIG_DELEGATE_BURN_DST_AMOUNT_BEFORE)
+    before = {"supply": supply,
+              "src_amount":
+                  MULTISIG_DELEGATE_BURN_SRC_AMOUNT,
+              "dst_amount":
+                  MULTISIG_DELEGATE_BURN_DST_AMOUNT_BEFORE,
+              "src_state": 1,
+              "delegate": None, "delegated_amount": 0,
+              "delegate_stale": None}
+    first_approved = {
+        **before, "delegate": "first_delegate",
+        "delegated_amount":
+            MULTISIG_DELEGATE_BURN_FIRST_APPROVED_AMOUNT}
+    after_first_burn = {
+        **first_approved,
+        "supply": (supply
+                   - MULTISIG_DELEGATE_BURN_FIRST_BURN_AMOUNT),
+        "src_amount": (
+            MULTISIG_DELEGATE_BURN_SRC_AMOUNT
+            - MULTISIG_DELEGATE_BURN_FIRST_BURN_AMOUNT),
+        "delegated_amount": (
+            MULTISIG_DELEGATE_BURN_FIRST_APPROVED_AMOUNT
+            - MULTISIG_DELEGATE_BURN_FIRST_BURN_AMOUNT)}
+    replaced = {
+        **after_first_burn, "delegate": "multisig",
+        "delegated_amount":
+            MULTISIG_DELEGATE_BURN_APPROVED_AMOUNT}
+    after_burn = {
+        **replaced,
+        "supply": (replaced["supply"]
+                   - MULTISIG_DELEGATE_BURN_BURN_AMOUNT),
+        "src_amount": (replaced["src_amount"]
+                       - MULTISIG_DELEGATE_BURN_BURN_AMOUNT),
+        "delegated_amount": (
+            MULTISIG_DELEGATE_BURN_APPROVED_AMOUNT
+            - MULTISIG_DELEGATE_BURN_BURN_AMOUNT)}
+    after_burn_checked = {
+        **after_burn,
+        "supply": (
+            after_burn["supply"]
+            - MULTISIG_DELEGATE_BURN_BURN_CHECKED_AMOUNT),
+        "src_amount": (
+            after_burn["src_amount"]
+            - MULTISIG_DELEGATE_BURN_BURN_CHECKED_AMOUNT),
+        "delegated_amount":
+            MULTISIG_DELEGATE_BURN_REMAINING_AMOUNT}
+    frozen = {**after_burn_checked, "src_state": 2}
+    cleared = {
+        **after_burn_checked,
+        "supply": (
+            after_burn_checked["supply"]
+            - MULTISIG_DELEGATE_BURN_REMAINING_AMOUNT),
+        "src_amount": (
+            after_burn_checked["src_amount"]
+            - MULTISIG_DELEGATE_BURN_REMAINING_AMOUNT),
+        "delegate": None, "delegated_amount": 0,
+        "delegate_stale": stale}
+    reapproved = {
+        **cleared, "delegate": "multisig",
+        "delegated_amount":
+            MULTISIG_DELEGATE_BURN_SECOND_APPROVED_AMOUNT,
+        "delegate_stale": None}
+    cleared_again = {
+        **reapproved,
+        "supply": (
+            reapproved["supply"]
+            - MULTISIG_DELEGATE_BURN_SECOND_APPROVED_AMOUNT),
+        "src_amount": (
+            reapproved["src_amount"]
+            - MULTISIG_DELEGATE_BURN_SECOND_APPROVED_AMOUNT),
+        "delegate": None, "delegated_amount": 0,
+        "delegate_stale": stale}
+
+    def approve(delegate, amount):
+        return multisig_approve_instruction(
+            src, delegate, holder, amount,
+            token_program_id)
+
+    def first_burn(amount):
+        return multisig_burn_instruction(
+            src, mint, first, [], amount,
+            token_program_id, authority_signer=True)
+
+    def multisig_burn(signer_accounts, amount,
+                      checked=False,
+                      decimals=behavior.DECIMALS):
+        return multisig_burn_instruction(
+            src, mint, multisig, signer_accounts,
+            amount, token_program_id, checked=checked,
+            decimals=decimals)
+
+    def freeze(thaw=False):
+        return multisig_freeze_instruction(
+            src, mint, holder, [(holder, True)],
+            token_program_id, thaw=thaw)
+
+    refusal = MULTISIG_DELEGATE_BURN_REFUSAL_AMOUNT
+    wrong = behavior.DECIMALS - 1
+    return [
+        ("approve-first-delegate",
+         approve(first,
+                 MULTISIG_DELEGATE_BURN_FIRST_APPROVED_AMOUNT),
+         True, None, ("holder",), first_approved),
+        ("burn-by-first-delegate",
+         first_burn(MULTISIG_DELEGATE_BURN_FIRST_BURN_AMOUNT),
+         True, None, ("first_delegate",),
+         after_first_burn),
+        ("approve-multisig-delegate-replaces-first",
+         approve(multisig,
+                 MULTISIG_DELEGATE_BURN_APPROVED_AMOUNT),
+         True, None, ("holder",), replaced),
+        ("burn-by-former-first-delegate",
+         first_burn(refusal),
+         False, "approving the multisig replaced the "
+                "single-key delegate",
+         ("first_delegate",), replaced),
+        ("transfer-by-former-first-delegate",
+         multisig_transfer_instruction(
+             src, mint, dst, first, [(first, True)],
+             refusal, token_program_id),
+         False, "approving the multisig replaced the "
+                "single-key delegate",
+         ("first_delegate",), replaced),
+        ("burn-one-member",
+         multisig_burn([(a, True)],
+                       MULTISIG_DELEGATE_BURN_BURN_AMOUNT),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), replaced),
+        ("burn-member-and-nonmember",
+         multisig_burn([(a, True), (mallory, True)],
+                       MULTISIG_DELEGATE_BURN_BURN_AMOUNT),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), replaced),
+        ("burn-duplicate-member",
+         multisig_burn([(b, True), (b, True)],
+                       MULTISIG_DELEGATE_BURN_BURN_AMOUNT),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_b",), replaced),
+        ("burn-over-delegated-amount",
+         multisig_burn(
+             [(a, True), (b, True)],
+             MULTISIG_DELEGATE_BURN_APPROVED_AMOUNT + 1),
+         False, "amount exceeds the delegated amount, "
+                "though the balance covers it and the "
+                "replacement did not add to the former "
+                "delegate's remaining amount",
+         ("member_a", "member_b"), replaced),
+        ("burn-two-members",
+         multisig_burn([(a, True), (b, True)],
+                       MULTISIG_DELEGATE_BURN_BURN_AMOUNT),
+         True, None, ("member_a", "member_b"), after_burn),
+        ("burn-checked-one-member",
+         multisig_burn(
+             [(c, True)],
+             MULTISIG_DELEGATE_BURN_BURN_CHECKED_AMOUNT,
+             checked=True),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_c",), after_burn),
+        ("burn-checked-wrong-decimals",
+         multisig_burn(
+             [(b, True), (c, True)],
+             MULTISIG_DELEGATE_BURN_BURN_CHECKED_AMOUNT,
+             checked=True, decimals=wrong),
+         False, "the decimals byte does not match the "
+                "mint, though two members signed",
+         ("member_b", "member_c"), after_burn),
+        ("burn-checked-two-members",
+         multisig_burn(
+             [(b, True), (c, True)],
+             MULTISIG_DELEGATE_BURN_BURN_CHECKED_AMOUNT,
+             checked=True),
+         True, None, ("member_b", "member_c"),
+         after_burn_checked),
+        ("freeze-by-holder",
+         freeze(), True, None, ("holder",), frozen),
+        ("burn-while-frozen",
+         multisig_burn([(a, True), (c, True)], refusal),
+         False, "the source account is frozen",
+         ("member_a", "member_c"), frozen),
+        ("burn-checked-while-frozen",
+         multisig_burn([(a, True), (b, True)], refusal,
+                       checked=True),
+         False, "the source account is frozen",
+         ("member_a", "member_b"), frozen),
+        ("thaw-by-holder",
+         freeze(thaw=True), True, None, ("holder",),
+         after_burn_checked),
+        ("burn-full-delegated-amount-two-members",
+         multisig_burn(
+             [(a, True), (c, True)],
+             MULTISIG_DELEGATE_BURN_REMAINING_AMOUNT),
+         True, None, ("member_a", "member_c"), cleared),
+        ("burn-by-former-multisig-delegate",
+         multisig_burn([(a, True), (b, True)], refusal),
+         False, "burning the full delegated amount "
+                "cleared the multisig delegate",
+         ("member_a", "member_b"), cleared),
+        ("approve-multisig-delegate-again",
+         approve(
+             multisig,
+             MULTISIG_DELEGATE_BURN_SECOND_APPROVED_AMOUNT),
+         True, None, ("holder",), reapproved),
+        ("burn-checked-full-delegated-amount-two-members",
+         multisig_burn(
+             [(a, True), (b, True)],
+             MULTISIG_DELEGATE_BURN_SECOND_APPROVED_AMOUNT,
+             checked=True),
+         True, None, ("member_a", "member_b"),
+         cleared_again),
+    ]
+
+
+def _multisig_delegate_burn_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Burn under a multisig delegate, and approving
+    it over a set single-key delegate, on the
+    validator.
+
+    Setup creates a 355-byte multisig account, an
+    extension-free mint naming the holder as both
+    mint and freeze authority, a source token
+    account owned by the holder and minted the
+    funded balance in setup, and a destination
+    owned by the holder with a pre-existing
+    balance. The multisig_delegate_burn_cases
+    sequence then runs as signed transactions with
+    the validator payer as fee payer only; bytes
+    and lamports of the multisig, mint, source, and
+    destination are read back after every case and
+    compared to the exact modeled state, refusals
+    included. Run for both pinned token programs;
+    the plain (non-ATA) token accounts are 165
+    bytes under each, since the mint carries no
+    extensions. The ApproveChecked form of delegate
+    replacement, a multisig owner approving a
+    different delegate over a set one, and mints
+    carrying extensions are not exercised here."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-delegate-burn{suffix}-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role) for role in
+                  ("member_a", "member_b", "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    first_delegate = throwaway("first_delegate")
+    account_kps = {
+        role: throwaway(role)
+        for role in ("multisig", "mint", "src", "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              "src": behavior.ACCOUNT_LEN,
+              "dst": behavior.ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            token_program_id)])
+    send_step("initialize-mint", [payer], [(
+        token_key, [(mint, False, True)],
+        bytes([20, behavior.DECIMALS]) + holder.pubkey
+        + b"\x01" + holder.pubkey)])
+    for step, account in (("initialize-src", src),
+                          ("initialize-dst", dst)):
+        send_step(step, [payer], [(
+            token_key,
+            [(account, False, True), (mint, False, False)],
+            bytes([18]) + holder.pubkey)])
+    for step, account, amount in (
+            ("mint-src-amount", src,
+             MULTISIG_DELEGATE_BURN_SRC_AMOUNT),
+            ("mint-dst-amount", dst,
+             MULTISIG_DELEGATE_BURN_DST_AMOUNT_BEFORE)):
+        send_step(step, [payer, holder], [
+            multisig_mint_instruction(
+                mint, account, holder.pubkey, [], amount,
+                token_program_id, authority_signer=True)])
+
+    delegate_keys = {"first_delegate": first_delegate.pubkey,
+                     "multisig": multisig}
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": model["supply"],
+                "mint_authority": holder.pubkey,
+                "freeze_authority": holder.pubkey}),
+            "src": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": holder.pubkey,
+                "amount": model["src_amount"],
+                "delegate": delegate_keys.get(
+                    model["delegate"]),
+                "delegate_stale": delegate_keys.get(
+                    model["delegate_stale"]),
+                "state": model["src_state"],
+                "is_native": None,
+                "delegated_amount":
+                    model["delegated_amount"],
+                "close_authority": None}),
+            "dst": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": holder.pubkey,
+                "amount": model["dst_amount"],
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None}),
+        }
+
+    def modeled_lamports(model):
+        return dict(rents)
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        "multisig": multisig, "mint": mint, "src": src,
+        "dst": dst, "holder": holder.pubkey,
+        "first_delegate": first_delegate.pubkey,
+        "mallory": mallory.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder,
+                  "first_delegate": first_delegate}
+    previous = snapshot()
+    pre_model = {"supply": (
+                     MULTISIG_DELEGATE_BURN_SRC_AMOUNT
+                     + MULTISIG_DELEGATE_BURN_DST_AMOUNT_BEFORE),
+                 "src_amount":
+                     MULTISIG_DELEGATE_BURN_SRC_AMOUNT,
+                 "dst_amount":
+                     MULTISIG_DELEGATE_BURN_DST_AMOUNT_BEFORE,
+                 "src_state": 1,
+                 "delegate": None, "delegated_amount": 0,
+                 "delegate_stale": None}
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_delegate_burn_cases(
+                addresses, token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+    final = previous
+    final_model = rows[-1]["model"]
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; the holder "
+                "approves a single-key delegate, which "
+                "burns, then approves one 2-of-3 "
+                "multisig as a different delegate over "
+                "it, replacing the remaining delegated "
+                "amount, so the former delegate can "
+                "neither burn nor transfer. Burn and "
+                "BurnChecked under the multisig "
+                "delegate need two distinct member "
+                "signatures, the checked form also the "
+                "mint's decimals byte, and neither "
+                "exceeds the delegated amount; frozen, "
+                "both burn forms are refused. Burning "
+                "the full delegated amount clears the "
+                "multisig delegate, and a re-approved "
+                "multisig delegate clears again on a "
+                "full checked burn. The fee payer is a "
+                "separate key and signs no case as a "
+                "member. The ApproveChecked form of "
+                "delegate replacement, a multisig "
+                "owner approving a different delegate "
+                "over a set one, and mints carrying "
+                "extensions are not exercised; not an "
+                "audit",
+        "token_program_id": token_program_id,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "src_owner": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "holder_account": chain.b58encode(holder.pubkey),
+        "first_delegate_account":
+            chain.b58encode(first_delegate.pubkey),
+        "multisig_delegate_account":
+            chain.b58encode(multisig),
+        "first_approved_amount":
+            MULTISIG_DELEGATE_BURN_FIRST_APPROVED_AMOUNT,
+        "first_burn_amount":
+            MULTISIG_DELEGATE_BURN_FIRST_BURN_AMOUNT,
+        "approved_amount":
+            MULTISIG_DELEGATE_BURN_APPROVED_AMOUNT,
+        "burn_amount": MULTISIG_DELEGATE_BURN_BURN_AMOUNT,
+        "burn_checked_amount":
+            MULTISIG_DELEGATE_BURN_BURN_CHECKED_AMOUNT,
+        "second_approved_amount":
+            MULTISIG_DELEGATE_BURN_SECOND_APPROVED_AMOUNT,
+        "src_amount_before":
+            MULTISIG_DELEGATE_BURN_SRC_AMOUNT,
+        "dst_amount_before":
+            MULTISIG_DELEGATE_BURN_DST_AMOUNT_BEFORE,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "delegate_after": final_model["delegate"],
+        "delegated_amount_after":
+            final_model["delegated_amount"],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "multisig_bytes_match":
+            final["multisig"][1]
+            == multisig_bytes(MULTISIG_M, members),
+        "mint_bytes_match":
+            final["mint"][1]
+            == modeled_state(final_model)["mint"],
+        "src_bytes_match":
+            final["src"][1]
+            == modeled_state(final_model)["src"],
+        "dst_bytes_match":
+            final["dst"][1] == modeled_state(final_model)["dst"],
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1])
+                        if final["mint"][1] else None,
+        "src_decoded": behavior.decode_account(final["src"][1])
+                       if final["src"][1] else None,
+        "dst_decoded": behavior.decode_account(final["dst"][1])
+                       if final["dst"][1] else None,
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"])
+        and leg["multisig_bytes_match"]
+        and leg["mint_bytes_match"]
+        and leg["src_bytes_match"]
+        and leg["dst_bytes_match"]
+        and final_model["delegate"] is None
+        and final_model["delegated_amount"] == 0
+        and final_model["src_state"] == 1
+        and final_model["supply"]
+            == final_model["src_amount"]
+            + final_model["dst_amount"])
+    return leg
+
+
 # --- pinned real Address Lookup Table leg -------------------------
 # Model of the lookup-table program's sampled surface. Table
 # account layout, modeled byte for byte: a 56-byte meta
@@ -6937,6 +7579,14 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     url, payer,
                     behavior.TOKEN_2022_PROGRAM_ID)
             multisig_checked_burn_2022["preload"] = preload
+            multisig_delegate_burn = \
+                _multisig_delegate_burn_leg(url, payer)
+            multisig_delegate_burn["preload"] = preload
+            multisig_delegate_burn_2022 = \
+                _multisig_delegate_burn_leg(
+                    url, payer,
+                    behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_delegate_burn_2022["preload"] = preload
             lookup_table = _lookup_table_leg(url, payer)
             lookup_table["preload"] = preload
             v0_lookup_table = _v0_lookup_leg(url, payer)
@@ -7078,6 +7728,10 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     multisig_checked_burn,
                 "token_2022_multisig_checked_burn":
                     multisig_checked_burn_2022,
+                "token_multisig_delegate_burn":
+                    multisig_delegate_burn,
+                "token_2022_multisig_delegate_burn":
+                    multisig_delegate_burn_2022,
                 "address_lookup_table": lookup_table,
                 "v0_lookup_table": v0_lookup_table,
             }
@@ -7945,6 +8599,145 @@ def _multisig_checked_burn_leg_ok(
             == MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE)
 
 
+def _multisig_delegate_burn_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig delegate burn /
+    replacement leg against one token program. Pure.
+    The replaced single-key delegate's burn and
+    transfer, the threshold and over-delegated
+    refusals on Burn, the threshold and
+    wrong-decimals refusals on BurnChecked, the
+    frozen burn refusals, and the cleared multisig
+    delegate's burn leave every watched account
+    unchanged and state- and lamports-matched; the
+    holder approves the first delegate, replaces it
+    with the multisig, and re-approves the multisig
+    after it clears, two distinct members burn both
+    ways, and supply ends as source plus
+    destination."""
+    cases = leg.get("cases") or []
+    mint_decoded = leg.get("mint_decoded") or {}
+    src_after = (
+        MULTISIG_DELEGATE_BURN_SRC_AMOUNT
+        - MULTISIG_DELEGATE_BURN_FIRST_BURN_AMOUNT
+        - MULTISIG_DELEGATE_BURN_APPROVED_AMOUNT
+        - MULTISIG_DELEGATE_BURN_SECOND_APPROVED_AMOUNT)
+    supply = (src_after
+              + MULTISIG_DELEGATE_BURN_DST_AMOUNT_BEFORE)
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(leg.get("members") or []) == 3
+        and len(set(leg.get("members") or [])) == 3
+        and leg.get("src_owner") == leg.get("holder_account")
+        and leg.get("dst_owner") == leg.get("holder_account")
+        and leg.get("holder_account")
+            != leg.get("multisig_account")
+        and leg.get("first_delegate_account")
+            != leg.get("multisig_account")
+        and leg.get("first_delegate_account")
+            not in (leg.get("members") or [])
+        and leg.get("multisig_delegate_account")
+            == leg.get("multisig_account")
+        and [c.get("label") for c in cases] == [
+            "approve-first-delegate",
+            "burn-by-first-delegate",
+            "approve-multisig-delegate-replaces-first",
+            "burn-by-former-first-delegate",
+            "transfer-by-former-first-delegate",
+            "burn-one-member",
+            "burn-member-and-nonmember",
+            "burn-duplicate-member",
+            "burn-over-delegated-amount",
+            "burn-two-members",
+            "burn-checked-one-member",
+            "burn-checked-wrong-decimals",
+            "burn-checked-two-members",
+            "freeze-by-holder",
+            "burn-while-frozen",
+            "burn-checked-while-frozen",
+            "thaw-by-holder",
+            "burn-full-delegated-amount-two-members",
+            "burn-by-former-multisig-delegate",
+            "approve-multisig-delegate-again",
+            "burn-checked-full-delegated-amount-two-members"]
+        and [c.get("actual_ok") for c in cases] == [
+            True, True, True, False, False, False,
+            False, False, False, True, False, False,
+            True, True, False, False, True, True,
+            False, True, True]
+        and [c.get("error_kind") for c in cases] == [
+            None, None, None, "Custom", "Custom",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", "Custom", None,
+            "MissingRequiredSignature", "Custom", None,
+            None, "Custom", "Custom", None, None,
+            "Custom", None, None]
+        and [c.get("signers") for c in cases] == [
+            ["holder"], ["first_delegate"], ["holder"],
+            ["first_delegate"], ["first_delegate"],
+            ["member_a"], ["member_a", "mallory"],
+            ["member_b"], ["member_a", "member_b"],
+            ["member_a", "member_b"], ["member_c"],
+            ["member_b", "member_c"],
+            ["member_b", "member_c"], ["holder"],
+            ["member_a", "member_c"],
+            ["member_a", "member_b"], ["holder"],
+            ["member_a", "member_c"],
+            ["member_a", "member_b"], ["holder"],
+            ["member_a", "member_b"]]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and leg.get("multisig_bytes_match")
+        and leg.get("mint_bytes_match")
+        and leg.get("src_bytes_match")
+        and leg.get("dst_bytes_match")
+        and leg.get("first_approved_amount")
+            == MULTISIG_DELEGATE_BURN_FIRST_APPROVED_AMOUNT
+        and leg.get("first_burn_amount")
+            == MULTISIG_DELEGATE_BURN_FIRST_BURN_AMOUNT
+        and leg.get("approved_amount")
+            == MULTISIG_DELEGATE_BURN_APPROVED_AMOUNT
+        and leg.get("burn_amount")
+            == MULTISIG_DELEGATE_BURN_BURN_AMOUNT
+        and leg.get("burn_checked_amount")
+            == MULTISIG_DELEGATE_BURN_BURN_CHECKED_AMOUNT
+        and leg.get("second_approved_amount")
+            == MULTISIG_DELEGATE_BURN_SECOND_APPROVED_AMOUNT
+        and leg.get("src_amount_before")
+            == MULTISIG_DELEGATE_BURN_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == MULTISIG_DELEGATE_BURN_DST_AMOUNT_BEFORE
+        and leg.get("supply_after") == supply
+        and leg.get("src_amount_after") == src_after
+        and leg.get("dst_amount_after")
+            == MULTISIG_DELEGATE_BURN_DST_AMOUNT_BEFORE
+        and leg.get("delegate_after") is None
+        and leg.get("delegated_amount_after") == 0
+        and mint_decoded.get("supply") == supply
+        and mint_decoded.get("mint_authority")
+            == leg.get("holder_account")
+        and mint_decoded.get("freeze_authority")
+            == leg.get("holder_account")
+        and (leg.get("src_decoded") or {}).get("amount")
+            == src_after
+        and (leg.get("src_decoded") or {}).get("owner")
+            == leg.get("holder_account")
+        and (leg.get("src_decoded") or {}).get("delegate")
+            is None
+        and (leg.get("src_decoded") or {}).get(
+            "delegated_amount") == 0
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == MULTISIG_DELEGATE_BURN_DST_AMOUNT_BEFORE)
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -8046,6 +8839,10 @@ def main():
         "token_multisig_checked_burn") or {}
     multisig_checked_burn_2022 = out.get(
         "token_2022_multisig_checked_burn") or {}
+    multisig_delegate_burn = out.get(
+        "token_multisig_delegate_burn") or {}
+    multisig_delegate_burn_2022 = out.get(
+        "token_2022_multisig_delegate_burn") or {}
     lookup_table = out.get("address_lookup_table") or {}
     v0_lookup_table = out.get("v0_lookup_table") or {}
     ok = out.get("level") == "test-validator" \
@@ -8125,6 +8922,11 @@ def main():
             multisig_checked_burn) \
         and _multisig_checked_burn_leg_ok(
             multisig_checked_burn_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_delegate_burn_leg_ok(
+            multisig_delegate_burn) \
+        and _multisig_delegate_burn_leg_ok(
+            multisig_delegate_burn_2022,
             behavior.TOKEN_2022_PROGRAM_ID) \
         and _lookup_table_leg_ok(lookup_table) \
         and _v0_lookup_leg_ok(v0_lookup_table) \
