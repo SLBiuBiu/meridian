@@ -68,6 +68,8 @@ RECEIPTS = {
         "proof/receipts/drift-v2-2026-12-27.json",
     "raydium-clmm":
         "proof/receipts/raydium-clmm-2026-12-27.json",
+    "jito-tip-distribution":
+        "proof/receipts/jito-tip-distribution-2026-12-27.json",
 }
 
 COLORS = {

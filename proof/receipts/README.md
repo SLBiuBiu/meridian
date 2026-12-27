@@ -243,3 +243,15 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   pinned by hash and not parsed; canonical security metadata
   absence pinned. Behavior unchecked, verified fresh after
   issue. Not an audit.
+
+- `jito-tip-distribution-2026-12-27.json` / `.md` — Jito Tip
+  Distribution, `4R3gSG8BpU4t19KYj8CfnbtRpnT8gtk4dvTHxVRwc2r7`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 482298596), 403,560-byte deployed bytes
+  sha256
+  `2edbcd21a420fa19881e38770430adf6548023e23d1b5137dc7ba126cdfc7e49`
+  at issue. Twentieth program receipted. No verified-build
+  record under the current authority; absence pinned, no
+  rebuild run, source correspondence unchecked. Canonical IDL
+  and security metadata absences pinned. Behavior unchecked,
+  verified fresh after issue. Not an audit.
