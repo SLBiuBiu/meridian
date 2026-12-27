@@ -922,6 +922,39 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_save_solend_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "save-solend-2026-12-27.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "So1endDq2YkqhipRh3WViPa8hdiSpxWy6z3Z6tMCpAo")
+        self.assertEqual(r["program"]["bytecode_len"], 1240288)
+        self.assertEqual(r["elf"]["text_len"], 513328)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         350614570)
+        # Live on-curve keypair upgrade authority; hardware
+        # custody and key sharing are not readable from chain
+        # state. No verified-build record under it; absence is
+        # pinned, so one appearing stales this receipt. No
+        # rebuild is run and source correspondence is
+        # unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "RY93CZYe5g6drtG7W9PmHRPzaBLZ1uwihTzayQTmJfh")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "on-curve keypair")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()

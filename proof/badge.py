@@ -82,6 +82,8 @@ RECEIPTS = {
         "proof/receipts/wormhole-core-2026-12-27.json",
     "pyth-solana-receiver":
         "proof/receipts/pyth-solana-receiver-2026-12-27.json",
+    "save-solend":
+        "proof/receipts/save-solend-2026-12-27.json",
 }
 
 COLORS = {
