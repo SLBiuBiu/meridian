@@ -10429,6 +10429,30 @@ def parse_slot_hashes(data):
             for i in range(count)]
 
 
+def lookup_table_recent_slot(slot_hashes, exclude=None):
+    """A create's recent slot, taken from SlotHashes
+    itself: its newest entry (or the next older one when
+    exclude names the newest, so two tables under one
+    authority derive different PDAs). Pure.
+
+    Never the current slot: on Agave the sysvar holds the
+    parent slot and earlier, so the current slot is absent
+    from a pre-send read and enters the sysvar before the
+    create executes -- the model, driven with that read,
+    predicts a stale-slot refusal for a create the program
+    accepts, and every later case desyncs (Agave CI run
+    52161061797: cooldown create at execution slot 15 with
+    recent slot 14, absent from the 14-entry pre-send read,
+    accepted on chain). The newest entry is present in the
+    read and stays present for 512 blocks, so membership
+    cannot flip between the read and execution."""
+    for slot in slot_hashes:
+        if slot != exclude:
+            return slot
+    raise ValueError(
+        "no slot-hashes entry available as a recent slot")
+
+
 # v0 execution leg helpers (same program/layout as above).
 ALT_PROGRAM_ID = LOOKUP_TABLE_PROGRAM_ID
 ALT_META_LEN = LOOKUP_TABLE_META_LEN
@@ -10843,8 +10867,11 @@ def _lookup_table_leg(url, payer):
         struct.pack("<IQ", 2, 100_000_000))])
     setup = [{"step": "fund-mallory", "sig": sig,
               "err": status.get("err")}]
-    recent_slot = _rpc(url, "getSlot",
-                       [{"commitment": "processed"}])
+    # From SlotHashes, not getSlot: the current slot is
+    # not in the sysvar yet on Agave and would enter it
+    # between the model read and execution (see
+    # lookup_table_recent_slot).
+    recent_slot = lookup_table_recent_slot(_slot_hashes(url))
     rows, tables, addresses = lookup_table_cases(
         payer.pubkey, mallory.pubkey, recent_slot)
     roles = {"payer": payer.pubkey, "mallory": mallory.pubkey,
@@ -10877,8 +10904,13 @@ def _lookup_table_leg(url, payer):
         # Create/close outcomes turn on SlotHashes
         # membership; read it before the transaction
         # lands. Membership cannot flip for these cases
-        # in the slot or two before execution: none sits
-        # near the 512-block boundary.
+        # in the slot or two before execution: the create
+        # recent slot is the sysvar's newest entry at
+        # selection (512 blocks from expiry, and already
+        # present -- a current-slot recent slot would
+        # flip from absent to present), the future slot
+        # stays future, and no close here turns on the
+        # cooldown boundary.
         slot_hashes = _slot_hashes(url) \
             if case["model"]["op"] in ("create", "close") \
             else None
@@ -11311,8 +11343,12 @@ def _lookup_table_cooldown_setup(url, payer):
     finishes it. Internal dict: carries keypairs, not
     JSON-able."""
     mallory, recipient = Keypair(), Keypair()
-    recent_slot = _rpc(url, "getSlot",
-                       [{"commitment": "processed"}])
+    # From SlotHashes, not getSlot: this create is the
+    # first transaction after selection, so a current-slot
+    # recent slot flips from absent in the model read to
+    # present at execution on Agave and desyncs the whole
+    # leg (see lookup_table_recent_slot).
+    recent_slot = lookup_table_recent_slot(_slot_hashes(url))
     rows, table, addresses = \
         lookup_table_cooldown_setup_cases(
             payer.pubkey, recent_slot)
@@ -11390,13 +11426,14 @@ def _lookup_table_close_cap_leg(url, payer, setup=None,
     if setup is None:
         setup = _lookup_table_cooldown_setup(url, payer)
     mallory = setup["mallory"]
-    cap_recent_slot = _rpc(url, "getSlot",
-                           [{"commitment": "processed"}])
-    if cap_recent_slot == setup["recent_slot"]:
-        # Same authority and recent slot would derive
-        # the cooldown table's PDA; the previous slot is
-        # still in SlotHashes this soon after setup.
-        cap_recent_slot -= 1
+    # Newest SlotHashes entry, like the cooldown table's
+    # (a current-slot recent slot flips membership before
+    # execution on Agave), excluding the cooldown recent
+    # slot: same authority and recent slot would derive
+    # the same PDA, and in a filtered run the sysvar's
+    # newest entry can still be the cooldown table's.
+    cap_recent_slot = lookup_table_recent_slot(
+        _slot_hashes(url), exclude=setup["recent_slot"])
     rows, tables, cap_addresses = \
         lookup_table_close_cap_cases(
             payer.pubkey, mallory.pubkey,
@@ -11457,6 +11494,11 @@ def _lookup_table_close_cap_leg(url, payer, setup=None,
                 "landing in a fresh recipient, second "
                 "close InvalidAccountOwner, stale-recent-"
                 "slot re-create InvalidInstructionData. "
+                "Create recent slots are the sysvar's "
+                "newest entry at selection, never the "
+                "current slot, which is absent from a "
+                "pre-send sysvar read on Agave and enters "
+                "it before execution. "
                 "The cooldown counts blocks in "
                 "SlotHashes, not slot distance, and no "
                 "time-travel shortcut is used on either "
@@ -11573,10 +11615,11 @@ def _v0_lookup_leg(url, payer):
     _lamports, dst_before = _read_account(url, dst_kp.pubkey)
 
     # Table lifecycle. recent_slot must be in the slot-hash
-    # history when the create lands; the current processed
-    # slot is, and the PDA is derived from it.
-    recent_slot = _rpc(url, "getSlot",
-                       [{"commitment": "processed"}])
+    # history when the create lands. The current slot is
+    # not in the sysvar yet on Agave (it holds the parent
+    # and earlier), so take its newest entry instead; the
+    # PDA is derived from it.
+    recent_slot = lookup_table_recent_slot(_slot_hashes(url))
     table_pubkey, bump = lookup_table_address(
         payer.pubkey, recent_slot)
     table_address = chain.b58encode(table_pubkey)
@@ -14813,6 +14856,21 @@ def _lookup_table_close_cap_leg_ok(leg):
         leg.get("fixture_matches_pin")
         and leg.get("all_agree")
         and len(cases) == 22
+        # Membership evidence, not just outcomes: both
+        # creates' recent slots were already in the
+        # pre-send SlotHashes read (a current-slot recent
+        # slot is absent there on Agave and flips before
+        # execution, desyncing the model), the immediate
+        # close's deactivation slot was still in it, and
+        # the stale re-create's recent slot was out of it.
+        and cases[0].get("recent_slot_in_slot_hashes")
+            is True
+        and cases[3].get("deactivation_in_slot_hashes")
+            is True
+        and cases[4].get("recent_slot_in_slot_hashes")
+            is True
+        and cases[21].get("recent_slot_in_slot_hashes")
+            is False
         and [c.get("name") for c in cases] == [
             "create_cooldown_table",
             "extend_cooldown_table",

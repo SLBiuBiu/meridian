@@ -569,6 +569,32 @@ class TransactionShapeTest(unittest.TestCase):
             test_validator.parse_slot_hashes(
                 struct.pack("<Q", 2) + entry(9))
 
+    def test_lookup_table_recent_slot_from_slot_hashes(self):
+        # The newest entry, already in the sysvar: a
+        # current-slot recent slot is absent from a
+        # pre-send read on Agave and enters before
+        # execution, so the model predicted a stale-slot
+        # refusal for an accepted create and the whole
+        # close/cap leg desynced (Agave CI run
+        # 52161061797).
+        self.assertEqual(
+            test_validator.lookup_table_recent_slot(
+                [14, 13, 12]), 14)
+        # Excluding the newest (the cooldown table's slot,
+        # so the cap table derives a different PDA) takes
+        # the next older entry, still in the sysvar.
+        self.assertEqual(
+            test_validator.lookup_table_recent_slot(
+                [14, 13, 12], exclude=14), 13)
+        self.assertEqual(
+            test_validator.lookup_table_recent_slot(
+                [14, 13], exclude=99), 14)
+        with self.assertRaises(ValueError):
+            test_validator.lookup_table_recent_slot([])
+        with self.assertRaises(ValueError):
+            test_validator.lookup_table_recent_slot(
+                [14], exclude=14)
+
     def test_token_role_seeds_derive_model_keys(self):
         # The validator leg signs for the behavior model's
         # roles itself; the seeds must derive exactly the
@@ -5679,7 +5705,16 @@ class LookupTableTest(unittest.TestCase):
             "lamports_match": True, "owner_match": True,
             "cpi_match": True,
             "execution_slot": 1000,
-            "deactivation_in_slot_hashes": False}
+            # Creates read their recent slot from
+            # SlotHashes (present in the pre-send read),
+            # the stale re-create's is out of it, and the
+            # immediate close's deactivation slot is in it
+            # while the after-cooldown close's is out.
+            "recent_slot_in_slot_hashes": name in (
+                "create_cooldown_table",
+                "create_cap_table"),
+            "deactivation_in_slot_hashes":
+                name == "close_cooldown_immediately"}
             for name, ok, kind in zip(names, oks, kinds, strict=True)]
         addresses = [f"addr{i}" for i in range(256)]
         leg = {
@@ -5725,6 +5760,15 @@ class LookupTableTest(unittest.TestCase):
                 test_validator
                 ._lookup_table_close_cap_leg_ok(
                     dict(leg, **{key: value})), key)
+        # A create whose recent slot was absent from the
+        # pre-send SlotHashes read (the current-slot race
+        # that desynced Agave CI run 52161061797) fails
+        # the gate even with every outcome agreeing.
+        raced = [dict(c) for c in cases]
+        raced[0]["recent_slot_in_slot_hashes"] = False
+        self.assertFalse(
+            test_validator._lookup_table_close_cap_leg_ok(
+                dict(leg, cases=raced)))
 
     def test_v0_lookup_leg_ok_gate(self):
         leg = {
