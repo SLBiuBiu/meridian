@@ -396,6 +396,44 @@ plus the separate fee payer exceed the 1232-byte
 transaction limit) and mints carrying extensions
 are not exercised.
 
+Then the multisig account-initialization forms legs,
+against each pinned token program in turn: the three
+token-account initialization forms naming a 2-of-3
+multisig owner -- the rent-sysvar InitializeAccount
+(data [1], owner as an account) and InitializeAccount2
+(data [16] plus the owner) the earlier legs never
+sampled, and InitializeAccount3 (data [18] plus the
+owner) their setup used -- initialize byte-identically
+with no member signing, both rent-sysvar forms refuse
+a non-rent account in the rent slot, and each source
+then moves only at threshold. An account naming a
+still-uninitialized multisig initializes and accepts
+minted funds, cannot move while the multisig is
+uninitialized, and moves under two members once it
+initializes. InitializeImmutableOwner (data [22])
+diverges: Token-2022 refuses it on a 165-byte account,
+accepts it on a 170-byte account before
+initialization (the ImmutableOwner TLV tail modeled
+exactly), and then refuses a two-member owner
+rotation while two-member transfers succeed; SPL
+Token accepts it on a 165-byte account and writes
+nothing, so that owner still rotates under two
+members and the new single owner moves the funds,
+while its 170-byte account is refused at every step
+and never initializes. Both refuse
+InitializeImmutableOwner after initialization,
+initialization against an uninitialized mint, an
+82-byte wrong-length account, and a system-owned
+account, and both accept an account holding lamports
+above rent with the excess left as lamports. Every
+refusal -- and the SPL immutable-owner no-op --
+leaves every watched account's bytes and lamports
+unchanged, exact modeled bytes and lamports after
+every case. An account created below rent exemption
+(the runtime refuses the create itself on this
+backend) and mints carrying extensions are not
+exercised.
+
 Then the versioned-transaction leg: a real Address Lookup
 Table (the runtime's native program at its canonical id,
 not a preloaded ELF) is created, extended, and frozen on
@@ -7329,6 +7367,808 @@ def _multisig_init_shapes_leg(
         and all(leg["bytes_match"].values()))
     return leg
 
+# --- multisig account-initialization forms leg ---------------------
+# The token-account initialization surface the earlier
+# multisig legs did not sample, against each pinned
+# token program in turn: every earlier leg created its
+# multisig-owned source in setup through
+# InitializeAccount3 (data [18] plus the owner, no rent
+# account), so the two rent-sysvar forms were never
+# exercised naming a multisig owner --
+# InitializeAccount (data [1], accounts account, mint,
+# owner, rent sysvar) and InitializeAccount2 (data
+# [16] plus the owner, accounts account, mint, rent
+# sysvar). All three forms initialize byte-identically
+# under a 2-of-3 multisig owner, neither rent-sysvar
+# form accepts a non-rent account in the rent slot,
+# and no member signs any initialization: the fee
+# payer alone creates an account owned by a multisig
+# whose members never consented to that account, which
+# then moves only at threshold like any other
+# multisig-owned source. The owner need not even be
+# an initialized multisig yet: an account naming a
+# still-uninitialized multisig account initializes and
+# accepts minted funds, transfers out are refused
+# UninitializedAccount while the multisig is
+# uninitialized, and the same transfer succeeds once
+# the multisig initializes -- funds can sit in an
+# account whose authority does not exist yet, pinned
+# as observed in both programs. InitializeImmutableOwner
+# (data [22], the account alone) is where the programs
+# diverge, pinned per program like the native leg:
+# the pinned Token-2022 bytes refuse it on a plain
+# 165-byte account (InvalidAccountData -- no room for
+# the extension) and accept it on a 170-byte account
+# before initialization, writing the ImmutableOwner
+# TLV tail (account-type byte, then type 7, length 0),
+# after which InitializeAccount3 under the multisig,
+# minting, and a two-member transfer all succeed but
+# a two-member SetAuthority owner rotation is refused
+# Custom -- the owner is locked even against the
+# multisig threshold. The pinned SPL Token bytes
+# accept the same instruction on a 165-byte
+# uninitialized account and write nothing: the account
+# initializes byte-identically to a plain account, its
+# owner rotates away under two members, and the new
+# single owner moves the funds -- an immutable-owner
+# request the SPL bytes silently do not honor, stated
+# as observed, not as a claim about other versions.
+# On a 170-byte account the SPL bytes refuse
+# InitializeImmutableOwner, InitializeAccount3,
+# MintTo, and TransferChecked alike
+# (InvalidAccountData), so that account never
+# initializes. Both programs refuse
+# InitializeImmutableOwner after initialization,
+# initialization against an uninitialized mint, an
+# 82-byte wrong-length account, and a system-owned
+# 165-byte account (the system-owned error kind
+# diverges, as in the initialization shapes leg), and
+# both accept an account created holding lamports
+# above rent, the excess staying as lamports with the
+# token amount zero. Refusals -- and the SPL
+# immutable-owner no-op -- leave every watched
+# account's bytes and lamports unchanged; exact
+# modeled bytes and lamports are compared after every
+# case. An account created below rent exemption is
+# not sampled (the runtime refuses the create/allocate
+# itself on this backend, before the token program
+# runs), and mints carrying extensions are not
+# exercised.
+MULTISIG_ACCOUNT_INIT_DST_AMOUNT_BEFORE = 7
+MULTISIG_ACCOUNT_INIT_REFUSAL_AMOUNT = 10_001
+MULTISIG_ACCOUNT_INIT_MINT_AMOUNTS = {
+    "legacy": 1_000_000, "account2": 900_000,
+    "account3": 800_000, "immutable165": 700_000,
+    "immutable170": 600_000, "late": 500_000}
+MULTISIG_ACCOUNT_INIT_TRANSFER_AMOUNTS = {
+    "legacy": 123_457, "account2": 111_111,
+    "account3": 99_999, "immutable165": 88_888,
+    "immutable170": 77_777, "late": 66_666}
+MULTISIG_ACCOUNT_INIT_IMMUTABLE_LEN = 170
+MULTISIG_ACCOUNT_INIT_WRONG_LENGTH = 82
+MULTISIG_ACCOUNT_INIT_EXCESS_LAMPORTS = 12_345
+
+
+def initialize_account_legacy_instruction(
+        account, mint, owner, rent_account=None,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Legacy InitializeAccount instruction tuple. Pure.
+    Data is [1]; accounts are the account writable,
+    then mint, owner, and the rent sysvar readonly
+    non-signers -- the owner is an account reference
+    here, not instruction data, and need not sign.
+    rent_account overrides the rent slot, for the
+    wrong-rent refusal."""
+    rent = rent_account if rent_account is not None \
+        else chain.b58decode(RENT_SYSVAR_ID)
+    return (chain.b58decode(token_program_id),
+            [(account, False, True), (mint, False, False),
+             (owner, False, False), (rent, False, False)],
+            bytes([1]))
+
+
+def initialize_account2_instruction(
+        account, mint, owner, rent_account=None,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """InitializeAccount2 instruction tuple. Pure. Data
+    is [16] plus the owner pubkey; accounts are the
+    account writable, then mint and the rent sysvar
+    readonly. rent_account overrides the rent slot,
+    for the wrong-rent refusal."""
+    rent = rent_account if rent_account is not None \
+        else chain.b58decode(RENT_SYSVAR_ID)
+    return (chain.b58decode(token_program_id),
+            [(account, False, True), (mint, False, False),
+             (rent, False, False)],
+            bytes([16]) + owner)
+
+
+def initialize_account3_instruction(
+        account, mint, owner,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """InitializeAccount3 instruction tuple. Pure. Data
+    is [18] plus the owner pubkey; accounts are the
+    account writable and the mint readonly, with no
+    rent account -- the form every earlier leg's setup
+    used, sampled here as a case in its own right."""
+    return (chain.b58decode(token_program_id),
+            [(account, False, True), (mint, False, False)],
+            bytes([18]) + owner)
+
+
+def initialize_immutable_owner_instruction(
+        account,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """InitializeImmutableOwner instruction tuple. Pure.
+    Data is [22]; the account alone, writable. Whether
+    the pinned bytes record anything is the leg's
+    question, not this builder's."""
+    return (chain.b58decode(token_program_id),
+            [(account, False, True)],
+            bytes([22]))
+
+
+def multisig_account_init_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries the mint, an
+    uninitialized mint, the destination, holder,
+    mallory, member_a..member_c, the initialized 2-of-3
+    multisig, a second multisig account left
+    uninitialized for the late segment, one source per
+    shape (legacy, account2, account3, immutable165,
+    immutable170, late, excess), and the rejected
+    accounts (uninitialized-mint target, wrong-length,
+    system-owned). Model is the exact state after the
+    case: supply, destination amount, which shapes are
+    initialized and their amounts, whether the
+    immutable165 owner has rotated to the holder,
+    whether the immutable170 tail is written, and
+    whether the late multisig is initialized. The two
+    pinned programs diverge at InitializeImmutableOwner,
+    so expect_ok and the model are program-dependent
+    in that segment: under SPL Token the 165-byte
+    request succeeds as a no-op and the 170-byte
+    account never initializes, while under Token-2022
+    the 165-byte request is refused and the 170-byte
+    account initializes with the extension tail and a
+    locked owner. Each refusal differs from a
+    succeeding instruction in one respect -- rent slot,
+    repetition, signer set, account length, account
+    owner, mint state, or initialization order -- so
+    the refusal is attributable to that one
+    difference."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b, c = members
+    mint, dst = addresses["mint"], addresses["dst"]
+    holder, mallory = addresses["holder"], addresses["mallory"]
+    multisig = addresses["multisig"]
+    multisig_late = addresses["multisig_late"]
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    shapes = ("legacy", "account2", "account3",
+              "immutable165", "immutable170", "late",
+              "excess")
+    before = {f"{shape}_initialized": False
+              for shape in shapes}
+    before.update({f"src_{shape}_amount": 0
+                   for shape in shapes})
+    before.update({
+        "immutable165_owner_is_holder": False,
+        "immutable170_extension": False,
+        "multisig_late_initialized": False,
+        "dst_amount":
+            MULTISIG_ACCOUNT_INIT_DST_AMOUNT_BEFORE,
+        "supply": MULTISIG_ACCOUNT_INIT_DST_AMOUNT_BEFORE})
+
+    def step(model, **changes):
+        return {**model, **changes}
+
+    def minted(model, shape):
+        amount = MULTISIG_ACCOUNT_INIT_MINT_AMOUNTS[shape]
+        return step(
+            model,
+            **{f"src_{shape}_amount":
+               model[f"src_{shape}_amount"] + amount},
+            supply=model["supply"] + amount)
+
+    def moved(model, shape):
+        amount = \
+            MULTISIG_ACCOUNT_INIT_TRANSFER_AMOUNTS[shape]
+        return step(
+            model,
+            **{f"src_{shape}_amount":
+               model[f"src_{shape}_amount"] - amount},
+            dst_amount=model["dst_amount"] + amount)
+
+    legacy_live = step(before, legacy_initialized=True)
+    account2_live = step(legacy_live,
+                         account2_initialized=True)
+    account3_live = step(account2_live,
+                         account3_initialized=True)
+    legacy_funded = minted(account3_live, "legacy")
+    account2_funded = minted(legacy_funded, "account2")
+    account3_funded = minted(account2_funded, "account3")
+    legacy_moved = moved(account3_funded, "legacy")
+    account2_moved = moved(legacy_moved, "account2")
+    account3_moved = moved(account2_moved, "account3")
+    # InitializeImmutableOwner on the 165-byte account
+    # changes no modeled state under either program:
+    # refused under Token-2022, a byte-for-byte no-op
+    # under SPL Token.
+    imm165_live = step(account3_moved,
+                       immutable165_initialized=True)
+    imm165_funded = minted(imm165_live, "immutable165")
+    imm165_rotated = step(
+        imm165_funded, immutable165_owner_is_holder=True)
+    imm165_moved = moved(imm165_rotated, "immutable165")
+    if is_2022:
+        imm170_extended = step(
+            imm165_moved, immutable170_extension=True)
+        imm170_live = step(imm170_extended,
+                           immutable170_initialized=True)
+        imm170_funded = minted(imm170_live, "immutable170")
+        imm170_moved = moved(imm170_funded, "immutable170")
+    else:
+        # The 170-byte account never initializes under
+        # the SPL bytes; the whole segment is refused
+        # with the model unchanged.
+        imm170_extended = imm170_live = imm170_funded \
+            = imm170_moved = imm165_moved
+    late_live = step(imm170_moved, late_initialized=True)
+    late_funded = minted(late_live, "late")
+    late_ms_live = step(late_funded,
+                        multisig_late_initialized=True)
+    late_moved = moved(late_ms_live, "late")
+    excess_live = step(late_moved, excess_initialized=True)
+
+    def src(shape):
+        return addresses[f"src_{shape}"]
+
+    def mint_to(shape):
+        return multisig_mint_instruction(
+            mint, src(shape), holder, [],
+            MULTISIG_ACCOUNT_INIT_MINT_AMOUNTS[shape],
+            token_program_id, authority_signer=True)
+
+    def transfer(shape, signer_accounts, amount=None,
+                 authority=None):
+        return multisig_transfer_instruction(
+            src(shape), mint, dst,
+            multisig if authority is None else authority,
+            signer_accounts,
+            MULTISIG_ACCOUNT_INIT_REFUSAL_AMOUNT
+            if amount is None else amount,
+            token_program_id)
+
+    def moved_ix(shape, signer_accounts):
+        return transfer(
+            shape, signer_accounts,
+            MULTISIG_ACCOUNT_INIT_TRANSFER_AMOUNTS[shape])
+
+    def set_owner(shape, new_authority):
+        return multisig_set_authority_instruction(
+            src(shape), multisig, [(a, True), (b, True)],
+            2, new_authority, token_program_id)
+
+    imm170_uninitialized = (
+        "the 170-byte account never initialized: the "
+        "pinned SPL Token bytes refuse that length")
+    return [
+        ("initialize-account-legacy-wrong-rent",
+         initialize_account_legacy_instruction(
+             src("legacy"), mint, multisig,
+             rent_account=mallory,
+             token_program_id=token_program_id),
+         False, "the rent slot holds a non-rent account",
+         (), before),
+        ("initialize-account-legacy",
+         initialize_account_legacy_instruction(
+             src("legacy"), mint, multisig,
+             token_program_id=token_program_id),
+         True, None, (), legacy_live),
+        ("reinitialize-account-legacy",
+         initialize_account_legacy_instruction(
+             src("legacy"), mint, multisig,
+             token_program_id=token_program_id),
+         False, "account is already initialized",
+         (), legacy_live),
+        ("initialize-account2-wrong-rent",
+         initialize_account2_instruction(
+             src("account2"), mint, multisig,
+             rent_account=mallory,
+             token_program_id=token_program_id),
+         False, "the rent slot holds a non-rent account",
+         (), legacy_live),
+        ("initialize-account2",
+         initialize_account2_instruction(
+             src("account2"), mint, multisig,
+             token_program_id=token_program_id),
+         True, None, (), account2_live),
+        ("initialize-account3",
+         initialize_account3_instruction(
+             src("account3"), mint, multisig,
+             token_program_id),
+         True, None, (), account3_live),
+        ("mint-to-legacy", mint_to("legacy"),
+         True, None, ("holder",), legacy_funded),
+        ("mint-to-account2", mint_to("account2"),
+         True, None, ("holder",), account2_funded),
+        ("mint-to-account3", mint_to("account3"),
+         True, None, ("holder",), account3_funded),
+        ("transfer-legacy-one-member",
+         transfer("legacy", [(a, True)]),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), account3_funded),
+        ("transfer-legacy-two-members",
+         moved_ix("legacy", [(a, True), (b, True)]),
+         True, None, ("member_a", "member_b"),
+         legacy_moved),
+        ("transfer-account2-two-members",
+         moved_ix("account2", [(b, True), (c, True)]),
+         True, None, ("member_b", "member_c"),
+         account2_moved),
+        ("transfer-account3-two-members",
+         moved_ix("account3", [(a, True), (c, True)]),
+         True, None, ("member_a", "member_c"),
+         account3_moved),
+        ("initialize-immutable-owner-165",
+         initialize_immutable_owner_instruction(
+             src("immutable165"), token_program_id),
+         not is_2022,
+         "a 165-byte account has no room for the "
+         "ImmutableOwner extension" if is_2022 else None,
+         (), account3_moved),
+        ("initialize-account3-immutable-165",
+         initialize_account3_instruction(
+             src("immutable165"), mint, multisig,
+             token_program_id),
+         True, None, (), imm165_live),
+        ("mint-to-immutable-165", mint_to("immutable165"),
+         True, None, ("holder",), imm165_funded),
+        ("set-owner-immutable-165-two-members",
+         set_owner("immutable165", holder),
+         True, None, ("member_a", "member_b"),
+         imm165_rotated),
+        ("transfer-immutable-165-new-owner",
+         (chain.b58decode(token_program_id),
+          [(src("immutable165"), False, True),
+           (mint, False, False), (dst, False, True),
+           (holder, True, False)],
+          bytes([12])
+          + struct.pack(
+              "<Q",
+              MULTISIG_ACCOUNT_INIT_TRANSFER_AMOUNTS[
+                  "immutable165"])
+          + bytes([behavior.DECIMALS])),
+         True, None, ("holder",), imm165_moved),
+        ("initialize-immutable-owner-170",
+         initialize_immutable_owner_instruction(
+             src("immutable170"), token_program_id),
+         is_2022,
+         "the pinned SPL Token bytes refuse a 170-byte "
+         "account" if not is_2022 else None,
+         (), imm170_extended),
+        ("initialize-account3-immutable-170",
+         initialize_account3_instruction(
+             src("immutable170"), mint, multisig,
+             token_program_id),
+         is_2022,
+         imm170_uninitialized if not is_2022 else None,
+         (), imm170_live),
+        ("mint-to-immutable-170", mint_to("immutable170"),
+         is_2022,
+         imm170_uninitialized if not is_2022 else None,
+         ("holder",), imm170_funded),
+        ("set-owner-immutable-170-two-members",
+         set_owner("immutable170", holder),
+         False,
+         "the ImmutableOwner extension locks the owner "
+         "against even two members" if is_2022
+         else imm170_uninitialized,
+         ("member_a", "member_b"), imm170_funded),
+        ("transfer-immutable-170-two-members",
+         moved_ix("immutable170", [(a, True), (b, True)]),
+         is_2022,
+         imm170_uninitialized if not is_2022 else None,
+         ("member_a", "member_b"), imm170_moved),
+        ("initialize-account-owner-uninitialized-multisig",
+         initialize_account3_instruction(
+             src("late"), mint, multisig_late,
+             token_program_id),
+         True, None, (), late_live),
+        ("mint-to-late", mint_to("late"),
+         True, None, ("holder",), late_funded),
+        ("transfer-late-before-multisig-init",
+         transfer("late", [(a, True), (b, True)],
+                  authority=multisig_late),
+         False, "the owner multisig account is still "
+                "uninitialized",
+         ("member_a", "member_b"), late_funded),
+        ("initialize-multisig-late",
+         initialize_multisig_instruction(
+             multisig_late, members, MULTISIG_M,
+             token_program_id),
+         True, None, (), late_ms_live),
+        ("transfer-late-two-members",
+         transfer(
+             "late", [(a, True), (b, True)],
+             MULTISIG_ACCOUNT_INIT_TRANSFER_AMOUNTS[
+                 "late"],
+             authority=multisig_late),
+         True, None, ("member_a", "member_b"),
+         late_moved),
+        ("initialize-account-uninitialized-mint",
+         initialize_account3_instruction(
+             addresses["src_rejected"],
+             addresses["mint_uninitialized"], multisig,
+             token_program_id),
+         False, "the mint account is uninitialized",
+         (), late_moved),
+        ("initialize-account-wrong-length",
+         initialize_account3_instruction(
+             addresses["src_wrong_length"], mint,
+             multisig, token_program_id),
+         False, "an 82-byte account is not the 165-byte "
+                "token account length",
+         (), late_moved),
+        ("initialize-account-system-owned",
+         initialize_account3_instruction(
+             addresses["src_system_owned"], mint,
+             multisig, token_program_id),
+         False, "the account is owned by the system "
+                "program, not the token program",
+         (), late_moved),
+        ("initialize-account-excess-lamports",
+         initialize_account3_instruction(
+             src("excess"), mint, multisig,
+             token_program_id),
+         True, None, (), excess_live),
+        ("initialize-immutable-owner-after-init",
+         initialize_immutable_owner_instruction(
+             src("account3"), token_program_id),
+         False, "the account is already initialized",
+         (), excess_live),
+    ]
+
+
+def _multisig_account_init_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Multisig account-initialization forms on the
+    validator.
+
+    Setup creates an extension-free mint (holder as
+    mint authority), an uninitialized mint, a
+    holder-owned destination, an initialized 2-of-3
+    multisig, a second multisig account left
+    uninitialized, one uninitialized source per shape
+    (the immutable170 source 170 bytes, the excess
+    source holding lamports above rent), and the
+    rejected accounts (165-byte uninitialized-mint
+    target, 82-byte wrong-length, 165-byte
+    system-owned). The multisig_account_init_cases
+    sequence then runs as signed transactions with the
+    validator payer as fee payer only; bytes and
+    lamports of every watched account are read back
+    after every case and compared to the exact modeled
+    state, refusals and the SPL immutable-owner no-op
+    included. Run for both pinned token programs; the
+    forms agree, InitializeImmutableOwner diverges as
+    modeled per program. An account created below rent
+    exemption and mints carrying extensions are not
+    exercised here."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-account-init{suffix}-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    shapes = ("legacy", "account2", "account3",
+              "immutable165", "immutable170", "late",
+              "excess")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("mint", "mint_uninitialized", "dst",
+                     "multisig", "multisig_late",
+                     *(f"src_{shape}" for shape in shapes),
+                     "src_rejected", "src_wrong_length",
+                     "src_system_owned")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"mint": behavior.MINT_LEN,
+              "mint_uninitialized": behavior.MINT_LEN,
+              "dst": behavior.ACCOUNT_LEN,
+              "multisig": MULTISIG_LEN,
+              "multisig_late": MULTISIG_LEN,
+              "src_immutable170":
+                  MULTISIG_ACCOUNT_INIT_IMMUTABLE_LEN,
+              "src_wrong_length":
+                  MULTISIG_ACCOUNT_INIT_WRONG_LENGTH}
+    for shape in shapes:
+        spaces.setdefault(f"src_{shape}",
+                          behavior.ACCOUNT_LEN)
+    spaces["src_rejected"] = behavior.ACCOUNT_LEN
+    spaces["src_system_owned"] = behavior.ACCOUNT_LEN
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        lamports = rent + (
+            MULTISIG_ACCOUNT_INIT_EXCESS_LAMPORTS
+            if role == "src_excess" else 0)
+        rents[role] = lamports
+        owner = system_key if role == "src_system_owned" \
+            else token_key
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, lamports, spaces[role])
+            + owner)])
+    mint = account_kps["mint"].pubkey
+    dst = account_kps["dst"].pubkey
+    multisig = account_kps["multisig"].pubkey
+    multisig_late = account_kps["multisig_late"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-mint", [payer], [(
+        token_key, [(mint, False, True)],
+        bytes([20, behavior.DECIMALS]) + holder.pubkey
+        + b"\x00")])
+    send_step("initialize-dst", [payer], [(
+        token_key, [(dst, False, True), (mint, False, False)],
+        bytes([18]) + holder.pubkey)])
+    send_step("mint-dst-amount", [payer, holder], [
+        multisig_mint_instruction(
+            mint, dst, holder.pubkey, [],
+            MULTISIG_ACCOUNT_INIT_DST_AMOUNT_BEFORE,
+            token_program_id, authority_signer=True)])
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            token_program_id)])
+
+    def modeled_account(owner, amount, initialized):
+        if not initialized:
+            return bytes(behavior.ACCOUNT_LEN)
+        return behavior.encode_account({
+            "initialized": True, "mint": mint,
+            "owner": owner, "amount": amount,
+            "delegate": None, "state": 1, "is_native": None,
+            "delegated_amount": 0, "close_authority": None})
+
+    def modeled_state(model):
+        state = {
+            "mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": model["supply"],
+                "mint_authority": holder.pubkey,
+                "freeze_authority": None}),
+            "mint_uninitialized": bytes(behavior.MINT_LEN),
+            "dst": modeled_account(
+                holder.pubkey, model["dst_amount"], True),
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "multisig_late": multisig_bytes(
+                MULTISIG_M, members,
+                initialized=model[
+                    "multisig_late_initialized"]),
+            "src_rejected": bytes(behavior.ACCOUNT_LEN),
+            "src_wrong_length": bytes(
+                MULTISIG_ACCOUNT_INIT_WRONG_LENGTH),
+            "src_system_owned": bytes(behavior.ACCOUNT_LEN),
+        }
+        for shape in shapes:
+            owner = multisig_late if shape == "late" \
+                else multisig
+            if shape == "immutable165" and model[
+                    "immutable165_owner_is_holder"]:
+                owner = holder.pubkey
+            data = modeled_account(
+                owner, model[f"src_{shape}_amount"],
+                model[f"{shape}_initialized"])
+            if shape == "immutable170":
+                if model["immutable170_extension"]:
+                    tail = bytes([
+                        2 if model["immutable170_initialized"]
+                        else 0]) + struct.pack("<HH", 7, 0)
+                    data = data + tail
+                else:
+                    data = bytes(
+                        MULTISIG_ACCOUNT_INIT_IMMUTABLE_LEN)
+            state[f"src_{shape}"] = data
+        return state
+
+    watched = {role: kp.pubkey
+               for role, kp in account_kps.items()}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "mallory": mallory.pubkey,
+        "holder": holder.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder}
+    previous = snapshot()
+    pre_model = {f"{shape}_initialized": False
+                 for shape in shapes}
+    pre_model.update({f"src_{shape}_amount": 0
+                      for shape in shapes})
+    pre_model.update({
+        "immutable165_owner_is_holder": False,
+        "immutable170_extension": False,
+        "multisig_late_initialized": False,
+        "dst_amount":
+            MULTISIG_ACCOUNT_INIT_DST_AMOUNT_BEFORE,
+        "supply": MULTISIG_ACCOUNT_INIT_DST_AMOUNT_BEFORE})
+    pre_state_match = all(
+        previous[role]
+        == (rents[role], modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    for label, instruction, expect_ok, reason, signers, \
+            model in multisig_account_init_cases(
+                addresses, token_program_id):
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == rents[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+    final = previous
+    final_model = rows[-1]["model"]
+    imm170_data = final["src_immutable170"][1] or b""
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; the token-account "
+                "initialization forms naming a 2-of-3 "
+                "multisig owner. InitializeAccount, "
+                "InitializeAccount2, and InitializeAccount3 "
+                "initialize byte-identically with no "
+                "member signing, the rent-sysvar forms "
+                "refuse a non-rent rent slot, and each "
+                "source then moves only at threshold. An "
+                "account naming a still-uninitialized "
+                "multisig initializes and accepts funds, "
+                "cannot move until the multisig "
+                "initializes, and then moves under two "
+                "members. "
+                + ("InitializeImmutableOwner is refused "
+                   "on a 165-byte account and accepted on "
+                   "a 170-byte account before "
+                   "initialization, writing the "
+                   "ImmutableOwner tail; the owner then "
+                   "cannot rotate even under two members, "
+                   "while transfers under two members "
+                   "succeed."
+                   if is_2022 else
+                   "InitializeImmutableOwner on a "
+                   "165-byte account succeeds and writes "
+                   "nothing, so the owner still rotates "
+                   "under two members and the new single "
+                   "owner moves the funds; a 170-byte "
+                   "account is refused at every step and "
+                   "never initializes.")
+                + " Initialization against an "
+                "uninitialized mint, an 82-byte "
+                "wrong-length account, and a system-owned "
+                "account are refused, an account holding "
+                "lamports above rent initializes with "
+                "the excess left as lamports, and "
+                "InitializeImmutableOwner after "
+                "initialization is refused. The fee "
+                "payer is a separate key and signs no "
+                "case as a member. An account created "
+                "below rent exemption and mints carrying "
+                "extensions are not exercised; not an "
+                "audit",
+        "token_program_id": token_program_id,
+        "rent_sysvar": RENT_SYSVAR_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "mint": chain.b58encode(mint),
+        "dst": chain.b58encode(dst),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "multisig_account": chain.b58encode(multisig),
+        "late_multisig_account":
+            chain.b58encode(multisig_late),
+        "immutable_len":
+            MULTISIG_ACCOUNT_INIT_IMMUTABLE_LEN,
+        "wrong_length":
+            MULTISIG_ACCOUNT_INIT_WRONG_LENGTH,
+        "excess_lamports":
+            MULTISIG_ACCOUNT_INIT_EXCESS_LAMPORTS,
+        "mint_amounts": dict(
+            MULTISIG_ACCOUNT_INIT_MINT_AMOUNTS),
+        "transfer_amounts": dict(
+            MULTISIG_ACCOUNT_INIT_TRANSFER_AMOUNTS),
+        "dst_amount_before":
+            MULTISIG_ACCOUNT_INIT_DST_AMOUNT_BEFORE,
+        "dst_amount_after": final_model["dst_amount"],
+        "src_amounts_after": {
+            shape: final_model[f"src_{shape}_amount"]
+            for shape in shapes},
+        "supply_after": final_model["supply"],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "late_multisig_decoded":
+            multisig_decode(final["multisig_late"][1]),
+        "dst_decoded": behavior.decode_account(final["dst"][1])
+                       if final["dst"][1] else None,
+        "immutable165_decoded": behavior.decode_account(
+            final["src_immutable165"][1])
+            if final["src_immutable165"][1] else None,
+        "immutable170_decoded": behavior.decode_account(
+            imm170_data) if imm170_data else None,
+        "immutable170_tail_hex":
+            imm170_data[behavior.ACCOUNT_LEN:].hex(),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"] and r["label"]
+                != "initialize-immutable-owner-165")
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
 # --- pinned real Address Lookup Table leg -------------------------
 # Model of the lookup-table program's sampled surface. Table
 # account layout, modeled byte for byte: a 56-byte meta
@@ -8939,6 +9779,14 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     url, payer,
                     behavior.TOKEN_2022_PROGRAM_ID)
             multisig_init_shapes_2022["preload"] = preload
+            multisig_account_init = \
+                _multisig_account_init_leg(url, payer)
+            multisig_account_init["preload"] = preload
+            multisig_account_init_2022 = \
+                _multisig_account_init_leg(
+                    url, payer,
+                    behavior.TOKEN_2022_PROGRAM_ID)
+            multisig_account_init_2022["preload"] = preload
             lookup_table = _lookup_table_leg(url, payer)
             lookup_table["preload"] = preload
             v0_lookup_table = _v0_lookup_leg(url, payer)
@@ -9091,6 +9939,10 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     multisig_init_shapes,
                 "token_2022_multisig_init_shapes":
                     multisig_init_shapes_2022,
+                "token_multisig_account_init":
+                    multisig_account_init,
+                "token_2022_multisig_account_init":
+                    multisig_account_init_2022,
                 "address_lookup_table": lookup_table,
                 "v0_lookup_table": v0_lookup_table,
             }
@@ -10427,6 +11279,191 @@ def _multisig_init_shapes_leg_ok(
             == leg.get("dst_owner"))
 
 
+def _multisig_account_init_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig account-init
+    forms leg against one token program. Pure. The
+    three initialization forms agree across programs;
+    InitializeImmutableOwner diverges, so the gate
+    states each program's own outcomes: under SPL
+    Token the 165-byte request succeeds writing
+    nothing (that case alone succeeds unchanged) and
+    the 170-byte account never initializes, while
+    under Token-2022 the 165-byte request is refused,
+    the 170-byte account initializes with the
+    ImmutableOwner tail, its owner cannot rotate under
+    two members, and its funds move under two members.
+    Either way the immutable165 owner rotates to the
+    holder and moves under the holder alone, the late
+    account cannot move before its multisig
+    initializes and moves after, and the
+    uninitialized-mint, wrong-length, and
+    system-owned initializations never land. Every
+    refusal leaves every watched account unchanged and
+    state- and lamports-matched."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    mint_amounts = MULTISIG_ACCOUNT_INIT_MINT_AMOUNTS
+    transfer_amounts = \
+        MULTISIG_ACCOUNT_INIT_TRANSFER_AMOUNTS
+    moved_shapes = ("legacy", "account2", "account3",
+                    "immutable165", "late")
+    dst_after = (
+        MULTISIG_ACCOUNT_INIT_DST_AMOUNT_BEFORE
+        + sum(transfer_amounts[shape]
+              for shape in moved_shapes)
+        + (transfer_amounts["immutable170"]
+           if is_2022 else 0))
+    supply_after = (
+        MULTISIG_ACCOUNT_INIT_DST_AMOUNT_BEFORE
+        + sum(mint_amounts[shape] for shape in moved_shapes)
+        + (mint_amounts["immutable170"] if is_2022 else 0))
+    src_after = {
+        shape: mint_amounts[shape]
+        - transfer_amounts[shape]
+        for shape in moved_shapes}
+    src_after["immutable170"] = (
+        mint_amounts["immutable170"]
+        - transfer_amounts["immutable170"]
+        if is_2022 else 0)
+    src_after["excess"] = 0
+    imm165 = leg.get("immutable165_decoded") or {}
+    imm170 = leg.get("immutable170_decoded") or {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("rent_sysvar") == RENT_SYSVAR_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("immutable_len")
+            == MULTISIG_ACCOUNT_INIT_IMMUTABLE_LEN
+        and leg.get("wrong_length")
+            == MULTISIG_ACCOUNT_INIT_WRONG_LENGTH
+        and leg.get("excess_lamports")
+            == MULTISIG_ACCOUNT_INIT_EXCESS_LAMPORTS
+        and [c.get("label") for c in cases] == [
+            "initialize-account-legacy-wrong-rent",
+            "initialize-account-legacy",
+            "reinitialize-account-legacy",
+            "initialize-account2-wrong-rent",
+            "initialize-account2",
+            "initialize-account3",
+            "mint-to-legacy",
+            "mint-to-account2",
+            "mint-to-account3",
+            "transfer-legacy-one-member",
+            "transfer-legacy-two-members",
+            "transfer-account2-two-members",
+            "transfer-account3-two-members",
+            "initialize-immutable-owner-165",
+            "initialize-account3-immutable-165",
+            "mint-to-immutable-165",
+            "set-owner-immutable-165-two-members",
+            "transfer-immutable-165-new-owner",
+            "initialize-immutable-owner-170",
+            "initialize-account3-immutable-170",
+            "mint-to-immutable-170",
+            "set-owner-immutable-170-two-members",
+            "transfer-immutable-170-two-members",
+            "initialize-account-owner-uninitialized-multisig",
+            "mint-to-late",
+            "transfer-late-before-multisig-init",
+            "initialize-multisig-late",
+            "transfer-late-two-members",
+            "initialize-account-uninitialized-mint",
+            "initialize-account-wrong-length",
+            "initialize-account-system-owned",
+            "initialize-account-excess-lamports",
+            "initialize-immutable-owner-after-init"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, True, False, False, True,
+            True, True, True, True, False,
+            True, True, True, not is_2022, True,
+            True, True, True, is_2022, is_2022,
+            is_2022, False, is_2022, True, True,
+            False, True, True, False, False,
+            False, True, False]
+        and [c.get("error_kind") for c in cases] == [
+            "InvalidArgument", None, "Custom",
+            "InvalidArgument", None,
+            None, None, None, None,
+            "MissingRequiredSignature",
+            None, None, None,
+            "InvalidAccountData" if is_2022 else None,
+            None,
+            None, None, None,
+            None if is_2022 else "InvalidAccountData",
+            None if is_2022 else "InvalidAccountData",
+            None if is_2022 else "InvalidAccountData",
+            "Custom" if is_2022 else "InvalidArgument",
+            None if is_2022 else "InvalidAccountData",
+            None, None,
+            "UninitializedAccount", None, None,
+            "Custom", "InvalidAccountData",
+            "IncorrectProgramId" if is_2022
+            else "ExternalAccountDataModified",
+            None, "Custom"]
+        and [c.get("signers") for c in cases] == [
+            [], [], [], [], [],
+            [], ["holder"], ["holder"], ["holder"],
+            ["member_a"],
+            ["member_a", "member_b"],
+            ["member_b", "member_c"],
+            ["member_a", "member_c"], [], [],
+            ["holder"], ["member_a", "member_b"],
+            ["holder"], [], [],
+            ["holder"], ["member_a", "member_b"],
+            ["member_a", "member_b"], [], ["holder"],
+            ["member_a", "member_b"], [],
+            ["member_a", "member_b"], [], [],
+            [], [], []]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and [c.get("unchanged") for c in cases
+             if c.get("label")
+             == "initialize-immutable-owner-165"] == [True]
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 15
+        and leg.get("mint_amounts") == mint_amounts
+        and leg.get("transfer_amounts") == transfer_amounts
+        and leg.get("dst_amount_before")
+            == MULTISIG_ACCOUNT_INIT_DST_AMOUNT_BEFORE
+        and leg.get("dst_amount_after") == dst_after
+        and leg.get("src_amounts_after") == src_after
+        and leg.get("supply_after") == supply_after
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and (leg.get("late_multisig_decoded") or {}).get(
+            "initialized")
+        and (leg.get("late_multisig_decoded") or {}).get(
+            "members") == members
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == dst_after
+        and (leg.get("dst_decoded") or {}).get("owner")
+            == leg.get("dst_owner")
+        and imm165.get("owner") == leg.get("dst_owner")
+        and imm165.get("amount")
+            == src_after["immutable165"]
+        and leg.get("immutable170_tail_hex")
+            == ("0207000000" if is_2022 else "0000000000")
+        and imm170.get("amount")
+            == src_after["immutable170"]
+        and imm170.get("state") == (1 if is_2022 else 0)
+        and (imm170.get("owner")
+             == leg.get("multisig_account")
+             if is_2022 else
+             imm170.get("owner")
+             == "11111111111111111111111111111111"))
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -10539,6 +11576,10 @@ def main():
         "token_multisig_init_shapes") or {}
     multisig_init_shapes_2022 = out.get(
         "token_2022_multisig_init_shapes") or {}
+    multisig_account_init = out.get(
+        "token_multisig_account_init") or {}
+    multisig_account_init_2022 = out.get(
+        "token_2022_multisig_account_init") or {}
     lookup_table = out.get("address_lookup_table") or {}
     v0_lookup_table = out.get("v0_lookup_table") or {}
     ok = out.get("level") == "test-validator" \
@@ -10632,6 +11673,11 @@ def main():
             multisig_init_shapes) \
         and _multisig_init_shapes_leg_ok(
             multisig_init_shapes_2022,
+            behavior.TOKEN_2022_PROGRAM_ID) \
+        and _multisig_account_init_leg_ok(
+            multisig_account_init) \
+        and _multisig_account_init_leg_ok(
+            multisig_account_init_2022,
             behavior.TOKEN_2022_PROGRAM_ID) \
         and _lookup_table_leg_ok(lookup_table) \
         and _v0_lookup_leg_ok(v0_lookup_table) \
