@@ -23,3 +23,15 @@ Include the program address, the receipt or check that failed, the expected resu
 ## Where can I learn more?
 
 Start with the README for setup and usage. Read `CONTRIBUTING.md` before proposing a change, and use `SECURITY.md` for sensitive security reports.
+
+## What if the RPC endpoint is slow or rate limited?
+
+Retry the check, or use another RPC endpoint you trust. A timeout means Meridian could not get the evidence it needed, so it is not proof that the deployed bytes changed.
+
+## Does a passing receipt mean a program is safe?
+
+No. It means the checks in that receipt passed against the deployed bytes at that time. It is not a full security audit, and it does not cover anything outside those checks.
+
+## Can I run Meridian locally?
+
+Yes. The README uses Python 3.12, so follow its setup steps, then use `./start.sh` and `./stop.sh` for the local providers and router.
