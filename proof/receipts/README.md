@@ -213,3 +213,17 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   rebuild run, source correspondence unchecked. Canonical IDL
   and security metadata absences pinned. Behavior unchecked,
   verified fresh after issue. Not an audit.
+
+- `drift-v2-2026-12-27.json` / `.md` — Drift v2,
+  `dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 429731225), 6,673,069-byte deployed bytes
+  sha256
+  `8fd1059e0de70ab1e8c8939d5b12a5a1195c713ce7c894c0ae946d24131c4b3c`
+  at issue. Eighteenth program receipted. No verified-build
+  record under the current authority; absence pinned, no
+  rebuild run, source correspondence unchecked. Canonical IDL
+  metadata present, mutable, under no metadata authority,
+  pinned by hash and not parsed; canonical security metadata
+  absence pinned. Behavior unchecked, verified fresh after
+  issue. Not an audit.

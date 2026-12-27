@@ -603,6 +603,43 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_drift_v2_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "drift-v2-2026-12-27.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH")
+        self.assertEqual(r["program"]["bytecode_len"], 6673069)
+        self.assertEqual(r["elf"]["text_len"], 158552)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         429731225)
+        # Live off-curve PDA upgrade authority. No verified-
+        # build record under it; absence is pinned, so one
+        # appearing stales this receipt. No rebuild is run
+        # and source correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "8jj7zJgdr5bDndc7evM74FMGwzLPmd4u4QxNzFi1BMai")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL metadata present and mutable under no
+        # metadata authority (hashed, not parsed); canonical
+        # security metadata absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [True, False])
+        idl = r["metadata"]["pins"][0]
+        self.assertIsNone(idl["authority"])
+        self.assertTrue(idl["mutable"])
+        self.assertFalse(idl["authority_matches_upgrade"])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()
