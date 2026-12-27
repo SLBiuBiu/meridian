@@ -2948,6 +2948,104 @@ theorem runFastTraceFuel_overlay_congr {fp : FProg}
   exact ⟨hout1.trans (by rw [habs]; exact hout2.symm),
     htr1.trans (by rw [habs]; exact htr2.symm)⟩
 
+/-- Fast-layer chunk composition: if the first fuel
+    segment ends still running in `s'`, the whole
+    `m + n` run is the second segment from `s'`, with
+    the trace the concatenation of the two segment
+    traces. This is the fast-layer counterpart of
+    `runFuel_append` / `traceFuel_append_running`, so
+    checkpointed chunk decides chain inside the
+    kernel-executable representation itself, not only
+    after abstraction. -/
+theorem runFastTraceFuel_append_running (fp : FProg) :
+    ∀ (m n : Nat) (s s' : FState),
+      (runFastTraceFuel fp m s).1 = .running s' →
+      runFastTraceFuel fp (m + n) s
+        = ((runFastTraceFuel fp n s').1,
+            (runFastTraceFuel fp m s).2
+              ++ (runFastTraceFuel fp n s').2) := by
+  intro m
+  induction m with
+  | zero =>
+      intro n s s' h
+      have hs : s' = s := by
+        have h' : (runFastTraceFuel fp 0 s).1
+            = .running s' := h
+        simp only [runFastTraceFuel] at h'
+        injection h' with h''
+        exact h''.symm
+      subst hs
+      simp [runFastTraceFuel]
+  | succ m ih =>
+      intro n s s' h
+      cases hstep : fStep fp s with
+      | running s'' =>
+          have hfirst : (runFastTraceFuel fp m s'').1
+              = .running s' := by
+            have h' := h
+            simp only [runFastTraceFuel, hstep] at h'
+            exact h'
+          have hsplit := ih n s'' s' hfirst
+          have hwhole : m + 1 + n = (m + n) + 1 := by
+            omega
+          rw [hwhole]
+          simp only [runFastTraceFuel, hstep]
+          rw [hsplit]
+          rfl
+      | halted r0 s'' =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+      | fault f s'' =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+
+/-- Checkpoint substitution through a chunk boundary, in
+    one statement: if a first segment ends still running
+    in a history-form state `s'`, and `s''` is the same
+    checkpoint with the write overlay in another form
+    (field-for-field equal, overlays passing the equality
+    check), then continuing from the substituted
+    checkpoint for the remaining fuel gives the same
+    abstracted outcome as the unsegmented `m + n` run,
+    and the two segment traces concatenate to the whole
+    run's trace. This is exactly the step the chunked
+    kernel decides rely on at every boundary --
+    compaction between chunks -- composed from
+    `runFastTraceFuel_append_running` and
+    `runFastTraceFuel_overlay_congr`; the concrete
+    overlay of the substituted run may still differ in
+    form from the unsegmented run's. -/
+theorem runFastTraceFuel_checkpoint_overlay_congr
+    {fp : FProg} (hdst : fDstBoundOk fp = true)
+    {m : Nat} {s s' s'' : FState}
+    (hfirst : (runFastTraceFuel fp m s).1
+      = .running s')
+    (hlen' : s'.regs.length = 11)
+    (hlen'' : s''.regs.length = 11)
+    (hregs : s'.regs = s''.regs) (hpc : s'.pc = s''.pc)
+    (hstack : s'.stack = s''.stack)
+    (hbase : s'.baseMem = s''.baseMem)
+    (hregions : s'.regions = s''.regions)
+    (hlogs : s'.logs = s''.logs)
+    (hret : s'.returnData = s''.returnData)
+    (hover : fOverlayEqBool s'.writes s''.writes = true)
+    (n : Nat) :
+    absOutcome (runFastTraceFuel fp n s'').1
+      = absOutcome (runFastTraceFuel fp (m + n) s).1
+    ∧ (runFastTraceFuel fp m s).2
+        ++ (runFastTraceFuel fp n s'').2
+      = (runFastTraceFuel fp (m + n) s).2 := by
+  have hsplit := runFastTraceFuel_append_running fp m n
+    s s' hfirst
+  obtain ⟨hout, htr⟩ := runFastTraceFuel_overlay_congr
+    hdst hlen' hlen'' hregs hpc hstack hbase hregions
+    hlogs hret hover n
+  constructor
+  · rw [hsplit]
+    exact hout.symm
+  · rw [hsplit]
+    rw [← htr]
+
 theorem packTrace_append (base : Nat) :
     ∀ (l1 l2 : List Nat),
       packTrace base (l1 ++ l2)
