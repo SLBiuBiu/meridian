@@ -1922,27 +1922,120 @@ def check_token_2022_multisig_data_shapes(out):
 
 def check_token_2022_multisig_extensions(out):
     multisig_extensions = out["token_2022_multisig_extensions"]
-    assert multisig_extensions["preload"] == "agave genesis --bpf-program", multisig_extensions
-    assert multisig_extensions["all_agree"] and multisig_extensions["pre_state_match"], multisig_extensions
-    assert multisig_extensions["token_program_id"] == "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", multisig_extensions
-    assert multisig_extensions["multisig_len"] == 355 and len(set(multisig_extensions["members"])) == 3, multisig_extensions
-    assert multisig_extensions["mint_len"] == 314 and multisig_extensions["account_len"] == 178 and multisig_extensions["ata_len"] == 182, multisig_extensions
-    assert multisig_extensions["fee_basis_points"] == 250 and multisig_extensions["fee_maximum"] == 4000, multisig_extensions
-    assert [c["label"] for c in multisig_extensions["cases"]] == ['reinitialize-transfer-fee-config', 'reinitialize-permanent-delegate', 'plain-transfer-fee-mint', 'transfer-checked-capped-fee', 'transfer-checked-bps-fee', 'withdraw-one-member', 'withdraw-duplicate-member', 'withdraw-member-and-nonmember', 'withdraw-wrong-authority', 'withdraw-two-members', 'permanent-delegate-transfer-one-member', 'permanent-delegate-transfer-duplicate-member', 'permanent-delegate-transfer-member-and-nonmember', 'permanent-delegate-transfer-two-members', 'permanent-delegate-burn-one-member', 'permanent-delegate-burn-two-members', 'create-ata-extension-mint', 'transfer-checked-to-ata', 'create-ata-extension-mint-again'], multisig_extensions
-    assert [c["actual_ok"] for c in multisig_extensions["cases"]] == [False, False, False, True, True, False, False, False, False, True, False, False, False, True, False, True, True, True, False], multisig_extensions
-    assert [c["error_kind"] for c in multisig_extensions["cases"]] == ['Custom', 'Custom', 'Custom', None, None, 'MissingRequiredSignature', 'MissingRequiredSignature', 'MissingRequiredSignature', 'Custom', None, 'MissingRequiredSignature', 'MissingRequiredSignature', 'MissingRequiredSignature', None, 'MissingRequiredSignature', None, None, None, 'IllegalOwner'], multisig_extensions
-    assert [c["signers"] for c in multisig_extensions["cases"]] == [[], [], ['holder'], ['holder'], ['holder'], ['member_a'], ['member_a'], ['member_a', 'mallory'], ['mallory'], ['member_a', 'member_b'], ['member_a'], ['member_a'], ['member_a', 'mallory'], ['member_b', 'member_c'], ['member_a'], ['member_a', 'member_c'], [], ['holder'], []], multisig_extensions
-    assert all(c["state_match"] and c["lamports_match"] for c in multisig_extensions["cases"]), multisig_extensions
-    assert all(c["unchanged"] for c in multisig_extensions["cases"] if not c["actual_ok"]), multisig_extensions
-    assert all(multisig_extensions["bytes_match"].values()) and len(multisig_extensions["bytes_match"]) == 6, multisig_extensions
-    assert multisig_extensions["src_amount_before"] == 1000000 and multisig_extensions["dst_amount_before"] == 7, multisig_extensions
-    assert multisig_extensions["supply_after"] == 990007 and multisig_extensions["src_amount_after"] == 610000 and multisig_extensions["dst_amount_after"] == 332257, multisig_extensions
-    assert multisig_extensions["dst_withheld_after"] == 1250 and multisig_extensions["fee_dst_amount_after"] == 6500, multisig_extensions
-    assert multisig_extensions["ata_amount_after"] == 39000 and multisig_extensions["ata_withheld_after"] == 1000, multisig_extensions
-    assert multisig_extensions["ata_tail_hex"] == multisig_extensions["expected_ata_tail_hex"], multisig_extensions
-    assert multisig_extensions["mint_decoded"]["supply"] == 990007 and multisig_extensions["mint_decoded"]["freeze_authority"] is None, multisig_extensions
-    assert multisig_extensions["src_decoded"]["amount"] == 610000 and multisig_extensions["src_decoded"]["owner"] == multisig_extensions["src_owner"] and multisig_extensions["dst_decoded"]["amount"] == 332257 and multisig_extensions["dst_decoded"]["owner"] == multisig_extensions["dst_owner"], multisig_extensions
-    assert multisig_extensions["fee_dst_decoded"]["amount"] == 6500 and multisig_extensions["fee_dst_decoded"]["owner"] == multisig_extensions["multisig_account"] and multisig_extensions["ata_decoded"]["amount"] == 39000 and multisig_extensions["ata_decoded"]["owner"] == multisig_extensions["ata_owner"] and multisig_extensions["ata_decoded"]["mint"] == multisig_extensions["mint"], multisig_extensions
+    assert (
+        multisig_extensions["preload"] == "agave genesis --bpf-program"
+    ), multisig_extensions
+    assert (
+        multisig_extensions["all_agree"] and
+        multisig_extensions["pre_state_match"]
+    ), multisig_extensions
+    assert (
+        multisig_extensions["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    ), multisig_extensions
+    assert (
+        multisig_extensions["multisig_len"] == 355 and
+        len(set(multisig_extensions["members"])) == 3
+    ), multisig_extensions
+    assert (
+        multisig_extensions["mint_len"] == 314 and
+        multisig_extensions["account_len"] == 178 and
+        multisig_extensions["ata_len"] == 182
+    ), multisig_extensions
+    assert (
+        multisig_extensions["fee_basis_points"] == 250 and
+        multisig_extensions["fee_maximum"] == 4000
+    ), multisig_extensions
+    assert (
+        [c["label"] for c in multisig_extensions["cases"]] ==
+        ['reinitialize-transfer-fee-config', 'reinitialize-permanent-delegate',
+        'plain-transfer-fee-mint', 'transfer-checked-capped-fee',
+        'transfer-checked-bps-fee', 'withdraw-one-member',
+        'withdraw-duplicate-member', 'withdraw-member-and-nonmember',
+        'withdraw-wrong-authority', 'withdraw-two-members',
+        'permanent-delegate-transfer-one-member',
+        'permanent-delegate-transfer-duplicate-member',
+        'permanent-delegate-transfer-member-and-nonmember',
+        'permanent-delegate-transfer-two-members',
+        'permanent-delegate-burn-one-member',
+        'permanent-delegate-burn-two-members', 'create-ata-extension-mint',
+        'transfer-checked-to-ata', 'create-ata-extension-mint-again']
+    ), multisig_extensions
+    assert (
+        [c["actual_ok"] for c in multisig_extensions["cases"]] == [False, False,
+        False, True, True, False, False, False, False, True, False, False,
+        False, True, False, True, True, True, False]
+    ), multisig_extensions
+    assert (
+        [c["error_kind"] for c in multisig_extensions["cases"]] == ['Custom',
+        'Custom', 'Custom', None, None, 'MissingRequiredSignature',
+        'MissingRequiredSignature', 'MissingRequiredSignature', 'Custom', None,
+        'MissingRequiredSignature', 'MissingRequiredSignature',
+        'MissingRequiredSignature', None, 'MissingRequiredSignature', None,
+        None, None, 'IllegalOwner']
+    ), multisig_extensions
+    assert (
+        [c["signers"] for c in multisig_extensions["cases"]] == [[], [],
+        ['holder'], ['holder'], ['holder'], ['member_a'], ['member_a'],
+        ['member_a', 'mallory'], ['mallory'], ['member_a', 'member_b'],
+        ['member_a'], ['member_a'], ['member_a', 'mallory'], ['member_b',
+        'member_c'], ['member_a'], ['member_a', 'member_c'], [], ['holder'], []]
+    ), multisig_extensions
+    assert (
+        all(c["state_match"] and c["lamports_match"] for c in
+        multisig_extensions["cases"])
+    ), multisig_extensions
+    assert (
+        all(c["unchanged"] for c in multisig_extensions["cases"] if not
+        c["actual_ok"])
+    ), multisig_extensions
+    assert (
+        all(multisig_extensions["bytes_match"].values()) and
+        len(multisig_extensions["bytes_match"]) == 6
+    ), multisig_extensions
+    assert (
+        multisig_extensions["src_amount_before"] == 1000000 and
+        multisig_extensions["dst_amount_before"] == 7
+    ), multisig_extensions
+    assert (
+        multisig_extensions["supply_after"] == 990007 and
+        multisig_extensions["src_amount_after"] == 610000 and
+        multisig_extensions["dst_amount_after"] == 332257
+    ), multisig_extensions
+    assert (
+        multisig_extensions["dst_withheld_after"] == 1250 and
+        multisig_extensions["fee_dst_amount_after"] == 6500
+    ), multisig_extensions
+    assert (
+        multisig_extensions["ata_amount_after"] == 39000 and
+        multisig_extensions["ata_withheld_after"] == 1000
+    ), multisig_extensions
+    assert (
+        multisig_extensions["ata_tail_hex"] ==
+        multisig_extensions["expected_ata_tail_hex"]
+    ), multisig_extensions
+    assert (
+        multisig_extensions["mint_decoded"]["supply"] == 990007 and
+        multisig_extensions["mint_decoded"]["freeze_authority"] is None
+    ), multisig_extensions
+    assert (
+        multisig_extensions["src_decoded"]["amount"] == 610000 and
+        multisig_extensions["src_decoded"]["owner"] ==
+        multisig_extensions["src_owner"] and
+        multisig_extensions["dst_decoded"]["amount"] == 332257 and
+        multisig_extensions["dst_decoded"]["owner"] ==
+        multisig_extensions["dst_owner"]
+    ), multisig_extensions
+    assert (
+        multisig_extensions["fee_dst_decoded"]["amount"] == 6500 and
+        multisig_extensions["fee_dst_decoded"]["owner"] ==
+        multisig_extensions["multisig_account"] and
+        multisig_extensions["ata_decoded"]["amount"] == 39000 and
+        multisig_extensions["ata_decoded"]["owner"] ==
+        multisig_extensions["ata_owner"] and
+        multisig_extensions["ata_decoded"]["mint"] ==
+        multisig_extensions["mint"]
+    ), multisig_extensions
     for case in multisig_extensions["cases"]:
         assert case["evidence"]["available"], case
         assert case["evidence"]["compute_units"] > 0, case
