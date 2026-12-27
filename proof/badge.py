@@ -72,6 +72,8 @@ RECEIPTS = {
         "proof/receipts/jito-tip-distribution-2026-12-27.json",
     "marginfi-v2":
         "proof/receipts/marginfi-v2-2026-12-27.json",
+    "openbook-v2":
+        "proof/receipts/openbook-v2-2026-12-27.json",
 }
 
 COLORS = {
