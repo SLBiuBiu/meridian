@@ -227,3 +227,19 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   pinned by hash and not parsed; canonical security metadata
   absence pinned. Behavior unchecked, verified fresh after
   issue. Not an audit.
+
+- `raydium-clmm-2026-12-27.json` / `.md` — Raydium CLMM,
+  `CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 459932378), 1,700,160-byte deployed bytes
+  sha256
+  `e9ae00f7bdfa3b104595e68b3e328d108029e16af3ba4fb1f3968210178ffc5c`
+  at issue. Nineteenth program receipted. Verified-build
+  record present but recorded before the current deployment
+  (recorded deploy slot 420523037), so it does not cover
+  these bytes; no rebuild run, source correspondence
+  unchecked. Canonical IDL metadata present, mutable, under
+  a metadata authority differing from the upgrade authority,
+  pinned by hash and not parsed; canonical security metadata
+  absence pinned. Behavior unchecked, verified fresh after
+  issue. Not an audit.

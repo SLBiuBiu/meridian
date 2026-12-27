@@ -640,6 +640,49 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_raydium_clmm_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "raydium-clmm-2026-12-27.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK")
+        self.assertEqual(r["program"]["bytecode_len"], 1700160)
+        self.assertEqual(r["elf"]["text_len"], 1389232)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         459932378)
+        # Live off-curve PDA upgrade authority. Verified-build
+        # record present but recorded before the current
+        # deployment, so it does not cover these bytes. No
+        # rebuild is run; source correspondence unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "FytDrVzDybM1TwFQPGb8qaxZR7dBCzNeqT3vtQsceZQK")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        vb = r["authority"]["verified_build"]
+        self.assertEqual(vb["status"], "present")
+        self.assertEqual(vb["deploy_slot_relation"],
+                         "recorded-before-deployment")
+        self.assertEqual(
+            vb["record"]["recorded_deploy_slot"], 420523037)
+        # Canonical IDL metadata present and mutable under a
+        # metadata authority differing from the upgrade
+        # authority (hashed, not parsed); canonical security
+        # metadata absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [True, False])
+        idl = r["metadata"]["pins"][0]
+        self.assertEqual(
+            idl["authority"],
+            "idLqqjj3SJmeTLobCXVdcb6RoigjfhsFYjMXan755Ej")
+        self.assertTrue(idl["mutable"])
+        self.assertFalse(idl["authority_matches_upgrade"])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()
