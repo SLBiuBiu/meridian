@@ -1046,3 +1046,6 @@ Validator: multisig delegate burn and delegate replacement legs both token progr
 
 ## 2026-12-27 iteration 18
 Validator: multisig native wrapped SOL legs both token programs, 15 cases each, first leg where pinned ELFs diverge (Token-2022 refuses native init), refusals unchanged. Bridge: rent-epoch/executable-data/truncated-early Memo shapes kernel decided (29 inputs), checkpoint trichotomy proved, equivalence not proved. Receipt: OpenBook v2 twenty-second, verified fresh, no verified build record. 551 tests.
+
+## 2026-12-27 iteration 19
+Validator: multisig initialization shapes both token programs, 25 cases each, duplicate slots count toward threshold, refusals unchanged. Bridge: owner-data/surrogate/truncated-four-byte Memo shapes kernel decided (32 inputs), four-segment and packed-trace composition proved, equivalence not proved. Receipt: PumpSwap AMM twenty-third, verified fresh, no verified build record. 561 tests.
