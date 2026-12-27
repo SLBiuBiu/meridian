@@ -3729,6 +3729,96 @@ theorem runFastTraceFuel_append_five_running_trace_length
     runFastTraceFuel_trace_length_eq_of_running fp l
       s''' s'''' h4]
 
+/-- Checkpoint composition across five boundaries,
+    concrete form: if five successive fuel segments each
+    end still running, the whole
+    `m + n + k + l + p + q` run is the sixth segment
+    from the fifth checkpoint, with the six segment
+    traces concatenating in order. Composed from
+    `runFastTraceFuel_append_five_running` and
+    `runFastTraceFuel_append_running`; this is the
+    five-boundary step a chunked kernel decide relies on
+    when a decided execution spans more than five
+    chunks, stated without abstraction so the checkpoint
+    states themselves chain. -/
+theorem runFastTraceFuel_append_six_running
+    (fp : FProg) (m n k l p q : Nat)
+    (s s' s'' s''' s'''' s''''' : FState)
+    (h1 : (runFastTraceFuel fp m s).1 = .running s')
+    (h2 : (runFastTraceFuel fp n s').1 = .running s'')
+    (h3 : (runFastTraceFuel fp k s'').1
+      = .running s''')
+    (h4 : (runFastTraceFuel fp l s''').1
+      = .running s'''')
+    (h5 : (runFastTraceFuel fp p s'''').1
+      = .running s''''') :
+    runFastTraceFuel fp (m + n + k + l + p + q) s
+      = ((runFastTraceFuel fp q s''''').1,
+          (runFastTraceFuel fp m s).2
+            ++ (runFastTraceFuel fp n s').2
+            ++ (runFastTraceFuel fp k s'').2
+            ++ (runFastTraceFuel fp l s''').2
+            ++ (runFastTraceFuel fp p s'''').2
+            ++ (runFastTraceFuel fp q s''''').2) := by
+  have hmnklp := runFastTraceFuel_append_five_running fp
+    m n k l p s s' s'' s''' s'''' h1 h2 h3 h4
+  have hfirst : (runFastTraceFuel fp (m + n + k + l + p) s).1
+      = .running s''''' := by
+    rw [hmnklp]
+    exact h5
+  have hwhole := runFastTraceFuel_append_running fp
+    (m + n + k + l + p) q s s''''' hfirst
+  rw [hwhole, hmnklp, List.append_assoc,
+    List.append_assoc, List.append_assoc,
+    List.append_assoc]
+
+/-- Trace length across five concrete checkpoints: if
+    the first five fuel segments each end still running,
+    the whole `m + n + k + l + p + q` run's trace has
+    exactly `m + n + k + l + p` pcs from the first five
+    segments plus the continuation's trace length from
+    the fifth checkpoint -- no boundary drops or
+    duplicates a pc, and each running segment
+    contributes its full fuel. Composed from
+    `runFastTraceFuel_append_six_running`,
+    `List.length_append` and
+    `runFastTraceFuel_trace_length_eq_of_running`, so
+    the step counts a chunked kernel decide pins over
+    six successive chunks add up to the whole
+    execution's trace length with every boundary counted
+    once. -/
+theorem runFastTraceFuel_append_six_running_trace_length
+    (fp : FProg) (m n k l p q : Nat)
+    (s s' s'' s''' s'''' s''''' : FState)
+    (h1 : (runFastTraceFuel fp m s).1 = .running s')
+    (h2 : (runFastTraceFuel fp n s').1
+      = .running s'')
+    (h3 : (runFastTraceFuel fp k s'').1
+      = .running s''')
+    (h4 : (runFastTraceFuel fp l s''').1
+      = .running s'''')
+    (h5 : (runFastTraceFuel fp p s'''').1
+      = .running s''''') :
+    (runFastTraceFuel fp (m + n + k + l + p + q) s).2.length
+      = m + n + k + l + p
+        + (runFastTraceFuel fp q s''''').2.length := by
+  rw [runFastTraceFuel_append_six_running fp m n k l p q
+    s s' s'' s''' s'''' s''''' h1 h2 h3 h4 h5]
+  simp only []
+  rw [List.length_append, List.length_append,
+    List.length_append, List.length_append,
+    List.length_append,
+    runFastTraceFuel_trace_length_eq_of_running fp m
+      s s' h1,
+    runFastTraceFuel_trace_length_eq_of_running fp n
+      s' s'' h2,
+    runFastTraceFuel_trace_length_eq_of_running fp k
+      s'' s''' h3,
+    runFastTraceFuel_trace_length_eq_of_running fp l
+      s''' s'''' h4,
+    runFastTraceFuel_trace_length_eq_of_running fp p
+      s'''' s''''' h5]
+
 /-- Trace composition across a checkpoint: if the first
     fuel segment ends still running in `s'`, the whole
     trace is the first segment's trace followed by the
