@@ -714,6 +714,50 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_marginfi_v2_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "marginfi-v2-2026-12-27.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA")
+        self.assertEqual(r["program"]["bytecode_len"], 3168592)
+        self.assertEqual(r["elf"]["text_len"], 3002208)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         483802343)
+        # Live off-curve PDA upgrade authority. A verified-
+        # build record is present under it but predates the
+        # current deployment, so as recorded it does not
+        # cover these bytes; no rebuild is run and source
+        # correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "J3oBkTkDXU3TcAggJEa3YeBZE5om5yNAdTtLVNXFD47")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        vb = r["authority"]["verified_build"]
+        self.assertEqual(vb["status"], "present")
+        self.assertEqual(vb["deploy_slot_relation"],
+                         "recorded-before-deployment")
+        self.assertEqual(
+            vb["record"]["recorded_deploy_slot"], 456093551)
+        # Canonical IDL metadata present and mutable under a
+        # metadata authority differing from the upgrade
+        # authority (hashed, not parsed); canonical security
+        # metadata absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [True, False])
+        idl = r["metadata"]["pins"][0]
+        self.assertEqual(
+            idl["authority"],
+            "DAk11ggGw3TR39sJfzxuhSWtSraEVCtSHYBZRaCXKiMf")
+        self.assertTrue(idl["mutable"])
+        self.assertFalse(idl["authority_matches_upgrade"])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()
