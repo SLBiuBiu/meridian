@@ -73,7 +73,6 @@ import memo_bridge as mb  # noqa: E402
 import proofseat  # noqa: E402
 import sbpf  # noqa: E402
 import sbpf_dst_signer as ds  # noqa: E402
-import sbpf_overlay_signers as ov  # noqa: E402
 import sbpf_signed as ss  # noqa: E402
 import sbpf_signer_matrix as sm  # noqa: E402
 import sbpf_slice  # noqa: E402
