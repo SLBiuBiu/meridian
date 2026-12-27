@@ -1037,3 +1037,6 @@ Validator: multisig owner approve/revoke legs both token programs, 17 cases each
 
 ## 2026-12-27 iteration 15
 Validator: multisig set-authority variants both token programs, 27 cases each, freeze/owner/close/mint rotation and clearing, refusals unchanged. Bridge: executable/rejecting Memo shapes kernel decided, terminal stability proved, equivalence not proved. Receipt: Raydium CLMM nineteenth, verified fresh, verified build record predates deployment. 521 tests.
+
+## 2026-12-27 iteration 16
+Validator: multisig checked/burn legs both token programs, 27 cases each, refusals unchanged. Bridge: partial-log/data/truncated Memo shapes kernel decided (23 inputs), append dichotomy proved, equivalence not proved. Receipt: Jito Tip Distribution twentieth, verified fresh, no verified build record. 531 tests.
