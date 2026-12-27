@@ -3250,7 +3250,7 @@ class TransactionShapeTest(unittest.TestCase):
                     .MULTISIG_NATIVE_TRANSFER_AMOUNT,
                 "holder_lamports_before": test_validator
                     .MULTISIG_NATIVE_HOLDER_LAMPORTS,
-                "holder_lamports_after": 699999,
+                "holder_lamports_after": 1699999,
                 "src_rent_lamports": rent,
                 "rent_destination_lamports_before": 0,
                 "other_decoded": {"amount": 500}}

@@ -6141,7 +6141,7 @@ MULTISIG_NATIVE_SRC_TOPUP = 250_000
 MULTISIG_NATIVE_DST_TOPUP = 50_001
 MULTISIG_NATIVE_TRANSFER_AMOUNT = 123_457
 MULTISIG_NATIVE_REFUSAL_AMOUNT = 111_111
-MULTISIG_NATIVE_HOLDER_LAMPORTS = 1_000_000
+MULTISIG_NATIVE_HOLDER_LAMPORTS = 2_000_000
 
 
 def initialize_native_account_instruction(
@@ -9677,6 +9677,26 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
             # mint its token leg initialized, so its CPI into
             # that token program runs against live token
             # state.
+            # Per-transaction evidence where the backend
+            # provides it: slot, fee, compute units, log tail
+            # from getTransaction at confirmed commitment.
+            # Fetched before the token legs run: a long run
+            # outlives the validator's transaction history
+            # window, and the earliest lifecycle signatures
+            # stop resolving by the end.
+            evidence_sigs = {}
+            for step_list in (steps, life_steps, refusal_steps,
+                              enforcement_steps):
+                for entry in step_list:
+                    if entry.get("sig"):
+                        evidence_sigs[entry["step"]] = \
+                            entry["sig"]
+            evidence_sigs["extendProgram"] = extend_step["sig"]
+            evidence_sigs["closeProgramData"] = \
+                close_step["sig"]
+            tx_evidence = {
+                name: _tx_evidence(url, sig)
+                for name, sig in evidence_sigs.items()}
             preload = (
                 "surfpool surfnet_setAccount cheatcode"
                 if backend == "surfpool" else
@@ -9790,22 +9810,6 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
             lookup_table = _lookup_table_leg(url, payer)
             lookup_table["preload"] = preload
             v0_lookup_table = _v0_lookup_leg(url, payer)
-            # Per-transaction evidence where the backend
-            # provides it: slot, fee, compute units, log tail
-            # from getTransaction at confirmed commitment.
-            evidence_sigs = {}
-            for step_list in (steps, life_steps, refusal_steps,
-                              enforcement_steps):
-                for entry in step_list:
-                    if entry.get("sig"):
-                        evidence_sigs[entry["step"]] = \
-                            entry["sig"]
-            evidence_sigs["extendProgram"] = extend_step["sig"]
-            evidence_sigs["closeProgramData"] = \
-                close_step["sig"]
-            tx_evidence = {
-                name: _tx_evidence(url, sig)
-                for name, sig in evidence_sigs.items()}
             lifecycle = {
                 "variant_note": "same-length variant ELF, one "
                                 "log-string byte changed; stands "
