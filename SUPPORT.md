@@ -2,13 +2,13 @@
 
 ## Before opening an issue
 
-1. Read the README section on what a receipt proves, then check `docs/FAQ.md`.
+1. Read the README section on what a receipt proves, then check `docs/faq.md`.
 2. Re-run verification against a reachable Solana RPC endpoint. A receipt can look stale after a program upgrade, and an unreachable RPC endpoint is not evidence that the deployed bytes changed.
 3. Note whether the result was verified, stale, or unknown. Unknown means Meridian could not obtain the evidence it needed, so include the RPC error rather than treating it as a mismatch.
 
 ## Reporting a problem
 
-Open an issue in this repository and include:
+Use the Bug report template for a receipt, bridge, or check result that looks wrong or overstated, and include:
 
 - The program ID and cluster you checked.
 - The Meridian version or commit.
@@ -18,9 +18,9 @@ Open an issue in this repository and include:
 
 Do not include private keys, seed phrases, or signing material. Meridian only needs public program data to verify a receipt.
 
-## Requesting a trial or a new invariant
+## Requesting a receipt or a trial
 
-Use the issue templates for a free trial request or a new invariant. For an invariant, explain the deployed bytes or account state it should check and what result would count as a failure.
+Use the Receipt trial request template for a free trial receipt for one program on one cluster, including any invariants you care about. Use the Receipt request template to ask for a receipt for a new program. For a feature request or anything else, open a blank issue and explain what you need.
 
 ## Security problems
 
