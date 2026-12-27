@@ -74,6 +74,8 @@ RECEIPTS = {
         "proof/receipts/marginfi-v2-2026-12-27.json",
     "openbook-v2":
         "proof/receipts/openbook-v2-2026-12-27.json",
+    "pump-swap":
+        "proof/receipts/pump-swap-2026-12-27.json",
 }
 
 COLORS = {
