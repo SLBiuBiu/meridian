@@ -76,6 +76,8 @@ RECEIPTS = {
         "proof/receipts/openbook-v2-2026-12-27.json",
     "pump-swap":
         "proof/receipts/pump-swap-2026-12-27.json",
+    "raydium-cpmm":
+        "proof/receipts/raydium-cpmm-2026-12-27.json",
 }
 
 COLORS = {
