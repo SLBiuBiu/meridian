@@ -70,6 +70,8 @@ RECEIPTS = {
         "proof/receipts/raydium-clmm-2026-12-27.json",
     "jito-tip-distribution":
         "proof/receipts/jito-tip-distribution-2026-12-27.json",
+    "marginfi-v2":
+        "proof/receipts/marginfi-v2-2026-12-27.json",
 }
 
 COLORS = {
