@@ -5,7 +5,6 @@ outreach sweep); these tests pin the payload shape, the
 alias-verification logic, and the GitHub summary parsing
 without network or a deployment.
 """
-import base64
 import importlib.util
 import io
 import json
