@@ -248,9 +248,9 @@ def overlay_kernel_check(cases):
         def run_fragment(name, text):
             path = tmp / name
             path.write_text(text)
-            return subprocess.run(
-                [lean, str(path)], capture_output=True,
-                text=True, timeout=600, env=env, cwd=tmp)
+            # Retry only a silent nonzero exit (a kill,
+            # not a verdict), as in ss.kernel_check.
+            return ss.run_lean_retry(lean, path, env, tmp)
 
         for case in cases:
             case_boundaries = ov.boundaries(case)
@@ -258,12 +258,13 @@ def overlay_kernel_check(cases):
                 print(f"overlay boundary {case['label']} "
                       f"{boundary['boundary']} deciding",
                       flush=True)
-                run = run_fragment(
+                run, attempts = run_fragment(
                     f"{case['label']}-boundary"
                     f"{boundary['boundary']}.lean",
                     ov.render_boundary_fragment(
                         case, boundary))
                 rows.append({
+                    "attempts": attempts,
                     "case": case["label"],
                     "boundary": boundary["boundary"],
                     "history_entries":
@@ -281,11 +282,12 @@ def overlay_kernel_check(cases):
             if not case_boundaries:
                 continue
             last = case_boundaries[-1]
-            run = run_fragment(
+            run, attempts = run_fragment(
                 f"{case['label']}-boundary-mutant.lean",
                 ov.render_boundary_fragment(
                     case, last, tamper=True))
             mutants.append({
+                "attempts": attempts,
                 "case": case["label"],
                 "boundary": last["boundary"],
                 "tamper": "compact-first-byte",

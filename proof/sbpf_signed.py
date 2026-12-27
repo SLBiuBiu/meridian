@@ -291,8 +291,14 @@ def _checkpoint(snapshot):
 
 
 def _run_case(loaded, program_key, layout, signers, data,
-              chunked=False):
-    accounts = mb._interp_accounts(layout, signers, {}, None)
+              chunked=False, accounts=None):
+    # accounts overrides the fixture layout accounts (for
+    # flag variants the layout cannot express, e.g. a
+    # readonly signer); signers still states the model's
+    # effective signer flags for the agreement check.
+    if accounts is None:
+        accounts = mb._interp_accounts(layout, signers, {},
+                                       None)
     buf = validator.serialize_input(program_key, accounts, data)
     out = sbpf.run_program(loaded, buf, trace=True)
     ok, kind = mb.interpreter_error_kind(out)
@@ -588,6 +594,24 @@ def render_chunk_fragment(elf, whole, case, chunk,
     return "\n".join(lines)
 
 
+def run_lean_retry(lean, path, env, cwd, attempts=3):
+    """Run one Lean fragment, retrying only a silent
+    nonzero exit: a genuine decide verdict always prints
+    (success is silent at exit 0, rejection prints a
+    kernel error), so nonzero with no output is a kill
+    (OOM under parallel load), not a verdict. Returns
+    (run, attempts used)."""
+    run = None
+    for attempt in range(1, attempts + 1):
+        run = subprocess.run(
+            [lean, str(path)], capture_output=True,
+            text=True, timeout=600, env=env, cwd=cwd)
+        if run.returncode == 0 or (
+                run.stdout + run.stderr).strip():
+            return run, attempt
+    return run, attempts
+
+
 def kernel_check(elf, whole, cases):
     """Kernel-decide every chunk in its own Lean process
     (kernel cache does not accumulate across chunks),
@@ -617,13 +641,13 @@ def kernel_check(elf, whole, cases):
                               f"{chunk['index']}.lean")
                 path.write_text(render_chunk_fragment(
                     elf, whole, case, chunk))
-                run = subprocess.run(
-                    [lean, str(path)], capture_output=True,
-                    text=True, timeout=600, env=env, cwd=tmp)
+                run, attempts = run_lean_retry(
+                    lean, path, env, tmp)
                 rows.append({
                     "case": case["label"],
                     "chunk": chunk["index"],
                     "steps": chunk["steps"],
+                    "attempts": attempts,
                     "ok": run.returncode == 0,
                     "output_tail": (run.stdout
                                     + run.stderr)[-500:],
@@ -639,10 +663,10 @@ def kernel_check(elf, whole, cases):
                               f"{tamper}.lean")
                 path.write_text(render_chunk_fragment(
                     elf, whole, case, chunk, tamper=tamper))
-                run = subprocess.run(
-                    [lean, str(path)], capture_output=True,
-                    text=True, timeout=600, env=env, cwd=tmp)
+                run, attempts = run_lean_retry(
+                    lean, path, env, tmp)
                 mutants.append({
+                    "attempts": attempts,
                     "case": case["label"],
                     "chunk": chunk["index"],
                     "tamper": tamper,
