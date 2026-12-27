@@ -448,6 +448,127 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertEqual(set(kinds),
                          {"Custom", "InvalidArgument"})
 
+    def test_lookup_table_close_cap_cases_model_sequence(self):
+        payer = test_validator.Keypair(bytes([6]) * 32)
+        mallory = test_validator.Keypair(bytes([7]) * 32)
+        setup_rows, _table, cooldown_addresses = \
+            test_validator.lookup_table_cooldown_setup_cases(
+                payer.pubkey, 1000)
+        rows, tables, cap_addresses = \
+            test_validator.lookup_table_close_cap_cases(
+                payer.pubkey, mallory.pubkey, 1000, 2000)
+        self.assertEqual(len(setup_rows) + len(rows), 22)
+        # Same authority and recent slot would derive the
+        # same PDA for both tables.
+        with self.assertRaises(ValueError):
+            test_validator.lookup_table_close_cap_cases(
+                payer.pubkey, mallory.pubkey, 1000, 1000)
+        # Extend batches: 30 is the largest a 1232-byte
+        # transaction carries with these accounts.
+        self.assertEqual(
+            [len(r["model"]["addresses"]) for r in rows
+             if r["model"]["op"] == "extend"],
+            [30] * 8 + [15, 2, 1, 1, 0])
+        # Drive the model with synthetic execution slots
+        # and SlotHashes reads: setup/cap slots are in
+        # the hashes, the close-phase hashes no longer
+        # contain the deactivation slot (1006) or the
+        # cooldown recent slot (1000).
+        states = {
+            role: test_validator.lookup_table_absent_state()
+            for role in tables}
+        outcomes = []
+        slot = 1000
+        for row in setup_rows:
+            slot += 2
+            before = test_validator.lookup_table_bytes(
+                states[row["table"]])
+            model = test_validator.lookup_table_apply(
+                states[row["table"]], execution_slot=slot,
+                slot_hashes=list(range(slot, slot - 512, -1)),
+                **row["model"])
+            states[row["table"]] = model["state"]
+            outcomes.append((model["ok"],
+                             model["error_kind"],
+                             model["cpi_depth"]))
+            if not model["ok"]:
+                self.assertEqual(
+                    test_validator.lookup_table_bytes(
+                        model["state"]), before, row["name"])
+        self.assertEqual(
+            states["table_cooldown"]["deactivation_slot"],
+            1006)
+        slot = 2000
+        for row in rows:
+            slot += 2
+            if row["name"].startswith(
+                    ("close_cooldown", "recreate_cooldown")):
+                slot = max(slot, 3000)
+                hashes = list(range(3000, 3000 - 512, -1))
+            else:
+                hashes = list(range(slot, slot - 512, -1))
+            before = test_validator.lookup_table_bytes(
+                states[row["table"]])
+            model = test_validator.lookup_table_apply(
+                states[row["table"]], execution_slot=slot,
+                slot_hashes=hashes, **row["model"])
+            states[row["table"]] = model["state"]
+            outcomes.append((model["ok"],
+                             model["error_kind"],
+                             model["cpi_depth"]))
+            if not model["ok"]:
+                self.assertEqual(
+                    test_validator.lookup_table_bytes(
+                        model["state"]), before, row["name"])
+        self.assertEqual(
+            outcomes,
+            [(True, None, 2), (True, None, 2),
+             (True, None, 1),
+             (False, "InvalidArgument", 1),
+             (True, None, 2)]
+            + [(True, None, 2)] * 9
+            + [(False, "InvalidInstructionData", 1),
+               (True, None, 2),
+               (False, "InvalidArgument", 1),
+               (False, "InvalidArgument", 1),
+               (False, "IncorrectAuthority", 1),
+               (True, None, 1),
+               (False, "InvalidAccountOwner", 1),
+               (False, "InvalidInstructionData", 1)])
+        # Cap table ends at exactly 256 addresses, the
+        # first 256 deterministic ones; the cooldown
+        # table is gone.
+        self.assertEqual(
+            states["table_cap"]["addresses"],
+            cap_addresses[:256])
+        self.assertEqual(
+            len(test_validator.lookup_table_bytes(
+                states["table_cap"])), 56 + 32 * 256)
+        self.assertFalse(states["table_cooldown"]["exists"])
+        self.assertEqual(len(cooldown_addresses), 3)
+
+    def test_parse_slot_hashes(self):
+        def entry(slot):
+            return struct.pack("<Q", slot) + bytes(32)
+        # Fixed-size account: live entries, then padding.
+        data = struct.pack("<Q", 2) + entry(9) + entry(8) \
+            + bytes(8 + 40 * 512 - 8 - 80)
+        self.assertEqual(
+            test_validator.parse_slot_hashes(data), [9, 8])
+        self.assertEqual(
+            test_validator.parse_slot_hashes(
+                struct.pack("<Q", 0) + bytes(40 * 512)), [])
+        with self.assertRaises(ValueError):
+            test_validator.parse_slot_hashes(bytes(7))
+        with self.assertRaises(ValueError):
+            # Count past the 512-entry sysvar capacity.
+            test_validator.parse_slot_hashes(
+                struct.pack("<Q", 513) + bytes(40 * 513))
+        with self.assertRaises(ValueError):
+            # Count the data cannot hold.
+            test_validator.parse_slot_hashes(
+                struct.pack("<Q", 2) + entry(9))
+
     def test_token_role_seeds_derive_model_keys(self):
         # The validator leg signs for the behavior model's
         # roles itself; the seeds must derive exactly the
@@ -5522,6 +5643,89 @@ class LookupTableTest(unittest.TestCase):
         self.assertIsNone(
             test_validator.parse_tx_evidence(None)["version"])
 
+    def test_lookup_table_close_cap_leg_ok_gate(self):
+        pin = "ab" * 32
+        names = [
+            "create_cooldown_table",
+            "extend_cooldown_table",
+            "deactivate_cooldown_table",
+            "close_cooldown_immediately",
+            "create_cap_table",
+            "extend_cap_to_30", "extend_cap_to_60",
+            "extend_cap_to_90", "extend_cap_to_120",
+            "extend_cap_to_150", "extend_cap_to_180",
+            "extend_cap_to_210", "extend_cap_to_240",
+            "extend_cap_to_255",
+            "extend_cap_crossing_255_plus_2",
+            "extend_cap_to_256", "extend_cap_past_256",
+            "extend_cap_empty_at_256",
+            "close_cooldown_wrong_authority",
+            "close_cooldown_after_cooldown",
+            "close_cooldown_again_absent",
+            "recreate_cooldown_table_stale_recent_slot"]
+        oks = [True, True, True, False] + [True] * 10 \
+            + [False, True, False, False, False, True,
+               False, False]
+        kinds = [None, None, None, "InvalidArgument"] \
+            + [None] * 10 \
+            + ["InvalidInstructionData", None,
+               "InvalidArgument", "InvalidArgument",
+               "IncorrectAuthority", None,
+               "InvalidAccountOwner",
+               "InvalidInstructionData"]
+        cases = [{
+            "name": name, "actual_ok": ok,
+            "error_kind": kind, "state_match": True,
+            "lamports_match": True, "owner_match": True,
+            "cpi_match": True,
+            "execution_slot": 1000,
+            "deactivation_in_slot_hashes": False}
+            for name, ok, kind in zip(names, oks, kinds, strict=True)]
+        addresses = [f"addr{i}" for i in range(256)]
+        leg = {
+            "fixture_matches_pin": True, "all_agree": True,
+            "cases": cases, "tie_verdict": "match",
+            "receipt_verdict": "fresh", "pin_sha256": pin,
+            "readback": {"bytecode_sha256": pin,
+                         "upgrade_authority": None},
+            "cap_table": {
+                "data_len": 56 + 32 * 256,
+                "decoded": {"addresses": addresses}},
+            "cap_addresses_expected": addresses,
+            "cooldown_table": {"decoded": None,
+                               "lamports": 0},
+            "recipient_lamports_before_close": 0,
+            "recipient_lamports_delta": 721000,
+            "table_lamports_before_close": 721000,
+            "deactivation_slot": 100,
+            "cooldown_wait": {
+                "deactivation_in_slot_hashes_after_wait":
+                    False}}
+        self.assertTrue(
+            test_validator._lookup_table_close_cap_leg_ok(
+                leg))
+        # A 255-address cap, a rent shortfall, a close
+        # inside the cooldown, or a still-present
+        # cooldown table each fail the gate.
+        broken = dict(leg, cap_table={
+            "data_len": 56 + 32 * 255,
+            "decoded": {"addresses": addresses[:255]}})
+        self.assertFalse(
+            test_validator._lookup_table_close_cap_leg_ok(
+                broken))
+        for key, value in (
+                ("recipient_lamports_delta", 720999),
+                ("deactivation_slot", 900),
+                ("cooldown_table",
+                 {"decoded": {}, "lamports": 721000}),
+                ("cooldown_wait",
+                 {"deactivation_in_slot_hashes_after_wait":
+                  True})):
+            self.assertFalse(
+                test_validator
+                ._lookup_table_close_cap_leg_ok(
+                    dict(leg, **{key: value})), key)
+
     def test_v0_lookup_leg_ok_gate(self):
         leg = {
             "all_agree": True,
@@ -5761,6 +5965,45 @@ class TestValidatorIntegrationTest(unittest.TestCase):
             lookup["table_b"]["decoded"]["addresses"],
             [lookup["addresses"][name]
              for name in ("x", "y")])
+
+        lookup = out["address_lookup_table_close_cap"]
+        self.assertTrue(
+            test_validator._lookup_table_close_cap_leg_ok(
+                lookup), lookup)
+        self.assertTrue(lookup["setup_at_run_start"], lookup)
+        self.assertEqual(len(lookup["cases"]), 22)
+        self.assertTrue(all(
+            c["agree"] and c["state_match"]
+            and c["lamports_match"] and c["owner_match"]
+            and c["cpi_match"]
+            and c["evidence"]["available"]
+            and c["evidence"]["compute_units"] > 0
+            for c in lookup["cases"]), lookup["cases"])
+        self.assertEqual(
+            [c["actual_ok"] for c in lookup["cases"]],
+            [c["expect_ok"] for c in lookup["cases"]])
+        self.assertEqual(
+            len(lookup["cap_table"]["decoded"]["addresses"]),
+            256)
+        self.assertEqual(
+            lookup["cap_table"]["decoded"]["addresses"],
+            lookup["cap_addresses_expected"])
+        self.assertEqual(lookup["cap_table"]["data_len"],
+                         56 + 32 * 256)
+        self.assertIsNone(
+            lookup["cooldown_table"]["decoded"])
+        self.assertEqual(
+            lookup["cooldown_table"]["lamports"], 0)
+        self.assertEqual(
+            lookup["recipient_lamports_delta"],
+            lookup["table_lamports_before_close"])
+        self.assertGreater(
+            lookup["table_lamports_before_close"], 0)
+        self.assertFalse(
+            lookup["cooldown_wait"]
+            ["deactivation_in_slot_hashes_after_wait"])
+        self.assertGreaterEqual(
+            lookup["cooldown_wait"]["waited_seconds"], 0)
 
         lookup = out["v0_lookup_table"]
         self.assertTrue(

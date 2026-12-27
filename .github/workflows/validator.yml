@@ -527,7 +527,7 @@ jobs:
           for case in multisig_checked_burn_2022["cases"]:
               assert case["evidence"]["available"], case
               assert case["evidence"]["compute_units"] > 0, case
-          assert out["legs_run"] == ["lifecycle", "memo", "token", "token_2022", "associated_token", "associated_token_2022", "associated_token_recover_nested", "associated_token_recover_nested_2022", "token_multisig", "token_2022_multisig", "token_multisig_authority", "token_2022_multisig_authority", "token_multisig_delegate_close", "token_2022_multisig_delegate_close", "token_multisig_owner_delegate", "token_2022_multisig_owner_delegate", "token_multisig_set_authority", "token_2022_multisig_set_authority", "token_multisig_checked_burn", "token_2022_multisig_checked_burn", "token_multisig_delegate_burn", "token_2022_multisig_delegate_burn", "token_multisig_native", "token_2022_multisig_native", "token_multisig_init_shapes", "token_2022_multisig_init_shapes", "token_multisig_account_init", "token_2022_multisig_account_init", "token_multisig_mint_init", "token_2022_multisig_mint_init", "token_multisig_query", "token_2022_multisig_query", "token_multisig_data_shapes", "token_2022_multisig_data_shapes", "address_lookup_table", "v0_lookup_table"], out["legs_run"]
+          assert out["legs_run"] == ["lifecycle", "memo", "token", "token_2022", "associated_token", "associated_token_2022", "associated_token_recover_nested", "associated_token_recover_nested_2022", "token_multisig", "token_2022_multisig", "token_multisig_authority", "token_2022_multisig_authority", "token_multisig_delegate_close", "token_2022_multisig_delegate_close", "token_multisig_owner_delegate", "token_2022_multisig_owner_delegate", "token_multisig_set_authority", "token_2022_multisig_set_authority", "token_multisig_checked_burn", "token_2022_multisig_checked_burn", "token_multisig_delegate_burn", "token_2022_multisig_delegate_burn", "token_multisig_native", "token_2022_multisig_native", "token_multisig_init_shapes", "token_2022_multisig_init_shapes", "token_multisig_account_init", "token_2022_multisig_account_init", "token_multisig_mint_init", "token_2022_multisig_mint_init", "token_multisig_query", "token_2022_multisig_query", "token_multisig_data_shapes", "token_2022_multisig_data_shapes", "address_lookup_table", "address_lookup_table_close_cap", "v0_lookup_table"], out["legs_run"]
           multisig_data_shapes = out["token_multisig_data_shapes"]
           assert multisig_data_shapes["preload"] == "agave genesis --bpf-program", multisig_data_shapes
           assert multisig_data_shapes["all_agree"] and multisig_data_shapes["pre_state_match"], multisig_data_shapes
@@ -594,6 +594,38 @@ jobs:
           assert table_b["owner"] == "AddressLookupTab1e1111111111111111111111111", table_b
           assert table_b["decoded"]["authority"] is None, table_b
           assert table_b["decoded"]["addresses"] == [lookup["addresses"][n] for n in ("x", "y")], table_b
+          for case in lookup["cases"]:
+              assert case["evidence"]["available"], case
+              assert case["evidence"]["compute_units"] > 0, case
+          lookup = out["address_lookup_table_close_cap"]
+          assert lookup["fixture_matches_pin"], lookup
+          assert lookup["elf_bytes"] == 170144, lookup
+          assert lookup["sbpf_version"] == 0, lookup
+          assert lookup["preload"] == "agave genesis --bpf-program", lookup
+          assert lookup["setup_at_run_start"], lookup
+          assert lookup["all_agree"] and len(lookup["cases"]) == 22, lookup
+          assert all(c["agree"] and c["state_match"] and c["lamports_match"] and c["owner_match"] and c["cpi_match"] for c in lookup["cases"]), lookup
+          assert [c["name"] for c in lookup["cases"]] == ["create_cooldown_table", "extend_cooldown_table", "deactivate_cooldown_table", "close_cooldown_immediately", "create_cap_table", "extend_cap_to_30", "extend_cap_to_60", "extend_cap_to_90", "extend_cap_to_120", "extend_cap_to_150", "extend_cap_to_180", "extend_cap_to_210", "extend_cap_to_240", "extend_cap_to_255", "extend_cap_crossing_255_plus_2", "extend_cap_to_256", "extend_cap_past_256", "extend_cap_empty_at_256", "close_cooldown_wrong_authority", "close_cooldown_after_cooldown", "close_cooldown_again_absent", "recreate_cooldown_table_stale_recent_slot"], lookup
+          assert [c["actual_ok"] for c in lookup["cases"]] == [True, True, True, False, True, True, True, True, True, True, True, True, True, True, False, True, False, False, False, True, False, False], lookup
+          assert [c["error_kind"] for c in lookup["cases"]] == [None, None, None, "InvalidArgument", None, None, None, None, None, None, None, None, None, None, "InvalidInstructionData", None, "InvalidArgument", "InvalidArgument", "IncorrectAuthority", None, "InvalidAccountOwner", "InvalidInstructionData"], lookup
+          assert lookup["tie_verdict"] == "match", lookup
+          assert lookup["receipt_verdict"] == "fresh", lookup
+          assert lookup["readback"]["bytecode_sha256"] == lookup["pin_sha256"], lookup
+          assert lookup["readback"]["upgrade_authority"] is None, lookup
+          assert len(lookup["cap_table"]["decoded"]["addresses"]) == 256, lookup
+          assert lookup["cap_table"]["decoded"]["addresses"] == lookup["cap_addresses_expected"], lookup
+          assert lookup["cap_table"]["data_len"] == 56 + 32 * 256, lookup
+          assert lookup["cap_table"]["owner"] == "AddressLookupTab1e1111111111111111111111111", lookup
+          assert lookup["cooldown_table"]["decoded"] is None and lookup["cooldown_table"]["lamports"] == 0, lookup
+          assert lookup["recipient_lamports_before_close"] == 0, lookup
+          assert lookup["recipient_lamports_delta"] == lookup["table_lamports_before_close"] > 0, lookup
+          assert lookup["cooldown_wait"]["deactivation_in_slot_hashes_after_wait"] is False, lookup
+          assert lookup["cooldown_wait"]["waited_seconds"] >= 0, lookup
+          close_case = lookup["cases"][19]
+          assert close_case["name"] == "close_cooldown_after_cooldown" and close_case["deactivation_in_slot_hashes"] is False, lookup
+          assert close_case["execution_slot"] - lookup["deactivation_slot"] >= 512, lookup
+          assert lookup["cases"][3]["deactivation_in_slot_hashes"] is True, lookup
+          assert lookup["cases"][21]["recent_slot_in_slot_hashes"] is False, lookup
           for case in lookup["cases"]:
               assert case["evidence"]["available"], case
               assert case["evidence"]["compute_units"] > 0, case

@@ -104,10 +104,9 @@ Token-2022 bytes. The sampled cases are a fixed sample,
 not a proof over all inputs; Token-2022 extensions other
 than MintCloseAuthority (and the ImmutableOwner entry
 the ATA program itself adds to a Token-2022 ATA, making
-it 170 bytes for an extension-free mint), ATAs for mints
-carrying extensions, a lookup-table close after the
-deactivation cooldown, and the 256-address table cap
-are not exercised. This is not an audit.
+it 170 bytes for an extension-free mint) and ATAs for
+mints carrying extensions are not exercised there. This
+is not an audit.
 
 Then the RecoverNested legs, against the same pinned
 Associated Token bytes and each pinned token program in
@@ -481,6 +480,38 @@ sampled instruction and refused by the Token-2022 bytes
 only after the amount-carrying instructions, ignored
 after the tag-only and authority ones.
 
+Then the lookup-table close/cap leg, against the same
+pinned Address Lookup Table bytes: a second table is
+extended in 30-address batches (the largest batch a
+1232-byte transaction carries here) to 255 addresses, a
+two-address batch crossing the cap is refused
+InvalidInstructionData, one more address reaches exactly
+256, and at the cap both a further address and an empty
+batch are refused InvalidArgument -- the full-table
+check precedes the empty-batch check. A third table is
+created, extended, and deactivated at the very start of
+the run, before the other legs, and closed in this leg
+once its deactivation slot has left the 512-entry
+SlotHashes sysvar (the cooldown counts blocks in that
+sysvar, not slot-number distance: jumping the slot
+without producing blocks does not close a table, which
+is why no time-travel shortcut is used on either
+backend). In a full run the other legs produce those
+blocks while they run, so the leg waits only for any
+remainder; in a filtered run that remainder is about
+two minutes at Surfpool's 250ms slot time, longer at
+Agave's. An
+immediate close and a wrong-authority close after the
+cooldown are refused unchanged; the authority's close
+then removes the account and lands its exact rent
+lamports in a fresh recipient, a second close is
+refused InvalidAccountOwner, and re-creating the same
+PDA with its now-stale recent slot is refused
+InvalidInstructionData. Exact table bytes, owner, and
+rent lamports are read back after every case, like the
+27-case leg. The exact cooldown boundary block and
+combined-invalid inputs are not sampled.
+
 Leg filter: MERIDIAN_VALIDATOR_LEGS takes a comma list
 of leg names (the run() result keys, plus "lifecycle"
 for the settlement core) and runs only those legs, for
@@ -500,10 +531,10 @@ static keys, as v0 sanitization requires; a lookup index
 past the end of the table is refused before landing.
 Wrong-authority extension and extension after freeze are
 refused with the table bytes unchanged. Deactivation and
-close are not exercised: a deactivated table stays usable
-through its cooldown, so a same-run refusal would not be
-evidence about deactivation. One table, three addresses,
-one v0 transaction shape; not an audit.
+close of a v0-resolved table are not exercised here (the
+close/cap leg above closes a table no v0 transaction
+resolved through). One table, three addresses, one v0
+transaction shape; not an audit.
 
 Backends: Surfpool offline (default when present; LiteSVM-based
 local validator replacement, RPC transactions processed
@@ -1311,6 +1342,7 @@ LEG_NAMES = (
     "token_multisig_data_shapes",
     "token_2022_multisig_data_shapes",
     "address_lookup_table",
+    "address_lookup_table_close_cap",
     "v0_lookup_table",
 )
 LEG_DEPENDENCIES = {
@@ -1368,6 +1400,8 @@ LEG_RESULT_VARS = {
     "token_2022_multisig_data_shapes":
         "multisig_data_shapes_2022",
     "address_lookup_table": "lookup_table",
+    "address_lookup_table_close_cap":
+        "lookup_table_close_cap",
     "v0_lookup_table": "v0_lookup_table",
 }
 
@@ -10308,11 +10342,19 @@ def _multisig_data_shapes_leg(
 # lookup_table_apply is only asserted one fault at a time.
 LOOKUP_TABLE_META_LEN = 56
 LOOKUP_TABLE_NEVER_DEACTIVATED = 2 ** 64 - 1
-# Close is modeled as refused inside this many slots after
-# deactivation. The leg samples only the immediate refusal;
-# a successful close after the cooldown, and the exact
-# boundary, are not exercised.
+LOOKUP_TABLE_MAX_ADDRESSES = 256
+# The deactivation cooldown is this many blocks: a table
+# closes only once its deactivation slot has left the
+# 512-entry SlotHashes sysvar. Slot-number distance alone
+# does not close it (a slot jump that produces no blocks
+# leaves the entry in place), so the legs read the sysvar
+# and pass its slots to the model; the slot-difference
+# fallback in lookup_table_apply, for callers that pass
+# no sysvar read, assumes a block in every slot. The
+# exact boundary block is not sampled.
 LOOKUP_TABLE_CLOSE_COOLDOWN_SLOTS = 512
+SLOT_HASHES_SYSVAR_ID = \
+    "SysvarS1otHashes111111111111111111111111111"
 
 
 def lookup_table_address(authority_pubkey, recent_slot):
@@ -10367,6 +10409,24 @@ def lookup_table_decode(data):
             chain.b58encode(data[56 + 32 * i:56 + 32 * (i + 1)])
             for i in range((len(data) - 56) // 32)],
     }
+
+
+def parse_slot_hashes(data):
+    """SlotHashes sysvar bytes -> slot list, newest first.
+    Pure. Layout: u64 count, then count entries of
+    (u64 slot, 32-byte hash), in a fixed-size account
+    padded past the live entries. Raises ValueError on
+    a count the data cannot hold."""
+    if data is None or len(data) < 8:
+        raise ValueError("not a slot-hashes sysvar shape")
+    count = struct.unpack_from("<Q", data, 0)[0]
+    if count > LOOKUP_TABLE_CLOSE_COOLDOWN_SLOTS \
+            or len(data) < 8 + 40 * count:
+        raise ValueError(
+            f"slot-hashes count {count} does not fit "
+            f"length {len(data)}")
+    return [struct.unpack_from("<Q", data, 8 + 40 * i)[0]
+            for i in range(count)]
 
 
 # v0 execution leg helpers (same program/layout as above).
@@ -10442,7 +10502,8 @@ def lookup_table_apply(state, op, claimed_authority,
                        authority_is_signer, execution_slot,
                        addresses=(), recent_slot=None, bump=None,
                        table_address=None,
-                       has_payer_accounts=True):
+                       has_payer_accounts=True,
+                       slot_hashes=None):
     """One modeled instruction against a table state. Pure.
 
     Returns {ok, error_kind, state, cpi_depth,
@@ -10459,7 +10520,15 @@ def lookup_table_apply(state, op, claimed_authority,
     fails with the program's custom error 1 (reported as
     "Custom" by instruction_error_kind); if they hash
     off-curve to some other address, the table-address
-    mismatch is InvalidArgument."""
+    mismatch is InvalidArgument. slot_hashes is the
+    SlotHashes sysvar's slot list read before the
+    transaction landed: a create whose recent slot is
+    not in it (future or stale) and a close whose
+    deactivation slot still is are both refused
+    InvalidInstructionData / InvalidArgument. Without a
+    sysvar read, create checks only the future side and
+    close falls back to slot difference, which assumes a
+    block in every slot."""
     def refused(kind):
         return {"ok": False, "error_kind": kind, "state": state,
                 "cpi_depth": 1, "inner_program_ids": []}
@@ -10483,6 +10552,12 @@ def lookup_table_apply(state, op, claimed_authority,
             return refused("InvalidArgument")
         if recent_slot > execution_slot:
             return refused("InvalidInstructionData")
+        if slot_hashes is not None \
+                and recent_slot not in slot_hashes:
+            # Stale recent slot: the seed slot must still
+            # be in SlotHashes. Sampled by re-creating a
+            # closed table's PDA after its cooldown.
+            return refused("InvalidInstructionData")
         if state["exists"]:
             # Re-create of a live table is a no-op success,
             # not a refusal and not a reset.
@@ -10495,6 +10570,13 @@ def lookup_table_apply(state, op, claimed_authority,
              "last_extended_slot": 0,
              "last_extended_slot_start_index": 0},
             cpi_depth=2)
+    if op == "close" and not state["exists"]:
+        # A closed table's account is system-owned (or
+        # purged); the program's owner check refuses it
+        # before the authority checks. Sampled for close
+        # only; other instructions on an absent table
+        # are not sampled.
+        return refused("InvalidAccountOwner")
     if not authority_is_signer:
         return refused("MissingRequiredSignature")
     if state["authority"] is None:
@@ -10505,10 +10587,22 @@ def lookup_table_apply(state, op, claimed_authority,
     deactivated = state["deactivation_slot"] \
         != LOOKUP_TABLE_NEVER_DEACTIVATED
     if op == "extend":
+        if len(state["addresses"]) \
+                >= LOOKUP_TABLE_MAX_ADDRESSES:
+            # At the cap every extend is refused
+            # InvalidArgument, empty batch included: the
+            # full-table check precedes the empty check.
+            return refused("InvalidArgument")
         if not addresses:
             return refused("InvalidInstructionData")
         if deactivated:
             return refused("InvalidArgument")
+        if len(state["addresses"]) + len(addresses) \
+                > LOOKUP_TABLE_MAX_ADDRESSES:
+            # A batch crossing the cap from below is
+            # refused whole, InvalidInstructionData, not
+            # truncated to fit.
+            return refused("InvalidInstructionData")
         if not has_payer_accounts:
             # Sampled with the table at exact rent exemption,
             # so the extend needs the payer/system accounts
@@ -10535,8 +10629,12 @@ def lookup_table_apply(state, op, claimed_authority,
         return accepted({**state,
                          "deactivation_slot": execution_slot})
     if op == "close":
-        if not deactivated or execution_slot \
-                - state["deactivation_slot"] \
+        if not deactivated:
+            return refused("InvalidArgument")
+        if slot_hashes is not None:
+            if state["deactivation_slot"] in slot_hashes:
+                return refused("InvalidArgument")
+        elif execution_slot - state["deactivation_slot"] \
                 <= LOOKUP_TABLE_CLOSE_COOLDOWN_SLOTS:
             return refused("InvalidArgument")
         return accepted(lookup_table_absent_state())
@@ -10711,6 +10809,19 @@ def _read_account_full(url, pubkey):
             base64.b64decode(value["data"][0]))
 
 
+def _slot_hashes(url):
+    """SlotHashes sysvar slots, newest first, at processed
+    commitment."""
+    value = _rpc(url, "getAccountInfo", [
+        SLOT_HASHES_SYSVAR_ID,
+        {"encoding": "base64",
+         "commitment": "processed"}])["value"]
+    if value is None:
+        raise RuntimeError("slot-hashes sysvar not found")
+    return parse_slot_hashes(
+        base64.b64decode(value["data"][0]))
+
+
 def _lookup_table_leg(url, payer):
     """Execute the preloaded pinned Address Lookup Table ELF
     through the 27-case model, exact table bytes, owner, and
@@ -10763,6 +10874,14 @@ def _lookup_table_leg(url, payer):
                              for role in case["signers"]]
         slot_before = _rpc(url, "getSlot",
                            [{"commitment": "processed"}])
+        # Create/close outcomes turn on SlotHashes
+        # membership; read it before the transaction
+        # lands. Membership cannot flip for these cases
+        # in the slot or two before execution: none sits
+        # near the 512-block boundary.
+        slot_hashes = _slot_hashes(url) \
+            if case["model"]["op"] in ("create", "close") \
+            else None
         sig, status = _send(url, payer, signers,
                             [(alt_key, resolved,
                               case["data"])])
@@ -10772,7 +10891,8 @@ def _lookup_table_leg(url, payer):
             if evidence["available"] else slot_before
         model = lookup_table_apply(
             states[case["table"]],
-            execution_slot=execution_slot, **case["model"])
+            execution_slot=execution_slot,
+            slot_hashes=slot_hashes, **case["model"])
         states[case["table"]] = model["state"]
         model_bytes = lookup_table_bytes(model["state"])
         lamports, owner, actual = _read_account_full(
@@ -10856,10 +10976,10 @@ def _lookup_table_leg(url, payer):
                 "and the refusal shapes in the case list, "
                 "duplicate addresses appended verbatim, "
                 "re-create as a no-op, create without the "
-                "authority's signature. Not exercised: "
-                "close after the deactivation cooldown "
-                "(only the immediate refusal), the "
-                "256-address cap, extend without payer "
+                "authority's signature. Not exercised "
+                "here: close after the deactivation "
+                "cooldown and the 256-address cap (the "
+                "close/cap leg), extend without payer "
                 "accounts when the table already holds a "
                 "lamport surplus, combined-invalid inputs, "
                 "and v0 transactions resolving accounts "
@@ -10873,6 +10993,508 @@ def _lookup_table_leg(url, payer):
         "table_b": finals["table_b"],
         "all_agree": all(s["err"] is None for s in setup)
                      and all(r["agree"] for r in case_rows),
+    })
+    return leg
+
+
+# --- pinned Address Lookup Table close/cap leg --------------------
+# Two tables against the same pinned ELF. The cooldown
+# table is created, extended, and deactivated at the
+# start of the run (see run()), so in a full run the
+# other legs produce the 512 blocks its close cooldown
+# needs and the wait in this leg is zero; a filtered run
+# waits for the remainder. The cap table is extended to
+# exactly 256 addresses. Rows are pure builders like
+# lookup_table_cases; expected outcomes come from
+# lookup_table_apply driven with the SlotHashes read
+# before each create/close lands.
+
+
+def _alt_row(name, instruction, table, data, accounts,
+             signers, **model):
+    return {"name": name, "instruction": instruction,
+            "table": table, "data": data,
+            "accounts": accounts, "signers": signers,
+            "model": model}
+
+
+def lookup_table_cooldown_setup_cases(payer_pubkey,
+                                      recent_slot):
+    """The 4 setup instructions. Pure. The payer is the
+    cooldown table's authority; the recipient is a fresh
+    account the close later lands the rent in."""
+    address, bump = lookup_table_address(
+        payer_pubkey, recent_slot)
+    addresses = tuple(
+        hashlib.sha256(
+            f"meridian lookup table cooldown address {i}"
+            .encode()).digest()
+        for i in range(3))
+    rows = [
+        _alt_row(
+            "create_cooldown_table", "CreateLookupTable",
+            "table_cooldown",
+            struct.pack("<IQB", 0, recent_slot, bump),
+            [("table_cooldown", False, True),
+             ("payer", True, False),
+             ("payer", True, True),
+             ("system", False, False)], [],
+            op="create", claimed_authority=payer_pubkey,
+            authority_is_signer=True,
+            recent_slot=recent_slot, bump=bump,
+            table_address=address),
+        _alt_row(
+            "extend_cooldown_table", "ExtendLookupTable",
+            "table_cooldown",
+            struct.pack("<IQ", 2, len(addresses))
+            + b"".join(addresses),
+            [("table_cooldown", False, True),
+             ("payer", True, False),
+             ("payer", True, True),
+             ("system", False, False)], [],
+            op="extend", claimed_authority=payer_pubkey,
+            authority_is_signer=True, addresses=addresses),
+        _alt_row(
+            "deactivate_cooldown_table",
+            "DeactivateLookupTable", "table_cooldown",
+            struct.pack("<I", 3),
+            [("table_cooldown", False, True),
+             ("payer", True, False)], [],
+            op="deactivate",
+            claimed_authority=payer_pubkey,
+            authority_is_signer=True),
+        _alt_row(
+            "close_cooldown_immediately",
+            "CloseLookupTable", "table_cooldown",
+            struct.pack("<I", 4),
+            [("table_cooldown", False, True),
+             ("payer", True, False),
+             ("recipient", False, True)], [],
+            op="close", claimed_authority=payer_pubkey,
+            authority_is_signer=True),
+    ]
+    return rows, (address, bump, recent_slot), addresses
+
+
+def lookup_table_close_cap_cases(payer_pubkey,
+                                 mallory_pubkey,
+                                 cooldown_recent_slot,
+                                 cap_recent_slot):
+    """The 18 cap/close instructions. Pure.
+
+    Both tables name the payer as authority, so their
+    recent slots must differ or the PDAs collide; the
+    leg ensures that. Batches of 30 are the largest
+    extend a 1232-byte transaction carries with these
+    accounts; 31 exceeds
+    it before the program runs. Returns (rows, tables,
+    cap_addresses): tables maps role to (address, bump,
+    recent_slot); cap_addresses holds 257 deterministic
+    addresses, the first 256 ending in the table and the
+    257th used only by the refused crossing/past-cap
+    batches."""
+    if cooldown_recent_slot == cap_recent_slot:
+        raise ValueError(
+            "cooldown and cap recent slots must differ: "
+            "same authority and slot derive the same PDA")
+    tables = {}
+    for role, authority, slot in (
+            ("table_cooldown", payer_pubkey,
+             cooldown_recent_slot),
+            ("table_cap", payer_pubkey, cap_recent_slot)):
+        address, bump = lookup_table_address(authority, slot)
+        tables[role] = (address, bump, slot)
+    cap_addresses = tuple(
+        hashlib.sha256(
+            f"meridian lookup table cap address {i}"
+            .encode()).digest()
+        for i in range(LOOKUP_TABLE_MAX_ADDRESSES + 1))
+    cap_address, cap_bump, _slot = tables["table_cap"]
+    cooldown_address, cooldown_bump, _slot = \
+        tables["table_cooldown"]
+
+    def extend_row(name, new_addresses):
+        return _alt_row(
+            name, "ExtendLookupTable", "table_cap",
+            struct.pack("<IQ", 2, len(new_addresses))
+            + b"".join(new_addresses),
+            [("table_cap", False, True),
+             ("payer", True, False),
+             ("payer", True, True),
+             ("system", False, False)], [],
+            op="extend", claimed_authority=payer_pubkey,
+            authority_is_signer=True,
+            addresses=tuple(new_addresses))
+
+    def close_row(name, authority_role, authority_pubkey):
+        return _alt_row(
+            name, "CloseLookupTable", "table_cooldown",
+            struct.pack("<I", 4),
+            [("table_cooldown", False, True),
+             (authority_role, True, False),
+             ("recipient", False, True)],
+            [authority_role]
+            if authority_role != "payer" else [],
+            op="close",
+            claimed_authority=authority_pubkey,
+            authority_is_signer=True)
+
+    rows = [_alt_row(
+        "create_cap_table", "CreateLookupTable",
+        "table_cap",
+        struct.pack("<IQB", 0, cap_recent_slot, cap_bump),
+        [("table_cap", False, True),
+         ("payer", True, False),
+         ("payer", True, True),
+         ("system", False, False)], [],
+        op="create", claimed_authority=payer_pubkey,
+        authority_is_signer=True,
+        recent_slot=cap_recent_slot, bump=cap_bump,
+        table_address=cap_address)]
+    filled = 0
+    for batch in [30] * 8 + [15]:
+        rows.append(extend_row(
+            f"extend_cap_to_{filled + batch}",
+            cap_addresses[filled:filled + batch]))
+        filled += batch
+    rows += [
+        extend_row("extend_cap_crossing_255_plus_2",
+                   cap_addresses[255:257]),
+        extend_row("extend_cap_to_256",
+                   cap_addresses[255:256]),
+        extend_row("extend_cap_past_256",
+                   cap_addresses[256:257]),
+        extend_row("extend_cap_empty_at_256", []),
+        close_row("close_cooldown_wrong_authority",
+                  "mallory", mallory_pubkey),
+        close_row("close_cooldown_after_cooldown",
+                  "payer", payer_pubkey),
+        close_row("close_cooldown_again_absent",
+                  "payer", payer_pubkey),
+        _alt_row(
+            "recreate_cooldown_table_stale_recent_slot",
+            "CreateLookupTable", "table_cooldown",
+            struct.pack("<IQB", 0, cooldown_recent_slot,
+                        cooldown_bump),
+            [("table_cooldown", False, True),
+             ("payer", True, False),
+             ("payer", True, True),
+             ("system", False, False)], [],
+            op="create", claimed_authority=payer_pubkey,
+            authority_is_signer=True,
+            recent_slot=cooldown_recent_slot,
+            bump=cooldown_bump,
+            table_address=cooldown_address),
+    ]
+    return rows, tables, cap_addresses
+
+
+def _run_alt_close_cap_rows(url, payer, keypairs, roles,
+                            states, rows, rent_by_len):
+    """Execute close/cap rows against the pinned ELF,
+    exact modeled bytes/owner/rent read back after every
+    case, like _lookup_table_leg. Mutates states."""
+    alt_key = chain.b58decode(LOOKUP_TABLE_PROGRAM_ID)
+
+    def expected_lamports(model_bytes):
+        if model_bytes is None:
+            return 0
+        if len(model_bytes) not in rent_by_len:
+            rent_by_len[len(model_bytes)] = _rpc(
+                url, "getMinimumBalanceForRentExemption",
+                [len(model_bytes)])
+        return rent_by_len[len(model_bytes)]
+
+    case_rows = []
+    for case in rows:
+        resolved = [(roles[role], signer, writable)
+                    for role, signer, writable
+                    in case["accounts"]]
+        signers = [payer] + [keypairs[role]
+                             for role in case["signers"]]
+        slot_before = _rpc(url, "getSlot",
+                           [{"commitment": "processed"}])
+        slot_hashes = _slot_hashes(url) \
+            if case["model"]["op"] in ("create", "close") \
+            else None
+        recipient_before = _read_account_full(
+            url, roles["recipient"])[0]
+        sig, status = _send(url, payer, signers,
+                            [(alt_key, resolved,
+                              case["data"])])
+        err = status.get("err")
+        evidence = _tx_evidence(url, sig)
+        execution_slot = evidence["slot"] \
+            if evidence["available"] else slot_before
+        state_before = states[case["table"]]
+        model = lookup_table_apply(
+            state_before, execution_slot=execution_slot,
+            slot_hashes=slot_hashes, **case["model"])
+        states[case["table"]] = model["state"]
+        model_bytes = lookup_table_bytes(model["state"])
+        lamports, owner, actual = _read_account_full(
+            url, roles[case["table"]])
+        recipient_after = _read_account_full(
+            url, roles["recipient"])[0]
+        state_match = actual == model_bytes
+        lamports_match = lamports \
+            == expected_lamports(model_bytes)
+        owner_match = owner == (
+            LOOKUP_TABLE_PROGRAM_ID
+            if model_bytes is not None else None)
+        cpi = evidence["cpi"]
+        cpi_match = cpi["max_depth"] == model["cpi_depth"] \
+            and cpi["inner_program_ids"] \
+            == model["inner_program_ids"]
+        case_rows.append({
+            "name": case["name"],
+            "instruction": case["instruction"],
+            "table": case["table"],
+            "expect_ok": model["ok"],
+            "expect_error_kind": model["error_kind"],
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "execution_slot": execution_slot,
+            "state_match": state_match,
+            "lamports_match": lamports_match,
+            "owner_match": owner_match,
+            "cpi_match": cpi_match,
+            "slot_hashes_count": None
+                if slot_hashes is None
+                else len(slot_hashes),
+            "recent_slot_in_slot_hashes": (
+                case["model"]["recent_slot"] in slot_hashes
+                if slot_hashes is not None
+                and case["model"]["op"] == "create"
+                else None),
+            "deactivation_in_slot_hashes": (
+                state_before["deactivation_slot"]
+                in slot_hashes
+                if slot_hashes is not None
+                and case["model"]["op"] == "close"
+                and state_before["exists"]
+                and state_before["deactivation_slot"]
+                != LOOKUP_TABLE_NEVER_DEACTIVATED
+                else None),
+            "recipient_lamports_before": recipient_before,
+            "recipient_lamports_after": recipient_after,
+            "model_sha256": None if model_bytes is None
+                            else hashlib.sha256(
+                                model_bytes).hexdigest(),
+            "actual_sha256": None if actual is None
+                             else hashlib.sha256(
+                                 actual).hexdigest(),
+            "account_data_len": None if actual is None
+                                else len(actual),
+            "account_lamports": lamports,
+            "expected_lamports":
+                expected_lamports(model_bytes),
+            "agree": (err is None) == model["ok"]
+                     and instruction_error_kind(err)
+                     == model["error_kind"]
+                     and state_match and lamports_match
+                     and owner_match and cpi_match
+                     and evidence["available"]
+                     and (evidence["compute_units"] or 0) > 0,
+            "evidence": evidence,
+        })
+    return case_rows
+
+
+def _lookup_table_cooldown_setup(url, payer):
+    """Create/extend/deactivate the cooldown table and
+    refuse an immediate close. run() calls this at the
+    start of the run, before the other legs, so their
+    blocks elapse the close cooldown; the close/cap leg
+    finishes it. Internal dict: carries keypairs, not
+    JSON-able."""
+    mallory, recipient = Keypair(), Keypair()
+    recent_slot = _rpc(url, "getSlot",
+                       [{"commitment": "processed"}])
+    rows, table, addresses = \
+        lookup_table_cooldown_setup_cases(
+            payer.pubkey, recent_slot)
+    roles = {"payer": payer.pubkey,
+             "mallory": mallory.pubkey,
+             "recipient": recipient.pubkey,
+             "system": chain.b58decode(SYSTEM_PROGRAM),
+             "table_cooldown": table[0]}
+    states = {"table_cooldown":
+              lookup_table_absent_state()}
+    rent_by_len = {}
+    cases = _run_alt_close_cap_rows(
+        url, payer,
+        {"payer": payer, "mallory": mallory}, roles,
+        states, rows, rent_by_len)
+    return {
+        "mallory": mallory, "recipient": recipient,
+        "recent_slot": recent_slot, "table": table,
+        "addresses": addresses, "roles": roles,
+        "states": states, "rent_by_len": rent_by_len,
+        "cases": cases,
+        "deactivation_slot":
+            states["table_cooldown"]["deactivation_slot"],
+    }
+
+
+def _wait_deactivation_cooldown(url, deactivation_slot,
+                                timeout=600):
+    """Wait until deactivation_slot leaves SlotHashes.
+    Returns the wait evidence; raises RuntimeError on
+    timeout instead of letting the close case read as a
+    model disagreement."""
+    started = time.time()
+    slot_before = _rpc(url, "getSlot",
+                       [{"commitment": "processed"}])
+    hashes = _slot_hashes(url)
+    in_before = deactivation_slot in hashes
+    polls = 0
+    while deactivation_slot in hashes:
+        if time.time() - started > timeout:
+            raise RuntimeError(
+                f"deactivation slot {deactivation_slot} "
+                f"still in slot hashes after {timeout}s")
+        time.sleep(1)
+        polls += 1
+        hashes = _slot_hashes(url)
+    return {
+        "waited_seconds": round(time.time() - started, 3),
+        "polls": polls,
+        "slot_before_wait": slot_before,
+        "slot_after_wait": _rpc(
+            url, "getSlot", [{"commitment": "processed"}]),
+        "deactivation_in_slot_hashes_before_wait":
+            in_before,
+        "deactivation_in_slot_hashes_after_wait": False,
+        "slot_hashes_count_after_wait": len(hashes),
+    }
+
+
+def _lookup_table_close_cap_leg(url, payer, setup=None,
+                                setup_at_run_start=False):
+    """256-address cap plus close after the deactivation
+    cooldown, against the preloaded pinned ELF.
+
+    setup is the cooldown table deactivated earlier
+    (run() starts it before the other legs so a full run
+    waits only for any remainder here); without one the
+    setup runs
+    now and this leg waits out the cooldown itself,
+    after the cap cases. Either way the close waits for
+    the deactivation slot to leave SlotHashes, on both
+    backends: no time-travel cheatcode, because jumping
+    the slot without producing blocks does not satisfy
+    the program."""
+    if setup is None:
+        setup = _lookup_table_cooldown_setup(url, payer)
+    mallory = setup["mallory"]
+    cap_recent_slot = _rpc(url, "getSlot",
+                           [{"commitment": "processed"}])
+    if cap_recent_slot == setup["recent_slot"]:
+        # Same authority and recent slot would derive
+        # the cooldown table's PDA; the previous slot is
+        # still in SlotHashes this soon after setup.
+        cap_recent_slot -= 1
+    rows, tables, cap_addresses = \
+        lookup_table_close_cap_cases(
+            payer.pubkey, mallory.pubkey,
+            setup["recent_slot"], cap_recent_slot)
+    roles = dict(setup["roles"])
+    roles["table_cap"] = tables["table_cap"][0]
+    states = setup["states"]
+    states["table_cap"] = lookup_table_absent_state()
+    keypairs = {"payer": payer, "mallory": mallory}
+    cap_rows, close_rows = rows[:14], rows[14:]
+    case_rows = list(setup["cases"])
+    case_rows += _run_alt_close_cap_rows(
+        url, payer, keypairs, roles, states, cap_rows,
+        setup["rent_by_len"])
+    wait = _wait_deactivation_cooldown(
+        url, setup["deactivation_slot"])
+    table_lamports_before_close = _read_account_full(
+        url, roles["table_cooldown"])[0]
+    recipient_before_close = _read_account_full(
+        url, roles["recipient"])[0]
+    case_rows += _run_alt_close_cap_rows(
+        url, payer, keypairs, roles, states, close_rows,
+        setup["rent_by_len"])
+    recipient_after_close = _read_account_full(
+        url, roles["recipient"])[0]
+    finals = {}
+    for role in ("table_cap", "table_cooldown"):
+        lamports, owner, data = _read_account_full(
+            url, roles[role])
+        address, bump, slot = tables[role]
+        finals[role] = {
+            "address": chain.b58encode(address),
+            "bump": bump,
+            "recent_slot": slot,
+            "owner": owner,
+            "lamports": lamports,
+            "data_len": None if data is None else len(data),
+            "decoded": lookup_table_decode(data)
+                       if data is not None else None,
+        }
+    leg = _preloaded_readback(
+        url, LOOKUP_TABLE_PROGRAM_ID, LOOKUP_TABLE_FIXTURE,
+        LOOKUP_TABLE_ELF_SHA256,
+        "local validator pinned Address Lookup Table "
+        "(preload)")
+    leg.update({
+        "note": "same preloaded pinned bytes and loader "
+                "limits as the 27-case lookup-table leg. "
+                "Sampled: extend batches of 30 to 255, a "
+                "crossing batch refused whole "
+                "InvalidInstructionData, exactly 256, "
+                "past-cap and empty-at-cap extends "
+                "refused InvalidArgument; a table "
+                "deactivated at run start (full run) or "
+                "at leg start (filtered run) closed "
+                "once its deactivation slot left the "
+                "512-entry SlotHashes sysvar, rent "
+                "landing in a fresh recipient, second "
+                "close InvalidAccountOwner, stale-recent-"
+                "slot re-create InvalidInstructionData. "
+                "The cooldown counts blocks in "
+                "SlotHashes, not slot distance, and no "
+                "time-travel shortcut is used on either "
+                "backend. Not exercised: the exact "
+                "cooldown boundary block, combined-"
+                "invalid inputs, v0 resolution through "
+                "a 256-address or deactivated table; "
+                "not an audit",
+        "setup_at_run_start": setup_at_run_start,
+        "cooldown_recent_slot": setup["recent_slot"],
+        "cap_recent_slot": cap_recent_slot,
+        "deactivation_slot": setup["deactivation_slot"],
+        "cooldown_wait": wait,
+        "cooldown_addresses": [
+            chain.b58encode(a) for a in setup["addresses"]],
+        "cap_addresses_expected": [
+            chain.b58encode(a)
+            for a in cap_addresses[:256]],
+        "recipient": chain.b58encode(roles["recipient"]),
+        "table_lamports_before_close":
+            table_lamports_before_close,
+        "recipient_lamports_before_close":
+            recipient_before_close,
+        "recipient_lamports_after_close":
+            recipient_after_close,
+        "recipient_lamports_delta":
+            recipient_after_close - recipient_before_close,
+        "cases": case_rows,
+        "cap_table": finals["table_cap"],
+        "cooldown_table": finals["table_cooldown"],
+        "all_agree": all(r["agree"] for r in case_rows)
+                     and recipient_after_close
+                     - recipient_before_close
+                     == table_lamports_before_close > 0
+                     and finals["table_cooldown"]["lamports"]
+                     == 0
+                     and finals["table_cooldown"]["decoded"]
+                     is None,
     })
     return leg
 
@@ -11492,6 +12114,18 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 raise RuntimeError(
                     f"genesis payer balance too low: {balance}")
 
+            # Deactivate the close/cap leg's cooldown
+            # table now, before the other legs, so their
+            # blocks elapse its 512-block close cooldown
+            # and the leg itself waits only for any
+            # remainder in a full run. A filtered run
+            # selecting only
+            # that leg waits for the remainder there.
+            alt_cooldown_setup = None
+            if "address_lookup_table_close_cap" in selected:
+                alt_cooldown_setup = \
+                    _lookup_table_cooldown_setup(url, payer)
+
             if "lifecycle" in selected:
                 deploy_steps = deploy_program(
                     url, payer, program_kp, elf)
@@ -11998,6 +12632,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
             if "address_lookup_table" in selected:
                 lookup_table = _lookup_table_leg(url, payer)
                 lookup_table["preload"] = preload
+            if "address_lookup_table_close_cap" in selected:
+                lookup_table_close_cap = \
+                    _lookup_table_close_cap_leg(
+                        url, payer,
+                        setup=alt_cooldown_setup,
+                        setup_at_run_start=True)
+                lookup_table_close_cap["preload"] = preload
             if "v0_lookup_table" in selected:
                 v0_lookup_table = _v0_lookup_leg(url, payer)
             if "lifecycle" in selected:
@@ -14153,6 +14794,88 @@ def _lookup_table_leg_ok(leg):
         and len(table_b.get("addresses") or []) == 2)
 
 
+def _lookup_table_close_cap_leg_ok(leg):
+    """Main-gate shape for the lookup-table close/cap
+    leg. Pure. All 22 cases agree with the model byte
+    for byte, the cap table ends at exactly 256
+    addresses, and the cooldown table is closed with
+    its rent in the recipient after its deactivation
+    slot left SlotHashes."""
+    cases = leg.get("cases") or []
+    cap = (leg.get("cap_table") or {}).get("decoded") or {}
+    cooldown = leg.get("cooldown_table") or {}
+    wait = leg.get("cooldown_wait") or {}
+    close_case = next(
+        (c for c in cases
+         if c.get("name")
+         == "close_cooldown_after_cooldown"), {})
+    return bool(
+        leg.get("fixture_matches_pin")
+        and leg.get("all_agree")
+        and len(cases) == 22
+        and [c.get("name") for c in cases] == [
+            "create_cooldown_table",
+            "extend_cooldown_table",
+            "deactivate_cooldown_table",
+            "close_cooldown_immediately",
+            "create_cap_table",
+            "extend_cap_to_30", "extend_cap_to_60",
+            "extend_cap_to_90", "extend_cap_to_120",
+            "extend_cap_to_150", "extend_cap_to_180",
+            "extend_cap_to_210", "extend_cap_to_240",
+            "extend_cap_to_255",
+            "extend_cap_crossing_255_plus_2",
+            "extend_cap_to_256", "extend_cap_past_256",
+            "extend_cap_empty_at_256",
+            "close_cooldown_wrong_authority",
+            "close_cooldown_after_cooldown",
+            "close_cooldown_again_absent",
+            "recreate_cooldown_table_stale_recent_slot"]
+        and [c.get("actual_ok") for c in cases] == [
+            True, True, True, False,
+            True, True, True, True, True, True, True,
+            True, True, True, False, True, False, False,
+            False, True, False, False]
+        and [c.get("error_kind") for c in cases] == [
+            None, None, None, "InvalidArgument",
+            None, None, None, None, None, None, None,
+            None, None, None, "InvalidInstructionData",
+            None, "InvalidArgument", "InvalidArgument",
+            "IncorrectAuthority", None,
+            "InvalidAccountOwner",
+            "InvalidInstructionData"]
+        and all(c.get("state_match")
+                and c.get("lamports_match")
+                and c.get("owner_match")
+                and c.get("cpi_match") for c in cases)
+        and leg.get("tie_verdict") == "match"
+        and leg.get("receipt_verdict") == "fresh"
+        and (leg.get("readback") or {}).get(
+            "bytecode_sha256") == leg.get("pin_sha256")
+        and (leg.get("readback") or {}).get(
+            "upgrade_authority") is None
+        and len(cap.get("addresses") or [])
+            == LOOKUP_TABLE_MAX_ADDRESSES
+        and cap.get("addresses")
+            == leg.get("cap_addresses_expected")
+        and (leg.get("cap_table") or {}).get("data_len")
+            == LOOKUP_TABLE_META_LEN
+            + 32 * LOOKUP_TABLE_MAX_ADDRESSES
+        and cooldown.get("decoded") is None
+        and cooldown.get("lamports") == 0
+        and leg.get("recipient_lamports_delta")
+            == leg.get("table_lamports_before_close") > 0
+        and leg.get("recipient_lamports_before_close") == 0
+        and wait.get(
+            "deactivation_in_slot_hashes_after_wait")
+            is False
+        and (close_case.get("execution_slot") or 0)
+            - (leg.get("deactivation_slot") or 0)
+            >= LOOKUP_TABLE_CLOSE_COOLDOWN_SLOTS
+        and close_case.get(
+            "deactivation_in_slot_hashes") is False)
+
+
 def _v0_lookup_leg_ok(leg):
     steps = leg.get("steps") or []
     return bool(
@@ -14373,6 +15096,10 @@ def _run_ok(out):
                 or {}, token_2022),
         "address_lookup_table": lambda: _lookup_table_leg_ok(
             out.get("address_lookup_table") or {}),
+        "address_lookup_table_close_cap": lambda:
+            _lookup_table_close_cap_leg_ok(
+                out.get("address_lookup_table_close_cap")
+                or {}),
         "v0_lookup_table": lambda: _v0_lookup_leg_ok(
             out.get("v0_lookup_table") or {}),
     }
