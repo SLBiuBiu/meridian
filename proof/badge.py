@@ -62,6 +62,8 @@ RECEIPTS = {
         "proof/receipts/marinade-finance-2026-12-26.json",
     "phoenix-v1":
         "proof/receipts/phoenix-v1-2026-12-26.json",
+    "pump-fun":
+        "proof/receipts/pump-fun-2026-12-27.json",
 }
 
 COLORS = {

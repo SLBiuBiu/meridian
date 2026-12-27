@@ -201,3 +201,15 @@ python3 proof/receipt.py <program-id> --label "<name>" --behavior \
   rebuild run, source correspondence unchecked. Canonical IDL
   and security metadata absences pinned. Behavior unchecked,
   verified fresh after issue. Not an audit.
+
+- `pump-fun-2026-12-27.json` / `.md` — Pump.fun bonding
+  curve, `6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P`,
+  upgradeable loader, off-curve PDA upgrade authority
+  (deployed slot 477469970), 10,485,715-byte deployed bytes
+  sha256
+  `ab497fa0c0194a80337ac4fe532753e5a363ff451d5278077782e07f9cb25bfe`
+  at issue. Seventeenth program receipted. No verified-build
+  record under the current authority; absence pinned, no
+  rebuild run, source correspondence unchecked. Canonical IDL
+  and security metadata absences pinned. Behavior unchecked,
+  verified fresh after issue. Not an audit.
