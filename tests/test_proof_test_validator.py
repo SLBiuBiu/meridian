@@ -2305,6 +2305,379 @@ class TransactionShapeTest(unittest.TestCase):
             test_validator._multisig_set_authority_leg_ok(
                 leg, behavior.TOKEN_2022_PROGRAM_ID))
 
+    def test_multisig_checked_burn_case_shapes(self):
+        addresses = {
+            role: bytes([n]) * 32 for n, role in enumerate((
+                "multisig", "mint", "src", "dst",
+                "member_a", "member_b", "member_c",
+                "mallory", "delegate"), start=141)}
+        cases = test_validator.multisig_checked_burn_cases(
+            addresses)
+        labels = [
+            "mint-checked-one-member",
+            "mint-checked-member-and-nonmember",
+            "mint-checked-duplicate-member",
+            "mint-checked-wrong-decimals",
+            "mint-checked-two-members",
+            "approve-checked-one-member",
+            "approve-checked-duplicate-member",
+            "approve-checked-wrong-decimals",
+            "approve-checked-two-members",
+            "burn-by-delegate-over-delegated-amount",
+            "burn-by-delegate",
+            "burn-checked-by-delegate-wrong-decimals",
+            "burn-checked-by-delegate-full-delegated-amount",
+            "burn-by-former-delegate",
+            "burn-one-member",
+            "burn-member-and-nonmember",
+            "burn-duplicate-member",
+            "burn-two-members",
+            "burn-checked-one-member",
+            "burn-checked-wrong-decimals",
+            "burn-checked-over-balance",
+            "burn-checked-two-members",
+            "freeze-two-members",
+            "mint-checked-to-frozen",
+            "burn-checked-while-frozen",
+            "thaw-two-members",
+            "mint-checked-other-two-members"]
+        self.assertEqual([label for label, *_ in cases],
+                         labels)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, False, False, False, True, False,
+             False, False, True, False, True, False,
+             True, False, False, False, False, True,
+             False, False, False, True, True, False,
+             False, True, True])
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases],
+            [("member_a",), ("member_a", "mallory"),
+             ("member_a",), ("member_a", "member_b"),
+             ("member_a", "member_b"), ("member_a",),
+             ("member_b",), ("member_b", "member_c"),
+             ("member_a", "member_c"), ("delegate",),
+             ("delegate",), ("delegate",), ("delegate",),
+             ("delegate",), ("member_a",),
+             ("member_a", "mallory"), ("member_c",),
+             ("member_a", "member_b"), ("member_b",),
+             ("member_b", "member_c"),
+             ("member_a", "member_c"),
+             ("member_b", "member_c"),
+             ("member_a", "member_c"),
+             ("member_a", "member_b"),
+             ("member_a", "member_b"),
+             ("member_b", "member_c"),
+             ("member_b", "member_c")])
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        minted = test_validator.MULTISIG_CHECKED_BURN_MINTED_AMOUNT
+        approved = \
+            test_validator.MULTISIG_CHECKED_BURN_APPROVED_AMOUNT
+        # MintToChecked under the multisig mint
+        # authority: mint, source, the multisig
+        # account unsigned, then the member signers;
+        # data is [14, amount, decimals], and the
+        # wrong-decimals case differs only in the
+        # last byte.
+        pid, accounts, data = cases[4][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([14]) + struct.pack("<Q", minted)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(accounts, [
+            (addresses["mint"], False, True),
+            (addresses["src"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_b"], True, False)])
+        self.assertEqual(
+            cases[3][1][2],
+            bytes([14]) + struct.pack("<Q", minted)
+            + bytes([behavior.DECIMALS - 1]))
+        self.assertEqual(cases[3][1][1], accounts)
+        # ApproveChecked lists the mint readonly
+        # between source and delegate; data is
+        # [13, amount, decimals].
+        pid, accounts, data = cases[8][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([13]) + struct.pack("<Q", approved)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["mint"], False, False),
+            (addresses["delegate"], False, False),
+            (addresses["multisig"], False, False),
+            (addresses["member_a"], True, False),
+            (addresses["member_c"], True, False)])
+        # Burn by the delegate: source, mint writable
+        # (supply falls), the delegate itself signing;
+        # data is [8, amount]. BurnChecked is [15,
+        # amount, decimals] on the same accounts.
+        delegate_burn = (
+            test_validator
+            .MULTISIG_CHECKED_BURN_DELEGATE_BURN_AMOUNT)
+        pid, accounts, data = cases[10][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(
+            data, bytes([8])
+            + struct.pack("<Q", delegate_burn))
+        self.assertEqual(accounts, [
+            (addresses["src"], False, True),
+            (addresses["mint"], False, True),
+            (addresses["delegate"], True, False)])
+        remaining = (
+            test_validator
+            .MULTISIG_CHECKED_BURN_DELEGATE_BURN_CHECKED_AMOUNT)
+        self.assertEqual(
+            cases[12][1][2],
+            bytes([15]) + struct.pack("<Q", remaining)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(cases[12][1][1], accounts)
+        self.assertEqual(
+            delegate_burn + remaining, approved)
+        # Owner BurnChecked lists the multisig
+        # unsigned with the member signers after it.
+        owner_burn_checked = (
+            test_validator
+            .MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT)
+        self.assertEqual(
+            cases[21][1][2],
+            bytes([15])
+            + struct.pack("<Q", owner_burn_checked)
+            + bytes([behavior.DECIMALS]))
+        self.assertEqual(cases[21][1][1], [
+            (addresses["src"], False, True),
+            (addresses["mint"], False, True),
+            (addresses["multisig"], False, False),
+            (addresses["member_b"], True, False),
+            (addresses["member_c"], True, False)])
+        # Modeled state: supply is source plus
+        # destination throughout (burns drop both),
+        # the delegate is set only between the
+        # ApproveChecked and its clearing burn, and
+        # the source is frozen only for the two
+        # frozen refusals.
+        models = [model for *_x, model in cases]
+        for model in models:
+            self.assertEqual(
+                model["supply"],
+                model["src_amount"] + model["dst_amount"])
+            self.assertEqual(
+                model["dst_amount"],
+                test_validator
+                .MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE)
+        self.assertEqual(
+            [m["delegate"] for m in models],
+            [None] * 8 + ["delegate"] * 4 + [None] * 15)
+        self.assertEqual(
+            [m["delegated_amount"] for m in models],
+            [0] * 8 + [approved] * 2 + [remaining]
+            + [remaining] + [0] * 15)
+        self.assertEqual(
+            [m["src_state"] for m in models],
+            [1] * 22 + [2] * 3 + [1] * 2)
+        self.assertEqual(models[-1]["src_amount"], 411107)
+        self.assertEqual(models[-1]["supply"], 411114)
+        # The stale cleared-delegate slot bytes are
+        # the one modeled difference between the
+        # pinned programs; every instruction is
+        # otherwise the same shape naming Token-2022.
+        self.assertEqual(
+            [m["delegate_stale"] for m in models],
+            [None] * 12 + ["delegate"] * 15)
+        cases_2022 = \
+            test_validator.multisig_checked_burn_cases(
+                addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, *_ in cases_2022], labels)
+        for (_l, ix, *_rest, model), \
+                (_l2, ix_2022, *_rest2, model_2022) in \
+                zip(cases, cases_2022, strict=True):
+            self.assertEqual(
+                ix_2022[0],
+                chain.b58decode(
+                    behavior.TOKEN_2022_PROGRAM_ID))
+            self.assertEqual(ix_2022[1:], ix[1:])
+            self.assertEqual(
+                {**model_2022,
+                 "delegate_stale": model["delegate_stale"]},
+                model)
+            self.assertIsNone(model_2022["delegate_stale"])
+
+    def test_multisig_checked_burn_leg_gate(self):
+        labels = [
+            "mint-checked-one-member",
+            "mint-checked-member-and-nonmember",
+            "mint-checked-duplicate-member",
+            "mint-checked-wrong-decimals",
+            "mint-checked-two-members",
+            "approve-checked-one-member",
+            "approve-checked-duplicate-member",
+            "approve-checked-wrong-decimals",
+            "approve-checked-two-members",
+            "burn-by-delegate-over-delegated-amount",
+            "burn-by-delegate",
+            "burn-checked-by-delegate-wrong-decimals",
+            "burn-checked-by-delegate-full-delegated-amount",
+            "burn-by-former-delegate",
+            "burn-one-member",
+            "burn-member-and-nonmember",
+            "burn-duplicate-member",
+            "burn-two-members",
+            "burn-checked-one-member",
+            "burn-checked-wrong-decimals",
+            "burn-checked-over-balance",
+            "burn-checked-two-members",
+            "freeze-two-members",
+            "mint-checked-to-frozen",
+            "burn-checked-while-frozen",
+            "thaw-two-members",
+            "mint-checked-other-two-members"]
+        oks = [False, False, False, False, True, False,
+               False, False, True, False, True, False,
+               True, False, False, False, False, True,
+               False, False, False, True, True, False,
+               False, True, True]
+        kinds = ["MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", "Custom",
+                 None, "MissingRequiredSignature",
+                 "MissingRequiredSignature", "Custom",
+                 None, "Custom", None, "Custom", None,
+                 "Custom", "MissingRequiredSignature",
+                 "MissingRequiredSignature",
+                 "MissingRequiredSignature", None,
+                 "MissingRequiredSignature", "Custom",
+                 "Custom", None, None, "Custom",
+                 "Custom", None, None]
+        signers = [["member_a"], ["member_a", "mallory"],
+                   ["member_a"], ["member_a", "member_b"],
+                   ["member_a", "member_b"], ["member_a"],
+                   ["member_b"], ["member_b", "member_c"],
+                   ["member_a", "member_c"], ["delegate"],
+                   ["delegate"], ["delegate"], ["delegate"],
+                   ["delegate"], ["member_a"],
+                   ["member_a", "mallory"], ["member_c"],
+                   ["member_a", "member_b"], ["member_b"],
+                   ["member_b", "member_c"],
+                   ["member_a", "member_c"],
+                   ["member_b", "member_c"],
+                   ["member_a", "member_c"],
+                   ["member_a", "member_b"],
+                   ["member_a", "member_b"],
+                   ["member_b", "member_c"],
+                   ["member_b", "member_c"]]
+        src_after = 411107
+        supply = 411114
+        leg = {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": behavior.TOKEN_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": test_validator.MULTISIG_M,
+            "multisig_n": 3,
+            "members": ["member-a", "member-b",
+                        "member-c"],
+            "multisig_account": "multisig",
+            "mint": "mint", "src": "src", "dst": "dst",
+            "src_owner": "multisig",
+            "dst_owner": "holder",
+            "holder_account": "holder",
+            "delegate_account": "delegate",
+            "cases": [{"label": label, "actual_ok": ok,
+                       "error_kind": kind,
+                       "signers": case_signers,
+                       "unchanged": not ok,
+                       "state_match": True,
+                       "lamports_match": True}
+                      for label, ok, kind, case_signers in
+                      zip(labels, oks, kinds, signers,
+                          strict=True)],
+            "multisig_bytes_match": True,
+            "mint_bytes_match": True,
+            "src_bytes_match": True,
+            "dst_bytes_match": True,
+            "minted_amount":
+                test_validator
+                .MULTISIG_CHECKED_BURN_MINTED_AMOUNT,
+            "approved_amount":
+                test_validator
+                .MULTISIG_CHECKED_BURN_APPROVED_AMOUNT,
+            "delegate_burn_amount":
+                test_validator
+                .MULTISIG_CHECKED_BURN_DELEGATE_BURN_AMOUNT,
+            "delegate_burn_checked_amount":
+                test_validator
+                .MULTISIG_CHECKED_BURN_DELEGATE_BURN_CHECKED_AMOUNT,
+            "owner_burn_amount":
+                test_validator
+                .MULTISIG_CHECKED_BURN_OWNER_BURN_AMOUNT,
+            "owner_burn_checked_amount":
+                test_validator
+                .MULTISIG_CHECKED_BURN_OWNER_BURN_CHECKED_AMOUNT,
+            "src_amount_before": 0,
+            "dst_amount_before":
+                test_validator
+                .MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE,
+            "supply_after": supply,
+            "src_amount_after": src_after,
+            "dst_amount_after":
+                test_validator
+                .MULTISIG_CHECKED_BURN_DST_AMOUNT_BEFORE,
+            "delegate_after": None,
+            "delegated_amount_after": 0,
+            "mint_decoded": {"supply": supply,
+                             "mint_authority": "multisig",
+                             "freeze_authority": "multisig"},
+            "src_decoded": {"amount": src_after,
+                            "owner": "multisig",
+                            "delegate": None,
+                            "delegated_amount": 0},
+            "dst_decoded": {"amount": 7}}
+        self.assertTrue(
+            test_validator
+            ._multisig_checked_burn_leg_ok(leg))
+        # A threshold refusal that moved state, a
+        # wrong-decimals case succeeding, the delegate
+        # burning past its cap or after clearing, an
+        # over-balance or frozen burn succeeding, a
+        # delegate who is also a member, or a delegate
+        # left set at the end each fail the gate.
+        for index in (0, 3, 7, 9, 13, 20, 24):
+            self.assertFalse(
+                test_validator
+                ._multisig_checked_burn_leg_ok(
+                    {**leg, "cases": [
+                        {**leg["cases"][index],
+                         "actual_ok": True,
+                         "error_kind": None,
+                         "unchanged": False}
+                        if i == index else case
+                        for i, case in
+                        enumerate(leg["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_checked_burn_leg_ok(
+                {**leg, "delegate_account": "member-a"}))
+        self.assertFalse(
+            test_validator._multisig_checked_burn_leg_ok(
+                {**leg, "delegate_after": "delegate"}))
+        self.assertFalse(
+            test_validator._multisig_checked_burn_leg_ok(
+                {**leg, "supply_after": supply + 1}))
+        # The Token-2022 gate wants Token-2022 named as
+        # the token program; the SPL leg does not pass
+        # it.
+        leg_2022 = {
+            **leg,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID}
+        self.assertTrue(
+            test_validator._multisig_checked_burn_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_checked_burn_leg_ok(
+                leg, behavior.TOKEN_2022_PROGRAM_ID))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32
