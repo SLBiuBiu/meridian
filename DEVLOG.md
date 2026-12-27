@@ -1087,3 +1087,26 @@ trace-length composition proved, equivalence not proved; receipt gen
 Marketplace ID verified official, issuance blocked Solana public RPC
 429 twice, not issued, 27 receipts stand. Design-spec site pass
 (Apple HIG primary). 639 tests.
+
+## 2026-12-27 iteration 25
+Infra: Agave validator CI sharded into 7 matrix jobs by leg subset,
+gate job asserts shard outputs partition the full 38-leg registry and
+re-runs every assert on the merged output (full cumulative coverage
+still gates ship); tools/deploy_site.py deploys website/live to both
+Vercel aliases and verifies iteration/test-count strings;
+tools/outreach_check.py parallel read-only GitHub outreach sweep
+(5.7s live: 0 stars, 1 fork, starter issues unclaimed, awesome/Up For
+Grabs PRs open, quantum-escrow trial no reply); sync_counts venv
+undercount fixed (subprocess count with repo root on PYTHONPATH,
+discovery errors raise instead of stamping partial counts).
+Validator: Token-2022 extension leg under multisig, 19 cases,
+transfer-fee cap/bps withholding, withdraw threshold refusals,
+permanent-delegate transfer/burn, extension-mint ATA 182 bytes
+byte-exact, refusals unchanged; filtered local run 53.3s.
+Bridge: stacked-combining/bidi-control/readonly-executable-data Memo
+shapes kernel decided (50 inputs), six-checkpoint trace-length
+composition proved, equivalence not proved; receipt gen 32m15s after
+one OOM-killed attempt under parallel-lane contention.
+Receipt: Tensor Marketplace twenty-eighth, RPC limit cleared,
+off-curve PDA authority, no verified build record, verified fresh.
+672 tests.

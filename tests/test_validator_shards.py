@@ -61,7 +61,8 @@ class MatrixTests(unittest.TestCase):
                 pair = leg[:-len("_2022")]
             else:
                 continue
-            self.assertIn(pair, owner)
+            if pair not in owner:
+                continue  # unpaired leg (e.g. Token-2022 extensions)
             self.assertEqual(owner[leg], owner[pair],
                              f"{leg} split from {pair}")
 
