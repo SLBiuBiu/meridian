@@ -3702,6 +3702,446 @@ class TransactionShapeTest(unittest.TestCase):
             test_validator._multisig_init_shapes_leg_ok(
                 {**spl, "dst_amount_after": 590128}))
 
+    def _multisig_account_init_addresses(self):
+        roles = ("mint", "mint_uninitialized", "dst",
+                 "holder", "mallory", "member_a",
+                 "member_b", "member_c", "multisig",
+                 "multisig_late", "src_legacy",
+                 "src_account2", "src_account3",
+                 "src_immutable165", "src_immutable170",
+                 "src_late", "src_excess", "src_rejected",
+                 "src_wrong_length", "src_system_owned")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=61)}
+
+    def test_multisig_account_init_case_shapes(self):
+        addresses = self._multisig_account_init_addresses()
+        cases = test_validator.multisig_account_init_cases(
+            addresses)
+        labels = [
+            "initialize-account-legacy-wrong-rent",
+            "initialize-account-legacy",
+            "reinitialize-account-legacy",
+            "initialize-account2-wrong-rent",
+            "initialize-account2",
+            "initialize-account3",
+            "mint-to-legacy",
+            "mint-to-account2",
+            "mint-to-account3",
+            "transfer-legacy-one-member",
+            "transfer-legacy-two-members",
+            "transfer-account2-two-members",
+            "transfer-account3-two-members",
+            "initialize-immutable-owner-165",
+            "initialize-account3-immutable-165",
+            "mint-to-immutable-165",
+            "set-owner-immutable-165-two-members",
+            "transfer-immutable-165-new-owner",
+            "initialize-immutable-owner-170",
+            "initialize-account3-immutable-170",
+            "mint-to-immutable-170",
+            "set-owner-immutable-170-two-members",
+            "transfer-immutable-170-two-members",
+            "initialize-account-owner-uninitialized-multisig",
+            "mint-to-late",
+            "transfer-late-before-multisig-init",
+            "initialize-multisig-late",
+            "transfer-late-two-members",
+            "initialize-account-uninitialized-mint",
+            "initialize-account-wrong-length",
+            "initialize-account-system-owned",
+            "initialize-account-excess-lamports",
+            "initialize-immutable-owner-after-init"]
+        self.assertEqual([label for label, *_ in cases],
+                         labels)
+        # SPL Token outcomes: the 165-byte immutable-owner
+        # request succeeds, the whole 170-byte segment
+        # is refused.
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, True, False, False, True,
+             True, True, True, True, False,
+             True, True, True, True, True,
+             True, True, True, False, False,
+             False, False, False, True, True,
+             False, True, True, False, False,
+             False, True, False])
+        # No member signs any initialization; the holder
+        # signs only minting and the post-rotation
+        # transfer.
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases],
+            [(), (), (), (), (),
+             (), ("holder",), ("holder",), ("holder",),
+             ("member_a",),
+             ("member_a", "member_b"),
+             ("member_b", "member_c"),
+             ("member_a", "member_c"), (), (),
+             ("holder",), ("member_a", "member_b"),
+             ("holder",), (), (),
+             ("holder",), ("member_a", "member_b"),
+             ("member_a", "member_b"), (), ("holder",),
+             ("member_a", "member_b"), (),
+             ("member_a", "member_b"), (), (),
+             (), (), ()])
+        token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+        rent_key = chain.b58decode(
+            test_validator.RENT_SYSVAR_ID)
+        mint = addresses["mint"]
+        multisig = addresses["multisig"]
+        # Legacy InitializeAccount: data [1], the owner
+        # an account reference, rent last; the
+        # wrong-rent refusal differs only in that slot.
+        pid, accounts, data = cases[1][1]
+        self.assertEqual(pid, token_key)
+        self.assertEqual(data, bytes([1]))
+        self.assertEqual(accounts, [
+            (addresses["src_legacy"], False, True),
+            (mint, False, False),
+            (multisig, False, False),
+            (rent_key, False, False)])
+        self.assertEqual(cases[0][1][2], data)
+        self.assertEqual(cases[0][1][1][:3], accounts[:3])
+        self.assertEqual(cases[0][1][1][3],
+                         (addresses["mallory"], False, False))
+        # InitializeAccount2: data [16] plus the owner,
+        # rent listed; InitializeAccount3: data [18]
+        # plus the owner, no rent account.
+        pid, accounts, data = cases[4][1]
+        self.assertEqual(data, bytes([16]) + multisig)
+        self.assertEqual(accounts, [
+            (addresses["src_account2"], False, True),
+            (mint, False, False),
+            (rent_key, False, False)])
+        self.assertEqual(cases[3][1][1][2],
+                         (addresses["mallory"], False, False))
+        pid, accounts, data = cases[5][1]
+        self.assertEqual(data, bytes([18]) + multisig)
+        self.assertEqual(accounts, [
+            (addresses["src_account3"], False, True),
+            (mint, False, False)])
+        # InitializeImmutableOwner: data [22], the
+        # account alone, at both lengths and after
+        # initialization.
+        for index, role in ((13, "src_immutable165"),
+                            (18, "src_immutable170"),
+                            (32, "src_account3")):
+            pid, accounts, data = cases[index][1]
+            self.assertEqual(data, bytes([22]))
+            self.assertEqual(
+                accounts, [(addresses[role], False, True)])
+        # The late segment names the uninitialized
+        # multisig as owner and authority before it
+        # initializes, then initializes it 2-of-3.
+        self.assertEqual(
+            cases[23][1][2],
+            bytes([18]) + addresses["multisig_late"])
+        self.assertEqual(cases[25][1][1][3],
+                         (addresses["multisig_late"],
+                          False, False))
+        self.assertEqual(cases[26][1][2], bytes([19, 2]))
+        self.assertEqual(
+            [a[0] for a in cases[26][1][1][1:]],
+            [addresses[role] for role in
+             ("member_a", "member_b", "member_c")])
+        # Modeled state: amounts fall only on each
+        # shape's successful transfer, the destination
+        # and supply accumulate exactly, the SPL
+        # 170-byte source never initializes or funds,
+        # and the excess source initializes empty.
+        models = [model for *_x, model in cases]
+        self.assertEqual(
+            [m["src_legacy_amount"] for m in models],
+            [0] * 6 + [1000000] * 4 + [876543] * 23)
+        self.assertEqual(
+            [m["src_immutable170_amount"] for m in models],
+            [0] * 33)
+        self.assertEqual(
+            [m["immutable170_initialized"] for m in models],
+            [False] * 33)
+        self.assertEqual(
+            [m["multisig_late_initialized"]
+             for m in models],
+            [False] * 26 + [True] * 7)
+        self.assertEqual(models[-1]["dst_amount"], 490128)
+        self.assertEqual(models[-1]["supply"], 3900007)
+        self.assertEqual(models[-1]["src_excess_amount"], 0)
+        self.assertTrue(models[-1]["excess_initialized"])
+
+    def test_multisig_account_init_2022_divergence(self):
+        addresses = self._multisig_account_init_addresses()
+        spl = test_validator.multisig_account_init_cases(
+            addresses)
+        cases_2022 = \
+            test_validator.multisig_account_init_cases(
+                addresses, behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [label for label, *_ in cases_2022],
+            [label for label, *_ in spl])
+        # Same instructions naming the other program,
+        # same signers; expectations diverge exactly at
+        # the immutable-owner segment (indices 13 and
+        # 18-22), where Token-2022 refuses the 165-byte
+        # request and accepts the 170-byte account.
+        for (_l, ix, *_rest), (_l2, ix_2022, *_rest2) in \
+                zip(spl, cases_2022, strict=True):
+            self.assertEqual(
+                ix_2022[0],
+                chain.b58decode(
+                    behavior.TOKEN_2022_PROGRAM_ID))
+            self.assertEqual(ix_2022[1:], ix[1:])
+        self.assertEqual(
+            [signers for *_x, signers, _m in cases_2022],
+            [signers for *_x, signers, _m in spl])
+        self.assertEqual(
+            [i for i, (a, b) in enumerate(
+                zip(spl, cases_2022, strict=True))
+             if a[2] != b[2]],
+            [13, 18, 19, 20, 22])
+        self.assertFalse(cases_2022[13][2])
+        self.assertTrue(all(cases_2022[i][2]
+                            for i in (18, 19, 20, 22)))
+        # The owner rotation is refused under both, for
+        # different modeled reasons.
+        self.assertFalse(spl[21][2])
+        self.assertFalse(cases_2022[21][2])
+        models = [model for *_x, model in cases_2022]
+        self.assertEqual(
+            [m["immutable170_extension"] for m in models],
+            [False] * 18 + [True] * 15)
+        self.assertEqual(
+            [m["immutable170_initialized"] for m in models],
+            [False] * 19 + [True] * 14)
+        self.assertEqual(
+            models[-1]["src_immutable170_amount"], 522223)
+        self.assertEqual(models[-1]["dst_amount"], 567905)
+        self.assertEqual(models[-1]["supply"], 4500007)
+        # Outside the immutable segment the models
+        # agree case for case.
+        spl_models = [model for *_x, model in spl]
+        for index in range(18):
+            self.assertEqual(models[index],
+                             spl_models[index])
+
+    def _multisig_account_init_leg(self, program_id):
+        is_2022 = program_id == \
+            behavior.TOKEN_2022_PROGRAM_ID
+        labels = [
+            "initialize-account-legacy-wrong-rent",
+            "initialize-account-legacy",
+            "reinitialize-account-legacy",
+            "initialize-account2-wrong-rent",
+            "initialize-account2",
+            "initialize-account3",
+            "mint-to-legacy",
+            "mint-to-account2",
+            "mint-to-account3",
+            "transfer-legacy-one-member",
+            "transfer-legacy-two-members",
+            "transfer-account2-two-members",
+            "transfer-account3-two-members",
+            "initialize-immutable-owner-165",
+            "initialize-account3-immutable-165",
+            "mint-to-immutable-165",
+            "set-owner-immutable-165-two-members",
+            "transfer-immutable-165-new-owner",
+            "initialize-immutable-owner-170",
+            "initialize-account3-immutable-170",
+            "mint-to-immutable-170",
+            "set-owner-immutable-170-two-members",
+            "transfer-immutable-170-two-members",
+            "initialize-account-owner-uninitialized-multisig",
+            "mint-to-late",
+            "transfer-late-before-multisig-init",
+            "initialize-multisig-late",
+            "transfer-late-two-members",
+            "initialize-account-uninitialized-mint",
+            "initialize-account-wrong-length",
+            "initialize-account-system-owned",
+            "initialize-account-excess-lamports",
+            "initialize-immutable-owner-after-init"]
+        oks = [False, True, False, False, True,
+               True, True, True, True, False,
+               True, True, True, not is_2022, True,
+               True, True, True, is_2022, is_2022,
+               is_2022, False, is_2022, True, True,
+               False, True, True, False, False,
+               False, True, False]
+        kinds = ["InvalidArgument", None, "Custom",
+                 "InvalidArgument", None,
+                 None, None, None, None,
+                 "MissingRequiredSignature",
+                 None, None, None,
+                 "InvalidAccountData" if is_2022 else None,
+                 None,
+                 None, None, None,
+                 None if is_2022 else "InvalidAccountData",
+                 None if is_2022 else "InvalidAccountData",
+                 None if is_2022 else "InvalidAccountData",
+                 "Custom" if is_2022 else "InvalidArgument",
+                 None if is_2022 else "InvalidAccountData",
+                 None, None,
+                 "UninitializedAccount", None, None,
+                 "Custom", "InvalidAccountData",
+                 "IncorrectProgramId" if is_2022
+                 else "ExternalAccountDataModified",
+                 None, "Custom"]
+        signers = [[], [], [], [], [],
+                   [], ["holder"], ["holder"], ["holder"],
+                   ["member_a"],
+                   ["member_a", "member_b"],
+                   ["member_b", "member_c"],
+                   ["member_a", "member_c"], [], [],
+                   ["holder"], ["member_a", "member_b"],
+                   ["holder"], [], [],
+                   ["holder"], ["member_a", "member_b"],
+                   ["member_a", "member_b"], [], ["holder"],
+                   ["member_a", "member_b"], [],
+                   ["member_a", "member_b"], [], [],
+                   [], [], []]
+        members = ["member-a", "member-b", "member-c"]
+        dst_after = 567905 if is_2022 else 490128
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": program_id,
+            "rent_sysvar": test_validator.RENT_SYSVAR_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "dst_owner": "holder",
+            "multisig_account": "multisig",
+            "immutable_len": test_validator
+            .MULTISIG_ACCOUNT_INIT_IMMUTABLE_LEN,
+            "wrong_length": test_validator
+            .MULTISIG_ACCOUNT_INIT_WRONG_LENGTH,
+            "excess_lamports": test_validator
+            .MULTISIG_ACCOUNT_INIT_EXCESS_LAMPORTS,
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": case_signers,
+                 "unchanged": not ok or index == 13,
+                 "state_match": True,
+                 "lamports_match": True}
+                for index, (label, ok, kind, case_signers)
+                in enumerate(zip(labels, oks, kinds,
+                                 signers, strict=True))],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(15)},
+            "mint_amounts": test_validator
+            .MULTISIG_ACCOUNT_INIT_MINT_AMOUNTS,
+            "transfer_amounts": test_validator
+            .MULTISIG_ACCOUNT_INIT_TRANSFER_AMOUNTS,
+            "dst_amount_before": test_validator
+            .MULTISIG_ACCOUNT_INIT_DST_AMOUNT_BEFORE,
+            "dst_amount_after": dst_after,
+            "src_amounts_after": {
+                "legacy": 876543, "account2": 788889,
+                "account3": 700001,
+                "immutable165": 611112,
+                "immutable170": 522223 if is_2022 else 0,
+                "late": 433334, "excess": 0},
+            "supply_after": 4500007 if is_2022 else 3900007,
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "late_multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "dst_decoded": {"amount": dst_after,
+                            "owner": "holder"},
+            "immutable165_decoded": {
+                "amount": 611112, "owner": "holder",
+                "state": 1},
+            "immutable170_decoded": {
+                "amount": 522223 if is_2022 else 0,
+                "owner": "multisig" if is_2022 else
+                "11111111111111111111111111111111",
+                "state": 1 if is_2022 else 0},
+            "immutable170_tail_hex":
+                "0207000000" if is_2022 else "0000000000"}
+
+    def test_multisig_account_init_leg_gate(self):
+        spl = self._multisig_account_init_leg(
+            behavior.TOKEN_PROGRAM_ID)
+        self.assertTrue(
+            test_validator._multisig_account_init_leg_ok(
+                spl))
+        leg_2022 = self._multisig_account_init_leg(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertTrue(
+            test_validator._multisig_account_init_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        # Each program's outcomes pass only under that
+        # program's id: the immutable-owner segment is
+        # not interchangeable.
+        self.assertFalse(
+            test_validator._multisig_account_init_leg_ok(
+                spl, behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_account_init_leg_ok(
+                leg_2022))
+
+    def test_multisig_account_init_leg_gate_mutations(self):
+        spl = self._multisig_account_init_leg(
+            behavior.TOKEN_PROGRAM_ID)
+        leg_2022 = self._multisig_account_init_leg(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        # A wrong-rent initialization landing, a
+        # one-member transfer, the late transfer landing
+        # before its multisig initializes, or an
+        # uninitialized-mint initialization each fail
+        # the gate.
+        for index in (0, 3, 9, 25, 28, 29, 30):
+            self.assertFalse(
+                test_validator
+                ._multisig_account_init_leg_ok(
+                    {**spl, "cases": [
+                        {**spl["cases"][index],
+                         "actual_ok": True,
+                         "error_kind": None,
+                         "unchanged": False}
+                        if i == index else case
+                        for i, case in
+                        enumerate(spl["cases"])]}))
+        # The SPL immutable-owner no-op must succeed
+        # unchanged; a state change there, or the
+        # 170-byte account initializing under SPL, fails.
+        self.assertFalse(
+            test_validator._multisig_account_init_leg_ok(
+                {**spl, "cases": [
+                    {**case, "unchanged": False}
+                    if i == 13 else case
+                    for i, case in enumerate(spl["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_account_init_leg_ok(
+                {**spl,
+                 "immutable170_tail_hex": "0207000000"}))
+        # Under Token-2022 the locked owner rotating,
+        # the 165-byte request landing, or a missing
+        # extension tail each fail the gate.
+        for index in (13, 21):
+            self.assertFalse(
+                test_validator
+                ._multisig_account_init_leg_ok(
+                    {**leg_2022, "cases": [
+                        {**leg_2022["cases"][index],
+                         "actual_ok": True,
+                         "error_kind": None,
+                         "unchanged": False}
+                        if i == index else case
+                        for i, case in
+                        enumerate(leg_2022["cases"])]},
+                    behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_account_init_leg_ok(
+                {**leg_2022,
+                 "immutable170_tail_hex": "0000000000"},
+                behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertFalse(
+            test_validator._multisig_account_init_leg_ok(
+                {**leg_2022, "dst_amount_after": 567904},
+                behavior.TOKEN_2022_PROGRAM_ID))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32
