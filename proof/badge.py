@@ -80,6 +80,8 @@ RECEIPTS = {
         "proof/receipts/raydium-cpmm-2026-12-27.json",
     "wormhole-core":
         "proof/receipts/wormhole-core-2026-12-27.json",
+    "pyth-solana-receiver":
+        "proof/receipts/pyth-solana-receiver-2026-12-27.json",
 }
 
 COLORS = {
