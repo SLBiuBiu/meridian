@@ -1058,3 +1058,21 @@ Validator: multisig mint-initialization forms both token programs, 32 cases each
 
 ## 2026-12-27 iteration 22
 Validator: multisig query return-data legs both token programs, 39 cases each, trailing-byte divergence (SPL answers, Token-2022 refuses), refusals unchanged. Bridge: eight-byte-data/embedded-NUL/valid-max-codepoint Memo shapes kernel decided (41 inputs), three-checkpoint trace-length composition proved, equivalence not proved. Receipt: Pyth Solana Receiver twenty-sixth, verified fresh, no verified build record. 597 tests.
+
+## 2026-12-27 iteration 23 (speedup pass + three tracks)
+Speedup: validator leg filter MERIDIAN_VALIDATOR_LEGS (unset = all legs,
+full cumulative Agave CI run remains ship gate; single-leg local runs
+40-164s vs ~955s full baseline); Lean olean cache keyed by Sbpf.lean
+content hash + bounded 2-worker chunk pool with sequential OOM rescue
+(warm-cache pool run 154s vs 503s sequential baseline on same case,
+noisy shared VM); tools/sync_counts.py stamps test/receipt counts into
+README/site (historical changelog counts untouched); CI pip cache,
+Agave install cache, cancel-in-progress on tests.
+Validator: multisig instruction-data shapes both token programs, 38
+cases each; SPL ignores trailing bytes everywhere sampled, Token-2022
+refuses them after amount-carrying instructions only, refusals unchanged.
+Bridge: tab-CRLF/combining/program-id-signer Memo shapes kernel decided
+(44 inputs), four-checkpoint trace-length composition proved,
+equivalence not proved. Receipt: Save (Solend) Lending twenty-seventh,
+on-curve keypair authority, no verified build record, verified fresh.
+628 tests.
