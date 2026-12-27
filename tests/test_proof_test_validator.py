@@ -851,6 +851,167 @@ class TransactionShapeTest(unittest.TestCase):
              "extension_tail_hex": ""},
             behavior.TOKEN_2022_PROGRAM_ID))
 
+    def test_recover_nested_extension_model_layout(self):
+        payer = bytes([31]) * 32
+        fee_authority = bytes([32]) * 32
+        mint = test_validator.transfer_fee_mint_bytes(
+            payer, fee_authority, 100010, 7)
+        self.assertEqual(
+            len(mint), test_validator.RECOVER_EXT_MINT_LEN)
+        self.assertEqual(test_validator.RECOVER_EXT_MINT_LEN,
+                         278)
+        self.assertEqual(mint[82:165], bytes(83))
+        self.assertEqual(mint[165], 1)
+        # One TLV only: TransferFeeConfig, both authorities
+        # the fee authority, nothing withheld on the mint,
+        # older and newer fees stamped with the epoch. No
+        # PermanentDelegate tail follows it.
+        self.assertEqual(
+            struct.unpack_from("<HH", mint, 166), (1, 108))
+        self.assertEqual(mint[170:202], fee_authority)
+        self.assertEqual(mint[202:234], fee_authority)
+        self.assertEqual(
+            struct.unpack_from("<Q", mint, 234), (0,))
+        self.assertEqual(mint[242:260], mint[260:278])
+        self.assertEqual(
+            struct.unpack_from("<QQH", mint, 242),
+            (7, test_validator.EXT_FEE_MAXIMUM,
+             test_validator.EXT_FEE_BASIS_POINTS))
+        decoded = behavior.decode_mint(mint[:82])
+        self.assertEqual(decoded["supply"], 100010)
+        self.assertEqual(decoded["mint_authority"],
+                         chain.b58encode(payer))
+        # The sampled nested amount prices the fee at the
+        # basis points rounded up, under the cap, so the
+        # destination lands at 7 + 100003 - 2501 with the
+        # fee withheld in its tail.
+        self.assertEqual(
+            test_validator.RECOVER_EXT_NESTED_AMOUNT, 100003)
+        self.assertEqual(
+            test_validator.extension_fee(
+                test_validator.RECOVER_EXT_NESTED_AMOUNT),
+            2501)
+        destination = test_validator.extension_ata_bytes(
+            bytes([33]) * 32, bytes([34]) * 32, 97509, 2501)
+        self.assertEqual(len(destination),
+                         test_validator.EXT_ATA_LEN)
+        self.assertEqual(
+            struct.unpack_from("<Q", destination, 174),
+            (2501,))
+
+    def _recover_nested_extension_leg(self):
+        labels = ["recover-wrong-wallet",
+                  "recover-wrong-destination",
+                  "recover-wrong-owner-mint",
+                  "recover-wrong-nested-mint",
+                  "recover-unsigned-wallet",
+                  "recover-wrong-token-program",
+                  "recover-nested"]
+        fee = test_validator.extension_fee(
+            test_validator.RECOVER_EXT_NESTED_AMOUNT)
+        tail = (
+            bytes([2]) + struct.pack("<HH", 7, 0)
+            + struct.pack("<HH", 2, 8)
+            + struct.pack("<Q", fee)).hex()
+        nested_tail = (
+            bytes([2]) + struct.pack("<HH", 7, 0)
+            + struct.pack("<HH", 2, 8)
+            + struct.pack("<Q", 0)).hex()
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "wallet_signed": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "account_data_len": test_validator.EXT_ATA_LEN,
+            "mint_len": test_validator.RECOVER_EXT_MINT_LEN,
+            "fee_basis_points":
+                test_validator.EXT_FEE_BASIS_POINTS,
+            "fee_maximum": test_validator.EXT_FEE_MAXIMUM,
+            "extension_authority": "fee-authority",
+            "wallet": "wallet",
+            "cases": [{"label": label,
+                       "actual_ok": label == "recover-nested",
+                       "unchanged": label != "recover-nested"}
+                      for label in labels],
+            "nested_closed": True,
+            "nested_lamports_before": 2129280,
+            "wallet_lamports_delta": 2129280,
+            "destination_bytes_match": True,
+            "owner_amount":
+                test_validator.RECOVER_OWNER_AMOUNT,
+            "nested_amount":
+                test_validator.RECOVER_EXT_NESTED_AMOUNT,
+            "destination_amount_before":
+                test_validator.RECOVER_DESTINATION_AMOUNT,
+            "recovery_fee": fee,
+            "destination_amount_after":
+                test_validator.RECOVER_DESTINATION_AMOUNT
+                + test_validator.RECOVER_EXT_NESTED_AMOUNT
+                - fee,
+            "destination_withheld_before": 0,
+            "destination_withheld_after": fee,
+            "nested_tail_hex_before": nested_tail,
+            "destination_tail_hex": tail,
+            "expected_destination_tail_hex": tail,
+            "owner_ata_unchanged": True,
+            "mints_unchanged": True,
+            "mint_bytes_match": {"owner_mint": True,
+                                 "nested_mint": True},
+            "cpi_max_depth": 2,
+            "cpi_inner_program_ids":
+                [behavior.TOKEN_2022_PROGRAM_ID],
+            "inner_instruction_count": 2}
+
+    def test_recover_nested_extension_leg_gate(self):
+        leg = self._recover_nested_extension_leg()
+        self.assertTrue(
+            test_validator
+            ._recover_nested_extension_leg_ok(leg))
+        # The extension-free 2022 leg shape (170-byte
+        # accounts, full balance landing) does not pass:
+        # the fee must come out of the recovered amount
+        # and sit withheld in the destination.
+        self.assertFalse(
+            test_validator
+            ._recover_nested_extension_leg_ok(
+                {**leg, "account_data_len":
+                 behavior.ACCOUNT_LEN + 5}))
+        self.assertFalse(
+            test_validator
+            ._recover_nested_extension_leg_ok(
+                {**leg, "recovery_fee": 0,
+                 "destination_amount_after":
+                 leg["destination_amount_before"]
+                 + leg["nested_amount"],
+                 "destination_withheld_after": 0}))
+        # A 314-byte mint claims a PermanentDelegate the
+        # leg does not carry; the fee authority being the
+        # wallet, a refusal that moved state, a mint that
+        # changed, or a missing close CPI each fail too.
+        self.assertFalse(
+            test_validator
+            ._recover_nested_extension_leg_ok(
+                {**leg, "mint_len":
+                 test_validator.EXT_MINT_LEN}))
+        self.assertFalse(
+            test_validator
+            ._recover_nested_extension_leg_ok(
+                {**leg, "extension_authority": "wallet"}))
+        self.assertFalse(
+            test_validator
+            ._recover_nested_extension_leg_ok(
+                {**leg, "cases": [
+                    {**leg["cases"][0], "unchanged": False},
+                    *leg["cases"][1:]]}))
+        self.assertFalse(
+            test_validator
+            ._recover_nested_extension_leg_ok(
+                {**leg, "mints_unchanged": False}))
+        self.assertFalse(
+            test_validator
+            ._recover_nested_extension_leg_ok(
+                {**leg, "inner_instruction_count": 1}))
+
     def test_multisig_model_layout(self):
         members = [bytes([n]) * 32 for n in (41, 42, 43)]
         raw = test_validator.multisig_bytes(2, members)

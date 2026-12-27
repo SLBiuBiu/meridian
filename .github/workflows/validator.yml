@@ -59,7 +59,7 @@ jobs:
           - shard: core
             legs: "lifecycle,memo"
           - shard: token-ata
-            legs: "token,token_2022,associated_token,associated_token_2022,associated_token_recover_nested,associated_token_recover_nested_2022"
+            legs: "token,token_2022,associated_token,associated_token_2022,associated_token_recover_nested,associated_token_recover_nested_2022,associated_token_recover_nested_2022_extension"
           - shard: multisig-a
             legs: "token_multisig,token_2022_multisig,token_multisig_authority,token_2022_multisig_authority,token_multisig_delegate_close,token_2022_multisig_delegate_close"
           - shard: multisig-b
