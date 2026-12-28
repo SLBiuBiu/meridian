@@ -506,8 +506,10 @@ def prior_cases(receipts_dir=sc.RECEIPTS):
     entrypoint-slice, outcome-class and trace-log
     receipts included), each trace tied to its
     decided chunks."""
-    return sc.prior_cases(receipts_dir,
-                          exclude={OWN_RECEIPT})
+    return sc.prior_cases(
+        receipts_dir,
+        exclude={OWN_RECEIPT,
+                 "memo-slice-p-2026-12-28.json"})
 
 
 def census_data(elf, cases):

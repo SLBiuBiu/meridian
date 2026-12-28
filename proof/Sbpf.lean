@@ -9635,6 +9635,577 @@ theorem serEntry_slice_checkpoint_outcome_trace
     exact ⟨htake, ((hclass (ms.sum + k)).1).symm,
       hlogs⟩
 
+/- Attacking the slice hypothesis P: every slice theorem
+   above takes an abstract invariant `P` with agreement
+   at every `P` pc and preservation under every running
+   whole-program step from a `P` state. That package is
+   stronger than any single execution needs, and it is
+   not proved for a concrete slice. This leg shrinks it
+   to exactly what the composed theorem uses and then
+   discharges the agreement half for an exact slice.
+
+   `AgreeUpTo p q n s` is agreement at the pcs the
+   `p`-trajectory from `s` actually visits within fuel
+   `n`: no condition on unvisited states, no
+   preservation beyond the trajectory, nothing at fuel
+   zero. `runFuel_congr_of_agreeUpTo` /
+   `traceFuel_congr_of_agreeUpTo` are the restriction
+   lemmas at that strength, and
+   `slice_invariant_iff_agreeUpTo_all` shows the shrink
+   loses nothing: an invariant package `P` for `s`
+   exists iff trajectory agreement holds at every fuel,
+   so what remains assumed after the shrink is exactly
+   trajectory agreement, stated as such.
+
+   The agreement half is then discharged, not assumed,
+   for the exact slice cut from the fast program itself:
+   `fpSliceSlots fp base len` is `len` consecutive paged
+   slots of `fp` starting at `base`, and
+   `fpSlice_agreeAt` proves the whole program and that
+   slice (with `fp`'s own syscall table, whose
+   `List.lookup` form is `fSyscallAt` by
+   `lookup_eq_fSyscallAt`) present the identical
+   instruction and syscall at every pc in the first
+   `len - 1` slots of the slice -- the last slot is the
+   guard completing an lddw in the slot before it, so a
+   first-`N` slice is `fpSliceSlots fp base (N + 1)`.
+   What is not discharged is that a given execution
+   stays in the slice: `agreeUpTo_of_trace_mem` reduces
+   that to the pcs of its trace, and
+   `serEntry_fpSlice_outcome_trace_of_trace_bound`
+   composes everything so the only remaining hypothesis
+   for a serialized entry at fuel `n` is that every pc
+   of the whole-program trace at that fuel lies in the
+   slice range and in the text. For the whole-text
+   slice (`base = 0`, `N = fp.slotCount`) that remaining
+   hypothesis is just trace pcs below the slot count.
+   A trace that steps outside the stated range is not
+   covered, unvisited does not mean unreachable, and
+   whole-program equivalence is not proved.
+   proof/sbpf_slice_p.py kernel-decides the census over
+   ninety-two executions and the agreement of the exact
+   512-slot entrypoint slice bytes against the paged
+   whole text. -/
+
+/-- Two programs present the identical instruction and
+    the identical syscall at one pc: the pointwise
+    content of the slice-agreement invariant `P`. -/
+def ProgAgreeAt (p q : Prog) (pc : Nat) : Prop :=
+  p.insnAt pc = q.insnAt pc
+    ∧ p.syscallAt pc = q.syscallAt pc
+
+/-- Agreement at a pc is decidable, so a concrete slice
+    can be kernel-decided pc by pc against the whole
+    program. -/
+instance (p q : Prog) (pc : Nat) :
+    Decidable (ProgAgreeAt p q pc) :=
+  inferInstanceAs
+    (Decidable (p.insnAt pc = q.insnAt pc
+      ∧ p.syscallAt pc = q.syscallAt pc))
+
+/-- Trajectory agreement within a fuel bound: agreement
+    at the current pc, and recursively at every state a
+    running step of `p` reaches within the remaining
+    fuel. Fuel zero needs nothing. This is the weakest
+    form the restriction lemmas use: agreement only at
+    visited pcs, preservation only along the trajectory
+    actually taken. -/
+def AgreeUpTo (p q : Prog) : Nat → State → Prop
+  | 0, _ => True
+  | n + 1, s =>
+      ProgAgreeAt p q s.pc
+        ∧ ∀ s', step p s = .running s' →
+            AgreeUpTo p q n s'
+
+/-- Restriction lemma at trajectory strength: agreement
+    along the visited trajectory within fuel `n` (plus
+    equal geometry) makes the fuel-`n` outcomes equal.
+    No invariant over unvisited states is needed. -/
+theorem runFuel_congr_of_agreeUpTo {p q : Prog}
+    (htext : p.textOffset = q.textOffset)
+    (himage : p.imageLen = q.imageLen)
+    (hlen : p.textLen = q.textLen) :
+    ∀ (n : Nat) (s : State), AgreeUpTo p q n s →
+      runFuel p n s = runFuel q n s := by
+  intro n
+  induction n with
+  | zero => intro s _; rfl
+  | succ n ih =>
+      intro s hs
+      obtain ⟨hagree, hnext⟩ := hs
+      have hstep : step p s = step q s :=
+        step_congr hagree.1 hagree.2 htext himage hlen
+      show (match step p s with
+            | .running s' => runFuel p n s'
+            | o => o)
+          = (match step q s with
+            | .running s' => runFuel q n s'
+            | o => o)
+      rw [hstep]
+      cases hq : step q s with
+      | running s' =>
+          exact ih s' (hnext s'
+            (by rw [hstep]; exact hq))
+      | halted r0 s' => rfl
+      | fault f s' => rfl
+
+/-- Trace restriction at trajectory strength: the pc
+    traces within fuel `n` are identical under agreement
+    along the visited trajectory. -/
+theorem traceFuel_congr_of_agreeUpTo {p q : Prog}
+    (htext : p.textOffset = q.textOffset)
+    (himage : p.imageLen = q.imageLen)
+    (hlen : p.textLen = q.textLen) :
+    ∀ (n : Nat) (s : State), AgreeUpTo p q n s →
+      traceFuel p n s = traceFuel q n s := by
+  intro n
+  induction n with
+  | zero => intro s _; rfl
+  | succ n ih =>
+      intro s hs
+      obtain ⟨hagree, hnext⟩ := hs
+      have hstep : step p s = step q s :=
+        step_congr hagree.1 hagree.2 htext himage hlen
+      rw [traceFuel_succ, traceFuel_succ, hstep]
+      cases hq : step q s with
+      | running s' =>
+          simp [ih s' (hnext s'
+            (by rw [hstep]; exact hq))]
+      | halted r0 s' => rfl
+      | fault f s' => rfl
+
+/-- Trajectory agreement at a larger fuel bound implies
+    it at every smaller bound: a bounded check at fuel
+    `n` covers every prefix fuel. -/
+theorem agreeUpTo_of_le {p q : Prog} :
+    ∀ {m n : Nat} (s : State), m ≤ n →
+      AgreeUpTo p q n s → AgreeUpTo p q m s := by
+  intro m
+  induction m with
+  | zero => intro n s _ _; trivial
+  | succ m ih =>
+      intro n s hmn hs
+      cases n with
+      | zero => omega
+      | succ n =>
+          obtain ⟨hagree, hnext⟩ := hs
+          exact ⟨hagree, fun s' hstep =>
+            ih s' (by omega) (hnext s' hstep)⟩
+
+/-- The shrink is exact: an abstract invariant package
+    `P` (entry state in `P`, agreement at every `P` pc,
+    preservation under running steps) exists for `s`
+    iff trajectory agreement holds at every fuel. So
+    replacing `P` by `AgreeUpTo` in the composed slice
+    theorems assumes strictly less per fuel and nothing
+    different in the all-fuel limit; the remaining
+    assumption is trajectory agreement itself. -/
+theorem slice_invariant_iff_agreeUpTo_all {p q : Prog}
+    {s : State} :
+    (∃ P : State → Prop, P s
+      ∧ (∀ t, P t → ProgAgreeAt p q t.pc)
+      ∧ (∀ t, P t → ∀ t',
+          step p t = .running t' → P t'))
+    ↔ ∀ n, AgreeUpTo p q n s := by
+  constructor
+  · rintro ⟨P, hs, hagree, hpres⟩
+    have aux : ∀ (n : Nat) (t : State), P t →
+        AgreeUpTo p q n t := by
+      intro n
+      induction n with
+      | zero => intro t _; trivial
+      | succ n ih =>
+          intro t ht
+          exact ⟨hagree t ht, fun t' hstep =>
+            ih t' (hpres t ht t' hstep)⟩
+    exact fun n => aux n s hs
+  · intro h
+    exact ⟨fun t => ∀ n, AgreeUpTo p q n t, h,
+      fun t ht => (ht 1).1,
+      fun t ht t' hstep n => (ht (n + 1)).2 t' hstep⟩
+
+/-- The slice program's syscall lookup and the fast
+    program's syscall scan are the same function: both
+    take the first entry bound at the pc. This closes
+    the syscall half of slice agreement whenever the
+    slice carries the fast program's own table. -/
+theorem lookup_eq_fSyscallAt
+    (syscalls : List (Nat × Syscall)) (pc : Nat) :
+    syscalls.lookup pc = fSyscallAt syscalls pc := by
+  induction syscalls with
+  | nil => rfl
+  | cons hd rest ih =>
+      obtain ⟨p, sys⟩ := hd
+      simp only [List.lookup, fSyscallAt]
+      by_cases h : p = pc
+      · simp [h]
+      · have h2 : ¬ pc = p := fun e => h e.symm
+        have hbeq : (pc == p) = false := by simp [h2]
+        simp [h, hbeq, ih]
+
+/-- The exact slice cut from a fast program: `len`
+    consecutive paged slots starting at `base`, in slot
+    order, byte for byte the slots `fInsnAt` decodes. -/
+def fpSliceSlots (fp : FProg) (base len : Nat) :
+    List (List Nat) :=
+  (List.range len).map fun i =>
+    pagedSlot fp.textPages fp.slotsPerPage (base + i)
+
+/-- Agreement discharged for the exact slice: at every
+    pc in the slice with one guard slot after it
+    (`pc + 1 < base + len`, so an lddw at `pc` reads the
+    same second slot in both programs) and inside the
+    text, the whole program and the `progOfSlice` over
+    `fpSliceSlots` with `fp`'s syscall table present the
+    identical instruction and syscall. No hypothesis on
+    the slot bytes: the slice is cut from the same paged
+    text the whole program decodes. The last slot of the
+    slice and pcs outside it are not covered. -/
+theorem fpSlice_agreeAt {fp : FProg}
+    {base len pc : Nat}
+    (hbase : base ≤ pc)
+    (hguard : pc + 1 < base + len)
+    (hslot : pc < fp.slotCount) :
+    ProgAgreeAt (absProg fp)
+      (progOfSlice base (fpSliceSlots fp base len)
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) pc := by
+  have hi : pc - base < len := by omega
+  have hi1 : pc - base + 1 < len := by omega
+  have hslot1 : (fpSliceSlots fp base len)[pc - base]?
+      = some (pagedSlot fp.textPages fp.slotsPerPage
+          pc) := by
+    have hbase' : base + (pc - base) = pc :=
+      Nat.add_sub_cancel' hbase
+    simp [fpSliceSlots, hi, hbase']
+  have hslot2 :
+      (fpSliceSlots fp base len)[pc - base + 1]?
+      = some (pagedSlot fp.textPages fp.slotsPerPage
+          (pc + 1)) := by
+    have hbase' : base + (pc - base + 1) = pc + 1 := by
+      omega
+    simp [fpSliceSlots, hi1, hbase']
+  refine ⟨?_, ?_⟩
+  · show (absProg fp).insnAt pc = _
+    simp [absProg, fInsnAt, hslot, progOfSlice, hbase,
+      hslot1, hslot2]
+  · show (absProg fp).syscallAt pc = _
+    simp [absProg, progOfSlice, lookup_eq_fSyscallAt]
+
+/-- Trajectory agreement from the trace: if the two
+    programs agree at every pc of the fuel-`n` trace,
+    they agree along the whole trajectory within that
+    fuel. The remaining hypothesis for a concrete
+    execution is therefore a statement about its trace
+    pcs only -- the object a kernel decide pins. -/
+theorem agreeUpTo_of_trace_mem {p q : Prog} :
+    ∀ (n : Nat) (s : State),
+      (∀ pc, pc ∈ traceFuel p n s →
+        ProgAgreeAt p q pc) →
+      AgreeUpTo p q n s := by
+  intro n
+  induction n with
+  | zero => intro s _; trivial
+  | succ n ih =>
+      intro s h
+      refine ⟨h s.pc ?_, fun s' hstep => ih s' ?_⟩
+      · rw [traceFuel_succ]
+        exact List.mem_cons_self
+      · intro pc hpc
+        apply h
+        rw [traceFuel_succ, hstep]
+        exact List.mem_cons_of_mem _ hpc
+
+/-- The composed slice statement at one fuel under
+    trajectory agreement instead of the invariant
+    package `P`: for a well-formed serialized entry
+    under the destination bound, if the whole program
+    and the slice agree along the trajectory the
+    serialized entry state actually takes within fuel
+    `n`, then at that fuel the fast, slice and
+    whole-program executions share one outcome class,
+    identical pc traces and identical sol_log_
+    sequences, and the buffer deserializes to exactly
+    the serialized triple. Nothing is assumed about
+    other states, other fuels, or pcs the trajectory
+    does not visit. -/
+theorem serEntry_slice_outcome_trace_of_agreeUpTo
+    {fp : FProg}
+    {imageLen entryPc basePc n : Nat}
+    {slots : List (List Nat)}
+    {syscalls : List (Nat × Syscall)}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hagreeUpTo : AgreeUpTo (absProg fp)
+      (progOfSlice basePc slots syscalls
+        fp.textOffset fp.imageLen fp.textLen) n
+      (serAbsEntry imageLen entryPc entries ix prog)) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ fOutcomeClass
+            (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+          = outcomeClass
+              (runFuel
+                (progOfSlice basePc slots syscalls
+                  fp.textOffset fp.imageLen fp.textLen)
+                n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+      ∧ outcomeClass
+            (runFuel
+              (progOfSlice basePc slots syscalls
+                fp.textOffset fp.imageLen fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog))
+          = outcomeClass
+              (runFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+      ∧ (runFastTraceFuel fp n
+            (serFastEntry imageLen entryPc entries ix
+              prog)).2
+          = traceFuel
+              (progOfSlice basePc slots syscalls
+                fp.textOffset fp.imageLen fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+      ∧ traceFuel
+            (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen fp.textLen) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog)
+          = traceFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+      ∧ fOutcomeLogs
+            (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+          = outcomeLogs
+              (runFuel
+                (progOfSlice basePc slots syscalls
+                  fp.textOffset fp.imageLen fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+      ∧ outcomeLogs
+            (runFuel
+              (progOfSlice basePc slots syscalls
+                fp.textOffset fp.imageLen fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog))
+          = outcomeLogs
+              (runFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)) := by
+  obtain ⟨hdeser, hcorr⟩ :=
+    serEntry_outcome_trace_correspondence hbound hWF
+      hcount hix hprog
+  obtain ⟨hfastClass, -, hfastTrace, -, hfastLogs, -⟩ :=
+    hcorr n
+  have hrun : runFuel (absProg fp) n
+        (serAbsEntry imageLen entryPc entries ix prog)
+      = runFuel
+          (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) :=
+    runFuel_congr_of_agreeUpTo (p := absProg fp)
+      (q := progOfSlice basePc slots syscalls
+        fp.textOffset fp.imageLen fp.textLen)
+      rfl rfl rfl n _ hagreeUpTo
+  have htrace : traceFuel (absProg fp) n
+        (serAbsEntry imageLen entryPc entries ix prog)
+      = traceFuel
+          (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) :=
+    traceFuel_congr_of_agreeUpTo (p := absProg fp)
+      (q := progOfSlice basePc slots syscalls
+        fp.textOffset fp.imageLen fp.textLen)
+      rfl rfl rfl n _ hagreeUpTo
+  refine ⟨hdeser, ?_, by rw [← hrun], ?_, htrace.symm,
+    ?_, by rw [← hrun]⟩
+  · rw [← hrun]; exact hfastClass
+  · rw [← htrace]; exact hfastTrace
+  · rw [← hrun]; exact hfastLogs
+
+/-- First-`N` exact slice, composed: the slice is
+    `fpSliceSlots fp base (N + 1)` (the first `N` slots
+    from `base` plus the lddw guard slot) with `fp`'s
+    syscall table, and the only remaining hypothesis
+    is that every pc of the whole-program trace from
+    the serialized entry state at fuel `n` lies in
+    `[base, base + N)` and inside the text. Agreement
+    at those pcs is `fpSlice_agreeAt`, discharged, not
+    assumed; a trace stepping outside the range is not
+    covered. -/
+theorem serEntry_fpSlice_outcome_trace_of_trace_bound
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (htrace : ∀ pc,
+      pc ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) →
+      base ≤ pc ∧ pc < base + N
+        ∧ pc < fp.slotCount) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ fOutcomeClass
+            (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+          = outcomeClass
+              (runFuel
+                (progOfSlice base
+                  (fpSliceSlots fp base (N + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+      ∧ outcomeClass
+            (runFuel
+              (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset fp.imageLen
+                fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog))
+          = outcomeClass
+              (runFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+      ∧ (runFastTraceFuel fp n
+            (serFastEntry imageLen entryPc entries ix
+              prog)).2
+          = traceFuel
+              (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset fp.imageLen
+                fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+      ∧ traceFuel
+            (progOfSlice base
+              (fpSliceSlots fp base (N + 1))
+              fp.syscalls fp.textOffset fp.imageLen
+              fp.textLen) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog)
+          = traceFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+      ∧ fOutcomeLogs
+            (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+          = outcomeLogs
+              (runFuel
+                (progOfSlice base
+                  (fpSliceSlots fp base (N + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+      ∧ outcomeLogs
+            (runFuel
+              (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset fp.imageLen
+                fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog))
+          = outcomeLogs
+              (runFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)) :=
+  serEntry_slice_outcome_trace_of_agreeUpTo hbound hWF
+    hcount hix hprog
+    (agreeUpTo_of_trace_mem n _ fun pc hpc =>
+      let ⟨h1, h2, h3⟩ := htrace pc hpc
+      fpSlice_agreeAt h1 (by omega) h3)
+
+/-- Whole-text slice, composed: with `base = 0` and
+    `N = fp.slotCount` the exact slice is the whole
+    text plus its guard slot, and the only remaining
+    hypothesis is that every pc of the whole-program
+    trace at fuel `n` is inside the text. That bound is
+    a property of the decided trace, not of the slice;
+    an execution whose trace reaches a pc at or past
+    the slot count (where the guard slot would decode
+    in the slice but no instruction exists in the whole
+    program) is not covered. -/
+theorem serEntry_wholeSlice_outcome_trace_of_trace_bound
+    {fp : FProg}
+    {imageLen entryPc n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (htrace : ∀ pc,
+      pc ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) →
+      pc < fp.slotCount) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ fOutcomeClass
+            (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+          = outcomeClass
+              (runFuel
+                (progOfSlice 0
+                  (fpSliceSlots fp 0 (fp.slotCount + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+      ∧ traceFuel
+            (progOfSlice 0
+              (fpSliceSlots fp 0 (fp.slotCount + 1))
+              fp.syscalls fp.textOffset fp.imageLen
+              fp.textLen) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog)
+          = traceFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+      ∧ fOutcomeLogs
+            (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+          = outcomeLogs
+              (runFuel
+                (progOfSlice 0
+                  (fpSliceSlots fp 0 (fp.slotCount + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)) := by
+  obtain ⟨hdeser, hclass, -, -, htraceEq, hlogs, -⟩ :=
+    serEntry_fpSlice_outcome_trace_of_trace_bound
+      (base := 0) (N := fp.slotCount) hbound hWF hcount
+      hix hprog
+      (fun pc hpc =>
+        ⟨Nat.zero_le pc, by simpa using htrace pc hpc,
+          htrace pc hpc⟩)
+  exact ⟨hdeser, hclass, htraceEq, hlogs⟩
+
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
 -- decide it; they pin the semantics to the interpreter's

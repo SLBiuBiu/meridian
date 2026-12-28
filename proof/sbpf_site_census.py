@@ -172,7 +172,8 @@ LATER_RECEIPTS = {"memo-deserialize-2026-12-27.json",
                   "memo-slice-correspondence-2026-12-28.json",
                   "memo-outcome-class-2026-12-28.json",
                   "memo-trace-log-2026-12-28.json",
-                  "memo-outcome-trace-2026-12-28.json"}
+                  "memo-outcome-trace-2026-12-28.json",
+                  "memo-slice-p-2026-12-28.json"}
 
 NEW_THEOREMS = [
     "mem_distinctSites",
