@@ -1344,6 +1344,40 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_metaplex_core_candy_guard_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "metaplex-core-candy-guard-2026-12-28.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "CMAGAKJ67e9hRZgfC5SFTbZH8MgEmtqazKXjmkaJjWTJ")
+        self.assertEqual(r["program"]["bytecode_len"], 1444740)
+        self.assertEqual(r["elf"]["text_len"], 1033920)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         462986465)
+        # Live off-curve PDA upgrade authority; which program
+        # derives it, and any threshold, members or timelock
+        # behind it, are not read. No verified-build record
+        # under it; absence is pinned, so one appearing stales
+        # this receipt. No rebuild is run and source
+        # correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "bfQVv6niKVgEURYqQ1beJmiEQQN7MrvLRvk3mZGFubb")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent;
+        # absences pinned.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()
