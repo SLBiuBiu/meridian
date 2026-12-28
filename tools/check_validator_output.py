@@ -4016,6 +4016,220 @@ def check_token_2022_multisig_transfer_fee_lifecycle(out):
         assert case["evidence"]["compute_units"] > 0, case
 
 
+def check_token_2022_multisig_extension_authority_rotation(out):
+    ear = out[
+        "token_2022_multisig_extension_authority_rotation"]
+    assert (
+        ear["preload"] == "agave genesis --bpf-program"
+        ), ear
+    assert ear["all_agree"] and ear["pre_state_match"], ear
+    assert (
+        ear["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        ), ear
+    assert (
+        ear["multisig_len"] == 355 and
+        len(set(ear["members"])) == 3 and
+        len(set(ear["other_members"])) == 3 and
+        not set(ear["members"]) & set(ear["other_members"]) and
+        ear["mint_len"] == 511 and ear["account_len"] == 178
+        ), ear
+    assert (
+        ear["fee_basis_points"] == 250 and
+        ear["fee_maximum"] == 4000 and
+        ear["epoch_after"] == ear["fee_epoch"] and
+        ear["supply"] == 1000020
+        ), ear
+    assert (
+        ear["src_amount_after"] == 850000 and
+        ear["dst_amount_after"] == 146257 and
+        ear["dst_withheld_after"] == 250 and
+        ear["fee_dst_amount_after"] == 2513 and
+        ear["mint_withheld_after"] == 1000
+        ), ear
+    assert (
+        ear["default_state_after"] == 2 and
+        ear["dst_state_after"] == 2 and
+        ear["current_rate_after"] == 1000
+        ), ear
+    # All seven authorities clear to none, permanent
+    # delegate included; both pointers end at the
+    # external address the rotated authorities set.
+    assert (
+        ear["authorities_after"] == {
+            "fee_config_authority": None,
+            "withdraw_authority": None,
+            "permanent_delegate": None,
+            "rate_authority": None,
+            "metadata_pointer_authority": None,
+            "group_pointer_authority": None} and
+        ear["freeze_authority_after"] is None and
+        ear["metadata_address_after"] ==
+        ear["external_address"] and
+        ear["group_address_after"] ==
+        ear["external_address"]
+        ), ear
+    assert (
+        ear["older_fee_after"] == {
+            "epoch": ear["fee_epoch"], "maximum_fee": 4000,
+            "basis_points": 250} and
+        ear["newer_fee_after"] == {
+            "epoch": ear["fee_epoch"] + 2,
+            "maximum_fee": 9000, "basis_points": 500}
+        ), ear
+    missing = "MissingRequiredSignature"
+    labels = []
+    kinds = []
+    signers = []
+    for slug in ("fee-config", "withdraw",
+                 "permanent-delegate", "freeze",
+                 "interest-rate", "metadata-pointer",
+                 "group-pointer"):
+        labels += [
+            f"rotate-{slug}-one-member",
+            f"rotate-{slug}-duplicate-member",
+            f"rotate-{slug}-member-and-nonmember",
+            f"rotate-{slug}-wrong-authority",
+            f"rotate-{slug}-unsigned-multisig-beside-"
+            "one-member"]
+        kinds += [missing, missing, missing, "Custom",
+                  missing]
+        signers += [["member_a"], ["member_a"],
+                    ["member_a", "mallory"], ["mallory"],
+                    ["member_a"]]
+    labels += [
+        "rotate-fee-config-two-members",
+        "set-transfer-fee-by-former-multisig",
+        "set-transfer-fee-by-new-authority",
+        "clear-fee-config-authority",
+        "set-transfer-fee-after-clear",
+        "rotate-fee-config-back-after-clear",
+        "transfer-checked-first", "harvest-first",
+        "rotate-withdraw-two-members",
+        "withdraw-by-former-multisig",
+        "withdraw-by-other-multisig-one-member",
+        "withdraw-by-former-members-beside-unsigned-"
+        "other-multisig",
+        "withdraw-by-other-multisig-two-members",
+        "transfer-checked-second", "harvest-second",
+        "clear-withdraw-authority",
+        "withdraw-after-clear",
+        "rotate-withdraw-back-after-clear",
+        "rotate-permanent-delegate-two-members",
+        "permanent-delegate-transfer-by-former-multisig",
+        "permanent-delegate-transfer-by-new-authority",
+        "clear-permanent-delegate-authority",
+        "permanent-delegate-transfer-after-clear",
+        "rotate-permanent-delegate-back-after-clear",
+        "rotate-metadata-pointer-two-members",
+        "update-metadata-pointer-by-former-multisig",
+        "update-metadata-pointer-by-new-authority",
+        "clear-metadata-pointer-authority",
+        "update-metadata-pointer-after-clear",
+        "rotate-metadata-pointer-back-after-clear",
+        "rotate-group-pointer-two-members",
+        "update-group-pointer-by-former-multisig",
+        "update-group-pointer-by-new-authority",
+        "clear-group-pointer-authority",
+        "update-group-pointer-after-clear",
+        "rotate-group-pointer-back-after-clear",
+        "rotate-interest-rate-two-members",
+        "update-rate-by-former-multisig",
+        "update-rate-by-new-authority",
+        "clear-interest-rate-authority",
+        "update-rate-after-clear",
+        "rotate-interest-rate-back-after-clear",
+        "rotate-freeze-two-members",
+        "update-default-state-by-former-multisig",
+        "update-default-state-by-new-authority",
+        "freeze-dst-by-new-authority",
+        "clear-freeze-authority",
+        "update-default-state-after-clear",
+        "thaw-dst-after-clear",
+        "rotate-freeze-back-after-clear"]
+    kinds += (
+        [None, "Custom", None, None, "Custom", "Custom"]
+        + [None, None, None, "Custom", missing, missing,
+           None, None, None, None, "Custom", "Custom"]
+        + [None, "Custom", None, None, "Custom",
+           "Custom"] * 4
+        + [None, "Custom", None, None, None, "Custom",
+           "Custom", "Custom"])
+    signers += [
+        ["member_a", "member_b"],
+        ["member_a", "member_b"],
+        ["new_fee_config_authority"],
+        ["new_fee_config_authority"],
+        ["new_fee_config_authority"],
+        ["new_fee_config_authority"],
+        ["holder"], [], ["member_b", "member_c"],
+        ["member_a", "member_b"], ["other_member_a"],
+        ["member_a", "member_b"],
+        ["other_member_a", "other_member_b"],
+        ["holder"], [],
+        ["other_member_b", "other_member_c"],
+        ["other_member_a", "other_member_b"],
+        ["other_member_a", "other_member_c"],
+        ["member_a", "member_c"],
+        ["member_a", "member_b"],
+        ["new_permanent_delegate"],
+        ["new_permanent_delegate"],
+        ["new_permanent_delegate"],
+        ["new_permanent_delegate"],
+        ["member_a", "member_b"],
+        ["member_a", "member_b"],
+        ["new_metadata_pointer_authority"],
+        ["new_metadata_pointer_authority"],
+        ["new_metadata_pointer_authority"],
+        ["new_metadata_pointer_authority"],
+        ["member_a", "member_b"],
+        ["member_a", "member_b"],
+        ["new_group_pointer_authority"],
+        ["new_group_pointer_authority"],
+        ["new_group_pointer_authority"],
+        ["new_group_pointer_authority"],
+        ["member_b", "member_c"],
+        ["member_a", "member_b"],
+        ["new_rate_authority"], ["new_rate_authority"],
+        ["new_rate_authority"], ["new_rate_authority"],
+        ["member_a", "member_c"],
+        ["member_a", "member_b"],
+        ["new_freeze_authority"],
+        ["new_freeze_authority"],
+        ["new_freeze_authority"],
+        ["new_freeze_authority"],
+        ["new_freeze_authority"],
+        ["new_freeze_authority"]]
+    assert [c["label"] for c in ear["cases"]] == labels, ear
+    assert (
+        [c["actual_ok"] for c in ear["cases"]] ==
+        [kind is None for kind in kinds]
+        ), ear
+    assert (
+        [c["error_kind"] for c in ear["cases"]] == kinds
+        ), ear
+    assert [c["signers"] for c in ear["cases"]] == signers, ear
+    final_model = ear["cases"][-1]["model"]
+    for key in ("fee_config_authority",
+                "withdraw_authority",
+                "permanent_delegate",
+                "freeze_authority",
+                "rate_authority",
+                "metadata_pointer_authority",
+                "group_pointer_authority"):
+        assert final_model[key] is None, ear
+    assert final_model["metadata_address"] == "external", ear
+    assert final_model["group_address"] == "external", ear
+    for case in ear["cases"]:
+        assert case["state_match"], case
+        assert case["lamports_match"], case
+        assert case["interest_match"], case
+        if not case["actual_ok"]:
+            assert case["unchanged"], case
+        assert case["evidence"]["available"], case
+        assert case["evidence"]["compute_units"] > 0, case
+
+
 def check_address_lookup_table(out):
     lookup = out["address_lookup_table"]
     assert lookup["fixture_matches_pin"], lookup
@@ -4276,6 +4490,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_group_member,
     "token_2022_multisig_transfer_fee_lifecycle":
         check_token_2022_multisig_transfer_fee_lifecycle,
+    "token_2022_multisig_extension_authority_rotation":
+        check_token_2022_multisig_extension_authority_rotation,
     "address_lookup_table": check_address_lookup_table,
     "address_lookup_table_close_cap": check_address_lookup_table_close_cap,
     "v0_lookup_table": check_v0_lookup_table,
