@@ -637,6 +637,32 @@ modeled bytes after every case. Emit, a multisig mint
 authority initializing the metadata, and other
 extensions are not exercised.
 
+Then the Token-2022 memo-transfer / CPI-guard leg: one
+176-byte destination account owned by a 2-of-3 multisig
+carries MemoTransfer and CpiGuard one-byte bool TLVs,
+and the 176-byte source carries CpiGuard. Required
+incoming memos enable and disable only at two distinct
+members (idempotently, trailing byte accepted, unknown
+sub-discriminant refused); while on, checked, plain,
+and delegate transfers in are refused without an
+immediately preceding pinned Memo instruction (empty
+and zero-account memos count, a following or separated
+memo does not), MintTo in is not gated, and transfers
+out need no memo. The CPI guard lock does not block
+direct transfer in or out, approve, delegate transfer,
+or burn, but refuses owner rotation while locked;
+after disabling, rotation succeeds and only the new
+owner re-locks, and the rotation clears the
+delegate. Neither enable reallocates, so a
+165-byte account and the 170-byte destination ATA
+refuse both enables unchanged and the RecoverNested
+CPI that follows cannot be memo-gated or guard-locked
+at its destination in this shape; outgoing CPI
+blocking, freeze/thaw/close under the lock, and other
+extensions are not exercised. Every refusal leaves
+every watched account's bytes and lamports unchanged,
+exact modeled bytes after every case.
+
 Then the lookup-table close/cap leg, against the same
 pinned Address Lookup Table bytes: a second table is
 extended in 30-address batches (the largest batch a
@@ -1505,6 +1531,7 @@ LEG_NAMES = (
     "token_2022_multisig_default_state",
     "token_2022_multisig_nontransferable_interest",
     "token_2022_multisig_metadata_pointer",
+    "token_2022_multisig_memo_cpi_guard",
     "address_lookup_table",
     "address_lookup_table_close_cap",
     "v0_lookup_table",
@@ -1577,6 +1604,8 @@ LEG_RESULT_VARS = {
         "multisig_nontransferable_interest",
     "token_2022_multisig_metadata_pointer":
         "multisig_metadata_pointer",
+    "token_2022_multisig_memo_cpi_guard":
+        "multisig_memo_cpi_guard",
     "address_lookup_table": "lookup_table",
     "address_lookup_table_close_cap":
         "lookup_table_close_cap",
@@ -13553,6 +13582,890 @@ def _multisig_metadata_pointer_leg(url, payer):
     return leg
 
 
+# --- pinned Token-2022 memo-transfer / CPI-guard leg -------------
+# The extension legs above left the two account extensions
+# MemoTransfer and CpiGuard unexercised; this leg puts both
+# on one 176-byte destination account owned by a 2-of-3
+# multisig, and CpiGuard on the 176-byte source. Layouts and
+# instruction shapes are the SPL Token-2022 interface's:
+# MemoTransfer is extension type 8 and CpiGuard type 11,
+# each a one-byte bool TLV after the 165-byte base account
+# and the account-type byte (2), so an account carrying
+# both is 165 + 1 + 5 + 5 = 176 bytes and the TLVs appear
+# in enable order with zero padding after them. The
+# instructions are data [30, 0] / [30, 1] to enable and
+# disable required incoming memos and [34, 0] / [34, 1]
+# for the CPI guard lock; accounts are the token account
+# writable, its owner authority, then the multisig signer
+# accounts when the owner is a multisig. Neither enable
+# reallocates: the account must already carry the space,
+# so a 165-byte account and a 170-byte ATA (ImmutableOwner
+# tail only) refuse both enables unchanged, which is why
+# the RecoverNested CPI at the end of the leg cannot be
+# memo-gated or guard-locked at its destination ATA in
+# this shape. With required memos on, a transfer into the
+# destination -- checked, plain, or by a delegate -- is
+# refused unless the immediately preceding instruction
+# in the same transaction is the pinned Memo program's;
+# an empty memo and a zero-account memo both count, a
+# memo after the transfer or separated from it by another
+# instruction does not, MintTo into the account is not
+# gated, and transferring out of it needs no memo. The
+# CPI guard lock, sampled direct because no pinned
+# program CPIs a transfer out of a guard-enabled account
+# (RecoverNested's source and destination are ATAs with
+# no room for the extension): direct transfer in and
+# out, approve, delegate transfer, and burn all still
+# work with the lock on, but rotating the account owner
+# (SetAuthority type 2) is refused while locked and
+# succeeds after disabling. Enable and disable are
+# idempotent, a trailing instruction byte is accepted,
+# and an unknown sub-discriminant is refused. Outgoing
+# CPI blocking itself, freeze/thaw and close under the
+# lock, and other extensions are not exercised.
+MC_ACCOUNT_LEN = 176
+MC_PLAIN_LEN = 165
+MC_ATA_LEN = 170
+MC_SRC_AMOUNT = 1_000_000
+MC_DST_AMOUNT_BEFORE = 7
+MC_REFUSAL_AMOUNT = 111_111
+MC_EMPTY_MEMO_AMOUNT = 123_457
+MC_PLAIN_MEMO_AMOUNT = 23_456
+MC_MINT_TO_AMOUNT = 500
+MC_TRANSFER_OUT_AMOUNT = 3
+MC_APPROVED_AMOUNT = 50_000
+MC_DELEGATE_AMOUNT = 10_001
+MC_AFTER_DISABLE_AMOUNT = 10_000
+MC_INTO_GUARD_AMOUNT = 20_000
+MC_FROM_GUARD_AMOUNT = 30_000
+MC_REAPPROVED_AMOUNT = 60_000
+MC_GUARD_DELEGATE_AMOUNT = 15_001
+MC_BURN_AMOUNT = 111
+MC_OWNER_ATA_AMOUNT = 111
+MC_NESTED_AMOUNT = 424_242
+MC_DEST_ATA_AMOUNT_BEFORE = 7
+
+
+def memo_transfer_instruction(account, authority,
+                              signer_accounts, enable,
+                              authority_signer=False,
+                              data=None):
+    """Enable/disable required incoming memos tuple.
+    Pure. Data [30, 0] enables and [30, 1] disables;
+    accounts are the token account writable, the owner
+    authority, then the multisig signer accounts.
+    authority_signer is the single-key form; data
+    overrides the instruction bytes for the shape
+    refusals."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(account, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            data if data is not None
+            else bytes([30, 0 if enable else 1]))
+
+
+def cpi_guard_instruction(account, authority,
+                          signer_accounts, enable,
+                          authority_signer=False,
+                          data=None):
+    """Enable/disable the CPI guard lock tuple. Pure.
+    Data [34, 0] locks and [34, 1] unlocks; account
+    order and the data override are as in
+    memo_transfer_instruction."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(account, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            data if data is not None
+            else bytes([34, 0 if enable else 1]))
+
+
+def memo_instruction(data, signer_accounts=()):
+    """Pinned Memo program instruction tuple. Pure.
+    signer_accounts is [(pubkey, signer)]; the empty
+    list is the zero-account memo form."""
+    return (chain.b58decode(memo_bridge.MEMO_PROGRAM_ID),
+            [(pubkey, signer, False)
+             for pubkey, signer in signer_accounts],
+            data)
+
+
+def memo_cpi_account_bytes(mint, owner, amount, delegate,
+                           delegated_amount, extensions):
+    """Exact modeled bytes of a 176-byte account. Pure.
+    The 165-byte base account, account type 2, then the
+    extension TLVs in enable order -- extensions is a
+    list of (type, bool) -- zero-padded to 176 bytes,
+    the shape the account is created at before any
+    extension is enabled."""
+    out = (behavior.encode_account({
+               "initialized": True, "mint": mint,
+               "owner": owner, "amount": amount,
+               "delegate": delegate, "state": 1,
+               "is_native": None,
+               "delegated_amount": delegated_amount,
+               "close_authority": None})
+           + bytes([2])
+           + b"".join(struct.pack("<HH", kind, 1)
+                      + bytes([1 if value else 0])
+                      for kind, value in extensions))
+    return out + bytes(MC_ACCOUNT_LEN - len(out))
+
+
+def memo_cpi_decode(data):
+    """Decoded MemoTransfer/CpiGuard flags of a modeled
+    account tail, or None if the tail is not account
+    type 2 followed by one-byte bool TLVs and zero
+    padding. Pure. Keys are the extension types 8 and
+    11; an extension never enabled is absent."""
+    if not data or len(data) != MC_ACCOUNT_LEN:
+        return None
+    if data[behavior.ACCOUNT_LEN] != 2:
+        return None
+    decoded = {}
+    pos = behavior.ACCOUNT_LEN + 1
+    while pos < len(data):
+        if data[pos:] == bytes(len(data) - pos):
+            return decoded
+        if pos + 5 > len(data):
+            return None
+        kind, size = struct.unpack_from("<HH", data, pos)
+        if size != 1 or kind not in (8, 11) \
+                or kind in decoded \
+                or data[pos + 4] not in (0, 1):
+            return None
+        decoded[kind] = bool(data[pos + 4])
+        pos += 5
+    return decoded
+
+
+def multisig_memo_cpi_guard_cases(addresses):
+    """(label, instructions, expect_ok, reason, signers,
+    model) rows. Pure. instructions is a tuple of
+    instruction tuples sent as one signed transaction,
+    because the memo cases are about what precedes the
+    transfer inside the transaction. addresses carries
+    member_a..c, mallory, holder, delegate, new_holder,
+    wallet, payer, multisig, mint, src, dst, plain,
+    owner_mint, owner_ata, nested, and dest_ata. The
+    multisig is already initialized 2-of-3 and owns
+    dst; holder owns src and the 165-byte plain
+    account; the payer is mint authority; the nested
+    ATA is funded and its destination ATA pre-created,
+    as in the RecoverNested legs. Model is the exact
+    state after the case: src/dst amounts, mint supply,
+    the three extension flags (None before the first
+    enable writes the TLV), the source owner role, the
+    delegated amount left, and the nested/destination
+    ATA amounts, nested closure, and wallet rent.
+    Each refusal differs from a succeeding instruction
+    in one respect -- threshold, repetition, signer
+    set, authority account, sub-discriminant, memo
+    placement, the guard lock, or account space."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig, mint = addresses["multisig"], addresses["mint"]
+    src, dst = addresses["src"], addresses["dst"]
+    plain = addresses["plain"]
+    holder, mallory = addresses["holder"], addresses["mallory"]
+    delegate = addresses["delegate"]
+    new_holder = addresses["new_holder"]
+    wallet, payer = addresses["wallet"], addresses["payer"]
+    nested, dest_ata = addresses["nested"], addresses["dest_ata"]
+    owner_ata = addresses["owner_ata"]
+    owner_mint = addresses["owner_mint"]
+
+    before = {
+        "src_amount": MC_SRC_AMOUNT,
+        "dst_amount": MC_DST_AMOUNT_BEFORE,
+        "supply": (MC_SRC_AMOUNT + MC_DST_AMOUNT_BEFORE
+                   + MC_NESTED_AMOUNT
+                   + MC_DEST_ATA_AMOUNT_BEFORE),
+        "memo_dst": None, "cpi_dst": None, "cpi_src": None,
+        "src_owner": "holder", "delegated_amount": 0,
+        "nested_amount": MC_NESTED_AMOUNT,
+        "dest_ata_amount": MC_DEST_ATA_AMOUNT_BEFORE,
+        "nested_closed": False, "wallet_rent": False}
+
+    def moved(state, amount):
+        return {**state,
+                "src_amount": state["src_amount"] - amount,
+                "dst_amount": state["dst_amount"] + amount}
+
+    memo_on = {**before, "memo_dst": True}
+    after_empty = moved(memo_on, MC_EMPTY_MEMO_AMOUNT)
+    after_plain = moved(after_empty, MC_PLAIN_MEMO_AMOUNT)
+    after_mint = {**after_plain,
+                  "dst_amount": after_plain["dst_amount"]
+                  + MC_MINT_TO_AMOUNT,
+                  "supply": after_plain["supply"]
+                  + MC_MINT_TO_AMOUNT}
+    after_out = {**after_mint,
+                 "src_amount": after_mint["src_amount"]
+                 + MC_TRANSFER_OUT_AMOUNT,
+                 "dst_amount": after_mint["dst_amount"]
+                 - MC_TRANSFER_OUT_AMOUNT}
+    approved = {**after_out,
+                "delegated_amount": MC_APPROVED_AMOUNT}
+    after_delegate = {
+        **moved(approved, MC_DELEGATE_AMOUNT),
+        "delegated_amount": MC_APPROVED_AMOUNT
+        - MC_DELEGATE_AMOUNT}
+    memo_off = {**after_delegate, "memo_dst": False}
+    after_disable = moved(memo_off, MC_AFTER_DISABLE_AMOUNT)
+    guard_dst = {**after_disable, "cpi_dst": True}
+    after_into_guard = moved(guard_dst, MC_INTO_GUARD_AMOUNT)
+    guard_dst_off = {**after_into_guard, "cpi_dst": False}
+    guard_src = {**guard_dst_off, "cpi_src": True}
+    after_from_guard = moved(guard_src, MC_FROM_GUARD_AMOUNT)
+    reapproved = {**after_from_guard,
+                  "delegated_amount": MC_REAPPROVED_AMOUNT}
+    after_guard_delegate = {
+        **moved(reapproved, MC_GUARD_DELEGATE_AMOUNT),
+        "delegated_amount": MC_REAPPROVED_AMOUNT
+        - MC_GUARD_DELEGATE_AMOUNT}
+    after_burn = {
+        **after_guard_delegate,
+        "src_amount": after_guard_delegate["src_amount"]
+        - MC_BURN_AMOUNT,
+        "supply": after_guard_delegate["supply"]
+        - MC_BURN_AMOUNT}
+    guard_src_off = {**after_burn, "cpi_src": False}
+    # Owner rotation also clears the delegate, its
+    # remaining delegated amount, and the delegate
+    # COption slot bytes.
+    rotated = {**guard_src_off, "src_owner": "new_holder",
+               "delegated_amount": 0}
+    guard_src_new = {**rotated, "cpi_src": True}
+    recovered = {
+        **guard_src_new, "nested_amount": 0,
+        "dest_ata_amount": MC_DEST_ATA_AMOUNT_BEFORE
+        + MC_NESTED_AMOUNT,
+        "nested_closed": True, "wallet_rent": True}
+
+    def memo_dst(enable, signer_accounts, data=None):
+        return memo_transfer_instruction(
+            dst, multisig, signer_accounts, enable,
+            data=data)
+
+    def guard_dst_ix(enable, signer_accounts, data=None):
+        return cpi_guard_instruction(
+            dst, multisig, signer_accounts, enable,
+            data=data)
+
+    def checked(source, dest, authority, signer_accounts,
+                amount, authority_signer=False):
+        return extension_transfer_checked_instruction(
+            source, mint, dest, authority, signer_accounts,
+            amount, authority_signer)
+
+    def into_dst(amount):
+        return checked(src, dst, holder, [], amount,
+                       authority_signer=True)
+
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    no_memo = ("the destination requires an immediately "
+               "preceding memo instruction")
+    no_space = ("the account carries no space for the "
+                "extension TLV and the enable does not "
+                "reallocate")
+    return [
+        ("enable-memo-one-member",
+         (memo_dst(True, [(a, True)]),),
+         False, threshold, ("member_a",), before),
+        ("enable-memo-duplicate-member",
+         (memo_dst(True, [(a, True), (a, True)]),),
+         False, duplicate, ("member_a",), before),
+        ("enable-memo-member-and-nonmember",
+         (memo_dst(True, [(a, True), (mallory, True)]),),
+         False, nonmember, ("member_a", "mallory"), before),
+        ("enable-memo-wrong-authority",
+         (memo_transfer_instruction(
+             dst, mallory, [], True,
+             authority_signer=True),),
+         False, "the signer is not the account owner",
+         ("mallory",), before),
+        ("enable-memo-invalid-subdiscriminant",
+         (memo_dst(True, [(a, True), (b, True)],
+                   data=bytes([30, 2])),),
+         False, "sub-discriminant 2 is not an instruction",
+         ("member_a", "member_b"), before),
+        ("enable-memo-two-members",
+         (memo_dst(True, [(a, True), (b, True)]),),
+         True, None, ("member_a", "member_b"), memo_on),
+        ("enable-memo-again-other-pair",
+         (memo_dst(True, [(b, True), (c, True)]),),
+         True, None, ("member_b", "member_c"), memo_on),
+        ("enable-memo-trailing-byte-two-members",
+         (memo_dst(True, [(a, True), (c, True)],
+                   data=bytes([30, 0, 0])),),
+         True, None, ("member_a", "member_c"), memo_on),
+        ("transfer-checked-no-memo",
+         (into_dst(MC_REFUSAL_AMOUNT),),
+         False, no_memo, ("holder",), memo_on),
+        ("transfer-checked-memo-after",
+         (into_dst(MC_REFUSAL_AMOUNT),
+          memo_instruction(b"too late",
+                           [(holder, True)])),
+         False, no_memo, ("holder",), memo_on),
+        ("transfer-checked-memo-not-immediate",
+         (memo_instruction(b"separated",
+                           [(holder, True)]),
+          (chain.b58decode(SYSTEM_PROGRAM),
+           [(payer, True, True), (mallory, False, True)],
+           struct.pack("<IQ", 2, 1)),
+          into_dst(MC_REFUSAL_AMOUNT)),
+         False, no_memo, ("holder",), memo_on),
+        ("transfer-checked-empty-memo",
+         (memo_instruction(b"", [(holder, True)]),
+          into_dst(MC_EMPTY_MEMO_AMOUNT)),
+         True, None, ("holder",), after_empty),
+        ("transfer-plain-no-memo",
+         ((chain.b58decode(
+             behavior.TOKEN_2022_PROGRAM_ID),
+           [(src, False, True), (dst, False, True),
+            (holder, True, False)],
+           bytes([3]) + struct.pack(
+               "<Q", MC_REFUSAL_AMOUNT)),),
+         False, no_memo, ("holder",), after_empty),
+        ("transfer-plain-zero-account-memo",
+         (memo_instruction(b"incoming"),
+          (chain.b58decode(
+              behavior.TOKEN_2022_PROGRAM_ID),
+           [(src, False, True), (dst, False, True),
+            (holder, True, False)],
+           bytes([3]) + struct.pack(
+               "<Q", MC_PLAIN_MEMO_AMOUNT))),
+         True, None, ("holder",), after_plain),
+        ("mint-to-memo-destination-no-memo",
+         ((chain.b58decode(
+             behavior.TOKEN_2022_PROGRAM_ID),
+           [(mint, False, True), (dst, False, True),
+            (payer, True, False)],
+           bytes([7]) + struct.pack(
+               "<Q", MC_MINT_TO_AMOUNT)),),
+         True, None, (), after_mint),
+        ("transfer-out-of-memo-destination-no-memo",
+         (checked(dst, src, multisig,
+                  [(a, True), (b, True)],
+                  MC_TRANSFER_OUT_AMOUNT),),
+         True, None, ("member_a", "member_b"), after_out),
+        ("approve-delegate",
+         (multisig_approve_instruction(
+             src, delegate, holder, MC_APPROVED_AMOUNT,
+             behavior.TOKEN_2022_PROGRAM_ID),),
+         True, None, ("holder",), approved),
+        ("delegate-transfer-no-memo",
+         (checked(src, dst, delegate, [],
+                  MC_DELEGATE_AMOUNT,
+                  authority_signer=True),),
+         False, no_memo, ("delegate",), approved),
+        ("delegate-transfer-with-memo",
+         (memo_instruction(b"delegated"),
+          checked(src, dst, delegate, [],
+                  MC_DELEGATE_AMOUNT,
+                  authority_signer=True)),
+         True, None, ("delegate",), after_delegate),
+        ("disable-memo-one-member",
+         (memo_dst(False, [(c, True)]),),
+         False, threshold, ("member_c",), after_delegate),
+        ("disable-memo-two-members",
+         (memo_dst(False, [(a, True), (c, True)]),),
+         True, None, ("member_a", "member_c"), memo_off),
+        ("transfer-no-memo-after-disable",
+         (into_dst(MC_AFTER_DISABLE_AMOUNT),),
+         True, None, ("holder",), after_disable),
+        ("disable-memo-again-two-members",
+         (memo_dst(False, [(b, True), (c, True)]),),
+         True, None, ("member_b", "member_c"),
+         after_disable),
+        ("enable-cpi-guard-destination-one-member",
+         (guard_dst_ix(True, [(a, True)]),),
+         False, threshold, ("member_a",), after_disable),
+        ("enable-cpi-guard-invalid-subdiscriminant",
+         (guard_dst_ix(True, [(a, True), (b, True)],
+                       data=bytes([34, 2])),),
+         False, "sub-discriminant 2 is not an instruction",
+         ("member_a", "member_b"), after_disable),
+        ("enable-cpi-guard-destination-two-members",
+         (guard_dst_ix(True, [(a, True), (b, True)]),),
+         True, None, ("member_a", "member_b"), guard_dst),
+        ("enable-cpi-guard-trailing-byte-two-members",
+         (guard_dst_ix(True, [(b, True), (c, True)],
+                       data=bytes([34, 0, 0])),),
+         True, None, ("member_b", "member_c"), guard_dst),
+        ("transfer-into-cpi-guard-destination-direct",
+         (into_dst(MC_INTO_GUARD_AMOUNT),),
+         True, None, ("holder",), after_into_guard),
+        ("disable-cpi-guard-destination-one-member",
+         (guard_dst_ix(False, [(b, True)]),),
+         False, threshold, ("member_b",), after_into_guard),
+        ("disable-cpi-guard-destination-two-members",
+         (guard_dst_ix(False, [(a, True), (c, True)]),),
+         True, None, ("member_a", "member_c"),
+         guard_dst_off),
+        ("enable-cpi-guard-source-unsigned",
+         (cpi_guard_instruction(src, holder, [], True),),
+         False, "the owner account does not sign",
+         (), guard_dst_off),
+        ("enable-cpi-guard-source-wrong-authority",
+         (cpi_guard_instruction(
+             src, mallory, [], True,
+             authority_signer=True),),
+         False, "the signer is not the account owner",
+         ("mallory",), guard_dst_off),
+        ("enable-cpi-guard-source",
+         (cpi_guard_instruction(
+             src, holder, [], True,
+             authority_signer=True),),
+         True, None, ("holder",), guard_src),
+        ("transfer-from-cpi-guard-source-direct",
+         (into_dst(MC_FROM_GUARD_AMOUNT),),
+         True, None, ("holder",), after_from_guard),
+        ("approve-from-cpi-guard-source-direct",
+         (multisig_approve_instruction(
+             src, delegate, holder, MC_REAPPROVED_AMOUNT,
+             behavior.TOKEN_2022_PROGRAM_ID),),
+         True, None, ("holder",), reapproved),
+        ("delegate-transfer-from-cpi-guard-source-direct",
+         (checked(src, dst, delegate, [],
+                  MC_GUARD_DELEGATE_AMOUNT,
+                  authority_signer=True),),
+         True, None, ("delegate",), after_guard_delegate),
+        ("burn-from-cpi-guard-source-direct",
+         (multisig_burn_instruction(
+             src, mint, holder, [], MC_BURN_AMOUNT,
+             behavior.TOKEN_2022_PROGRAM_ID,
+             authority_signer=True),),
+         True, None, ("holder",), after_burn),
+        ("rotate-owner-while-cpi-guard-locked",
+         (multisig_set_authority_instruction(
+             src, holder, [], 2, new_holder,
+             behavior.TOKEN_2022_PROGRAM_ID,
+             authority_signer=True),),
+         False, "the CPI guard lock refuses owner "
+                "rotation even direct",
+         ("holder",), after_burn),
+        ("disable-cpi-guard-source",
+         (cpi_guard_instruction(
+             src, holder, [], False,
+             authority_signer=True),),
+         True, None, ("holder",), guard_src_off),
+        ("rotate-owner-after-disable",
+         (multisig_set_authority_instruction(
+             src, holder, [], 2, new_holder,
+             behavior.TOKEN_2022_PROGRAM_ID,
+             authority_signer=True),),
+         True, None, ("holder",), rotated),
+        ("enable-cpi-guard-source-by-former-owner",
+         (cpi_guard_instruction(
+             src, holder, [], True,
+             authority_signer=True),),
+         False, "the former owner no longer holds the "
+                "account",
+         ("holder",), rotated),
+        ("enable-cpi-guard-source-by-new-owner",
+         (cpi_guard_instruction(
+             src, new_holder, [], True,
+             authority_signer=True),),
+         True, None, ("new_holder",), guard_src_new),
+        ("enable-memo-plain-account-no-space",
+         (memo_transfer_instruction(
+             plain, holder, [], True,
+             authority_signer=True),),
+         False, no_space, ("holder",), guard_src_new),
+        ("enable-cpi-guard-plain-account-no-space",
+         (cpi_guard_instruction(
+             plain, holder, [], True,
+             authority_signer=True),),
+         False, no_space, ("holder",), guard_src_new),
+        ("enable-memo-destination-ata-no-space",
+         (memo_transfer_instruction(
+             dest_ata, wallet, [], True,
+             authority_signer=True),),
+         False, no_space, ("wallet",), guard_src_new),
+        ("enable-cpi-guard-destination-ata-no-space",
+         (cpi_guard_instruction(
+             dest_ata, wallet, [], True,
+             authority_signer=True),),
+         False, no_space, ("wallet",), guard_src_new),
+        ("recover-nested-cpi",
+         (recover_nested_instruction(
+             nested, mint, dest_ata, owner_ata,
+             owner_mint, wallet,
+             behavior.TOKEN_2022_PROGRAM_ID),),
+         True, None, ("wallet",), recovered),
+        ("recover-nested-again",
+         (recover_nested_instruction(
+             nested, mint, dest_ata, owner_ata,
+             owner_mint, wallet,
+             behavior.TOKEN_2022_PROGRAM_ID),),
+         False, "the nested account is already closed",
+         ("wallet",), recovered),
+    ]
+
+
+def _multisig_memo_cpi_guard_leg(url, payer):
+    """Token-2022 MemoTransfer and CpiGuard under a
+    2-of-3 multisig destination owner.
+
+    Setup creates and initializes the multisig, the
+    extension-free mint (the validator payer is mint
+    authority, no freeze authority), the 176-byte
+    source and destination accounts and a 165-byte
+    plain account, a second mint whose ATA owns the
+    nested ATA for the first mint, and the wallet's
+    destination ATA; both mints' accounts are funded
+    to the modeled amounts. The
+    multisig_memo_cpi_guard_cases sequence then runs
+    as signed transactions with the validator payer as
+    fee payer; bytes and lamports of every watched
+    account are read back after every case and compared
+    to the exact modeled state, refusals included.
+    Genesis preload of the pinned Token-2022, Memo, and
+    Associated Token bytes, as in the other legs; not
+    an audit."""
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    ata_key = chain.b58decode(ATA_PROGRAM_ID)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-memo-cpi-guard-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    holder = throwaway("holder")
+    mallory = throwaway("mallory")
+    delegate = throwaway("delegate")
+    new_holder = throwaway("new-holder")
+    wallet = throwaway("wallet")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint", "src", "dst",
+                     "plain", "owner_mint")}
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    plain = account_kps["plain"].pubkey
+    owner_mint = account_kps["owner_mint"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    owner_ata, _bump = ata_address(
+        wallet.pubkey, owner_mint,
+        behavior.TOKEN_2022_PROGRAM_ID)
+    nested, _bump = ata_address(
+        owner_ata, mint, behavior.TOKEN_2022_PROGRAM_ID)
+    dest_ata, _bump = ata_address(
+        wallet.pubkey, mint, behavior.TOKEN_2022_PROGRAM_ID)
+    addresses = {
+        "multisig": multisig, "mint": mint, "src": src,
+        "dst": dst, "plain": plain, "owner_mint": owner_mint,
+        "owner_ata": owner_ata, "nested": nested,
+        "dest_ata": dest_ata, "holder": holder.pubkey,
+        "mallory": mallory.pubkey,
+        "delegate": delegate.pubkey,
+        "new_holder": new_holder.pubkey,
+        "wallet": wallet.pubkey, "payer": payer.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              "src": MC_ACCOUNT_LEN, "dst": MC_ACCOUNT_LEN,
+              "plain": MC_PLAIN_LEN,
+              "owner_mint": behavior.MINT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    ata_rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [MC_ATA_LEN])
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, mint_pubkey in (("initialize-mint", mint),
+                              ("initialize-owner-mint",
+                               owner_mint)):
+        send_step(step, [payer], [
+            initialize_mint2_instruction(
+                mint_pubkey, behavior.DECIMALS, payer.pubkey,
+                None, behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account, owner in (
+            ("initialize-src", src, holder.pubkey),
+            ("initialize-dst", dst, multisig),
+            ("initialize-plain", plain, holder.pubkey)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, owner,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, address, owner, ata_mint in (
+            ("create-owner-ata", owner_ata, wallet.pubkey,
+             owner_mint),
+            ("create-nested-ata", nested, owner_ata, mint),
+            ("create-destination-ata", dest_ata,
+             wallet.pubkey, mint)):
+        send_step(step, [payer], [(
+            ata_key,
+            [(payer.pubkey, True, True),
+             (address, False, True), (owner, False, False),
+             (ata_mint, False, False),
+             (system_key, False, False),
+             (token_key, False, False)],
+            b"\x00")])
+
+    def mint_to(step, mint_pubkey, dest, amount):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint_pubkey, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+
+    mint_to("mint-src", mint, src, MC_SRC_AMOUNT)
+    mint_to("mint-dst", mint, dst, MC_DST_AMOUNT_BEFORE)
+    mint_to("mint-owner-ata", owner_mint, owner_ata,
+            MC_OWNER_ATA_AMOUNT)
+    mint_to("mint-nested", mint, nested, MC_NESTED_AMOUNT)
+    mint_to("mint-destination-ata", mint, dest_ata,
+            MC_DEST_ATA_AMOUNT_BEFORE)
+
+    def ata_bytes(ata_mint, owner, amount):
+        return (behavior.encode_account({
+                    "initialized": True, "mint": ata_mint,
+                    "owner": owner, "amount": amount,
+                    "delegate": None, "state": 1,
+                    "is_native": None, "delegated_amount": 0,
+                    "close_authority": None})
+                + bytes([2]) + struct.pack("<HH", 7, 0))
+
+    def modeled_state(model):
+        dst_extensions = []
+        if model["memo_dst"] is not None:
+            dst_extensions.append((8, model["memo_dst"]))
+        if model["cpi_dst"] is not None:
+            dst_extensions.append((11, model["cpi_dst"]))
+        src_extensions = []
+        if model["cpi_src"] is not None:
+            src_extensions.append((11, model["cpi_src"]))
+        src_owner = (holder.pubkey
+                     if model["src_owner"] == "holder"
+                     else new_holder.pubkey)
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": model["supply"],
+                "mint_authority": payer.pubkey,
+                "freeze_authority": None}),
+            "src": memo_cpi_account_bytes(
+                mint, src_owner, model["src_amount"],
+                delegate.pubkey
+                if model["delegated_amount"] else None,
+                model["delegated_amount"], src_extensions),
+            "dst": memo_cpi_account_bytes(
+                mint, multisig, model["dst_amount"], None, 0,
+                dst_extensions),
+            "plain": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": holder.pubkey, "amount": 0,
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None}),
+            "owner_mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": MC_OWNER_ATA_AMOUNT,
+                "mint_authority": payer.pubkey,
+                "freeze_authority": None}),
+            "owner_ata": ata_bytes(owner_mint, wallet.pubkey,
+                                   MC_OWNER_ATA_AMOUNT),
+            "nested": None if model["nested_closed"]
+                      else ata_bytes(mint, owner_ata,
+                                     model["nested_amount"]),
+            "dest_ata": ata_bytes(
+                mint, wallet.pubkey,
+                model["dest_ata_amount"]),
+            "wallet": b"" if model["wallet_rent"] else None,
+        }
+
+    def modeled_lamports(model):
+        return {**rents, "owner_ata": ata_rent,
+                "nested": 0 if model["nested_closed"]
+                          else ata_rent,
+                "dest_ata": ata_rent,
+                "wallet": ata_rent if model["wallet_rent"]
+                          else 0}
+
+    watched = {"multisig": multisig, "mint": mint, "src": src,
+               "dst": dst, "plain": plain,
+               "owner_mint": owner_mint,
+               "owner_ata": owner_ata, "nested": nested,
+               "dest_ata": dest_ata, "wallet": wallet.pubkey}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    cases = multisig_memo_cpi_guard_cases(addresses)
+    pre_model = cases[0][5]
+    signer_kps = {**member_kps, "holder": holder,
+                  "mallory": mallory, "delegate": delegate,
+                  "new_holder": new_holder, "wallet": wallet}
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instructions, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            list(instructions))
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "instruction_count": len(instructions),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    dst_decoded = memo_cpi_decode(final["dst"][1]) or {}
+    src_decoded = memo_cpi_decode(final["src"][1]) or {}
+    leg = {
+        "note": "pinned Token-2022, Memo, and Associated "
+                "Token bytes preloaded at their canonical "
+                "ids, as in the token legs; the destination "
+                "is a 176-byte account owned by a 2-of-3 "
+                "multisig carrying MemoTransfer (type 8) "
+                "and CpiGuard (type 11) one-byte bool TLVs, "
+                "the source a 176-byte holder account "
+                "carrying CpiGuard. Required memos move "
+                "only at two distinct members, refuse "
+                "checked, plain, and delegate transfers in "
+                "without an immediately preceding Memo "
+                "instruction (empty and zero-account memos "
+                "count, a separated or following memo does "
+                "not), and do not gate MintTo in or "
+                "transfers out. The CPI guard lock does "
+                "not block direct transfer in or out, "
+                "approve, delegate transfer, or burn, but "
+                "refuses owner rotation while locked; "
+                "after disabling, rotation succeeds and "
+                "only the new owner re-locks. Neither "
+                "enable reallocates: a 165-byte account "
+                "and the 170-byte destination ATA refuse "
+                "both enables unchanged, so the "
+                "RecoverNested CPI that follows cannot be "
+                "memo-gated or guard-locked at its "
+                "destination in this shape, and outgoing "
+                "CPI blocking is not exercised. Freeze, "
+                "thaw, and close under the lock and other "
+                "extensions are not exercised; not an "
+                "audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "memo_program_id": memo_bridge.MEMO_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "plain": chain.b58encode(plain),
+        "account_len": MC_ACCOUNT_LEN,
+        "plain_len": MC_PLAIN_LEN,
+        "ata_len": MC_ATA_LEN,
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "supply_after": final_model["supply"],
+        "memo_dst_after": dst_decoded.get(8),
+        "cpi_dst_after": dst_decoded.get(11),
+        "cpi_src_after": src_decoded.get(11),
+        "src_owner_after": chain.b58encode(
+            (final["src"][1] or bytes(64))[32:64]),
+        "new_holder": new_holder.address,
+        "delegated_amount_after":
+            final_model["delegated_amount"],
+        "dst_tail_hex": (final["dst"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "src_tail_hex": (final["src"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "nested_closed": final_model["nested_closed"],
+        "dest_ata_amount_after":
+            final_model["dest_ata_amount"],
+        "wallet_lamports_after": final["wallet"][0],
+        "ata_rent_lamports": ata_rent,
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1]),
+        "src_decoded": behavior.decode_account(final["src"][1]),
+        "dst_decoded": behavior.decode_account(final["dst"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
 # --- pinned RecoverNested extension-mint leg ----------------------
 # The RecoverNested legs above run extension-free mints; this
 # leg carries the interaction they cannot express: both mints
@@ -16840,6 +17753,11 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 multisig_metadata_pointer = \
                     _multisig_metadata_pointer_leg(url, payer)
                 multisig_metadata_pointer["preload"] = preload
+            if "token_2022_multisig_memo_cpi_guard" \
+                    in selected:
+                multisig_memo_cpi_guard = \
+                    _multisig_memo_cpi_guard_leg(url, payer)
+                multisig_memo_cpi_guard["preload"] = preload
             if "address_lookup_table" in selected:
                 lookup_table = _lookup_table_leg(url, payer)
                 lookup_table["preload"] = preload
@@ -19755,6 +20673,315 @@ def _multisig_metadata_pointer_leg_ok(leg):
         and meta.get("additional") == [])
 
 
+def _multisig_memo_cpi_guard_leg_ok(leg):
+    """Main-gate shape for the Token-2022 memo-transfer
+    / CPI-guard multisig leg. Pure. The 176-byte
+    destination ends with required memos and the CPI
+    guard both disabled (both TLVs present, false), the
+    176-byte source ends guard-locked under its rotated
+    owner, the nested ATA is closed by the
+    RecoverNested CPI with its rent in the wallet, and
+    the destination ATA holds the recovered balance on
+    top of its own."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    mint = leg.get("mint_decoded") or {}
+    src = leg.get("src_decoded") or {}
+    dst = leg.get("dst_decoded") or {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("memo_program_id")
+            == memo_bridge.MEMO_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("account_len") == MC_ACCOUNT_LEN
+        and leg.get("plain_len") == MC_PLAIN_LEN
+        and leg.get("ata_len") == MC_ATA_LEN
+        and leg.get("src_amount_after") == 767977
+        and leg.get("dst_amount_after") == 232419
+        and leg.get("supply_after") == 1424645
+        and leg.get("memo_dst_after") is False
+        and leg.get("cpi_dst_after") is False
+        and leg.get("cpi_src_after") is True
+        and leg.get("src_owner_after")
+            == leg.get("new_holder")
+        and leg.get("delegated_amount_after") == 0
+        and leg.get("dst_tail_hex")
+            == "0208000100000b00010000"
+        and leg.get("src_tail_hex")
+            == "020b000100010000000000"
+        and leg.get("nested_closed")
+        and leg.get("dest_ata_amount_after") == 424249
+        and isinstance(leg.get("ata_rent_lamports"), int)
+        and leg.get("ata_rent_lamports") > 0
+        and leg.get("wallet_lamports_after")
+            == leg.get("ata_rent_lamports")
+        and [c.get("label") for c in cases] == ['enable-memo-one-member',
+             'enable-memo-duplicate-member',
+             'enable-memo-member-and-nonmember',
+             'enable-memo-wrong-authority',
+             'enable-memo-invalid-subdiscriminant',
+             'enable-memo-two-members',
+             'enable-memo-again-other-pair',
+             'enable-memo-trailing-byte-two-members',
+             'transfer-checked-no-memo',
+             'transfer-checked-memo-after',
+             'transfer-checked-memo-not-immediate',
+             'transfer-checked-empty-memo',
+             'transfer-plain-no-memo',
+             'transfer-plain-zero-account-memo',
+             'mint-to-memo-destination-no-memo',
+             'transfer-out-of-memo-destination-no-memo',
+             'approve-delegate',
+             'delegate-transfer-no-memo',
+             'delegate-transfer-with-memo',
+             'disable-memo-one-member',
+             'disable-memo-two-members',
+             'transfer-no-memo-after-disable',
+             'disable-memo-again-two-members',
+             'enable-cpi-guard-destination-one-member',
+             'enable-cpi-guard-invalid-subdiscriminant',
+             'enable-cpi-guard-destination-two-members',
+             'enable-cpi-guard-trailing-byte-two-members',
+             'transfer-into-cpi-guard-destination-direct',
+             'disable-cpi-guard-destination-one-member',
+             'disable-cpi-guard-destination-two-members',
+             'enable-cpi-guard-source-unsigned',
+             'enable-cpi-guard-source-wrong-authority',
+             'enable-cpi-guard-source',
+             'transfer-from-cpi-guard-source-direct',
+             'approve-from-cpi-guard-source-direct',
+             'delegate-transfer-from-cpi-guard-source-direct',
+             'burn-from-cpi-guard-source-direct',
+             'rotate-owner-while-cpi-guard-locked',
+             'disable-cpi-guard-source',
+             'rotate-owner-after-disable',
+             'enable-cpi-guard-source-by-former-owner',
+             'enable-cpi-guard-source-by-new-owner',
+             'enable-memo-plain-account-no-space',
+             'enable-cpi-guard-plain-account-no-space',
+             'enable-memo-destination-ata-no-space',
+             'enable-cpi-guard-destination-ata-no-space',
+             'recover-nested-cpi',
+             'recover-nested-again']
+        and [c.get("actual_ok") for c in cases] == [False,
+             False,
+             False,
+             False,
+             False,
+             True,
+             True,
+             True,
+             False,
+             False,
+             False,
+             True,
+             False,
+             True,
+             True,
+             True,
+             True,
+             False,
+             True,
+             False,
+             True,
+             True,
+             True,
+             False,
+             False,
+             True,
+             True,
+             True,
+             False,
+             True,
+             False,
+             False,
+             True,
+             True,
+             True,
+             True,
+             True,
+             False,
+             True,
+             True,
+             False,
+             True,
+             False,
+             False,
+             False,
+             False,
+             True,
+             False]
+        and [c.get("error_kind") for c in cases] == ['MissingRequiredSignature',
+             'MissingRequiredSignature',
+             'MissingRequiredSignature',
+             'Custom',
+             'Custom',
+             None,
+             None,
+             None,
+             'Custom',
+             'Custom',
+             'Custom',
+             None,
+             'Custom',
+             None,
+             None,
+             None,
+             None,
+             'Custom',
+             None,
+             'MissingRequiredSignature',
+             None,
+             None,
+             None,
+             'MissingRequiredSignature',
+             'Custom',
+             None,
+             None,
+             None,
+             'MissingRequiredSignature',
+             None,
+             'MissingRequiredSignature',
+             'Custom',
+             None,
+             None,
+             None,
+             None,
+             None,
+             'Custom',
+             None,
+             None,
+             'Custom',
+             None,
+             'InvalidAccountData',
+             'InvalidAccountData',
+             'InvalidAccountData',
+             'InvalidAccountData',
+             None,
+             'IllegalOwner']
+        and [c.get("signers") for c in cases] == [['member_a'],
+             ['member_a'],
+             ['member_a', 'mallory'],
+             ['mallory'],
+             ['member_a', 'member_b'],
+             ['member_a', 'member_b'],
+             ['member_b', 'member_c'],
+             ['member_a', 'member_c'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             [],
+             ['member_a', 'member_b'],
+             ['holder'],
+             ['delegate'],
+             ['delegate'],
+             ['member_c'],
+             ['member_a', 'member_c'],
+             ['holder'],
+             ['member_b', 'member_c'],
+             ['member_a'],
+             ['member_a', 'member_b'],
+             ['member_a', 'member_b'],
+             ['member_b', 'member_c'],
+             ['holder'],
+             ['member_b'],
+             ['member_a', 'member_c'],
+             [],
+             ['mallory'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['delegate'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['new_holder'],
+             ['holder'],
+             ['holder'],
+             ['wallet'],
+             ['wallet'],
+             ['wallet'],
+             ['wallet']]
+        and [c.get("instruction_count") for c in cases] == [1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             2,
+             3,
+             2,
+             1,
+             2,
+             1,
+             1,
+             1,
+             1,
+             2,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 10
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and mint.get("supply") == 1424645
+        and mint.get("decimals") == behavior.DECIMALS
+        and mint.get("freeze_authority") is None
+        and src.get("amount") == 767977
+        and src.get("owner") == leg.get("new_holder")
+        and src.get("delegated_amount") == 0
+        and src.get("delegate") is None
+        and dst.get("amount") == 232419
+        and dst.get("owner")
+            == leg.get("multisig_account"))
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -20137,6 +21364,11 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_metadata_pointer") or {}),
+        "token_2022_multisig_memo_cpi_guard":
+            lambda: _multisig_memo_cpi_guard_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_memo_cpi_guard") or {}),
         "address_lookup_table": lambda: _lookup_table_leg_ok(
             out.get("address_lookup_table") or {}),
         "address_lookup_table_close_cap": lambda:
