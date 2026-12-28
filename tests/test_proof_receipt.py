@@ -1021,6 +1021,43 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_metaplex_bubblegum_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "metaplex-bubblegum-2026-12-27.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "BGUMAp9Gq7iTEuizy4pqaxsTyUCBK68MDfK752saRPUY")
+        self.assertEqual(r["program"]["bytecode_len"], 1349808)
+        self.assertEqual(r["elf"]["text_len"], 1246048)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         463294550)
+        # Live off-curve PDA upgrade authority; which program
+        # derives it, and any threshold, members or timelock
+        # behind it, are not read. A verified-build record is
+        # present under it but predates the current
+        # deployment, so as recorded it does not cover these
+        # bytes; no rebuild is run and source correspondence
+        # is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "bfQVv6niKVgEURYqQ1beJmiEQQN7MrvLRvk3mZGFubb")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        vb = r["authority"]["verified_build"]
+        self.assertEqual(vb["status"], "present")
+        self.assertEqual(vb["deploy_slot_relation"],
+                         "recorded-before-deployment")
+        self.assertEqual(
+            vb["record"]["recorded_deploy_slot"], 449480576)
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()
