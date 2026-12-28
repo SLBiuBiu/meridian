@@ -555,6 +555,32 @@ withheld fees, rotating the freeze or mint authority,
 clearing an extension authority to none, and other
 extensions are not exercised.
 
+Then the Token-2022 non-transferable/interest-bearing
+multisig leg: one 226-byte mint carries both the
+NonTransferable and InterestBearingConfig extensions
+(both initialized before the mint, re-initializing
+either refused), with one 2-of-3 multisig as the rate
+authority. Plain accounts and the ATA carry the
+NonTransferableAccount and ImmutableOwner tails modeled
+byte for byte. Plain and checked transfers, a delegate
+transfer after an approve, and reassigning the account
+owner are refused, while minting, burning, and
+revoking the delegate still work. UpdateRate moves
+the rate only at two distinct members (one member, a
+duplicate, a member plus a nonmember, and a wrong
+authority refused), SetAuthority type 7 rotates the
+rate authority to a new key only at threshold, the
+former multisig is then refused, the new key updates
+the rate and then clears the authority to none, after
+which updating is refused. The interest timestamps are
+read back from the mint and checked monotonic, the
+pre-update average recomputed from them by the
+time-weighted formula; every other byte and every
+lamport is exact modeled state after every case,
+refusals included. AmountToUiAmount display amounts,
+a negative rate, and other extensions are not
+exercised.
+
 Then the lookup-table close/cap leg, against the same
 pinned Address Lookup Table bytes: a second table is
 extended in 30-address batches (the largest batch a
@@ -1419,6 +1445,7 @@ LEG_NAMES = (
     "token_2022_multisig_data_shapes",
     "token_2022_multisig_extensions",
     "token_2022_multisig_default_state",
+    "token_2022_multisig_nontransferable_interest",
     "address_lookup_table",
     "address_lookup_table_close_cap",
     "v0_lookup_table",
@@ -1483,6 +1510,8 @@ LEG_RESULT_VARS = {
         "multisig_extensions",
     "token_2022_multisig_default_state":
         "multisig_default_state",
+    "token_2022_multisig_nontransferable_interest":
+        "multisig_nontransferable_interest",
     "address_lookup_table": "lookup_table",
     "address_lookup_table_close_cap":
         "lookup_table_close_cap",
@@ -11736,6 +11765,826 @@ def _multisig_default_state_leg(url, payer):
         and all(leg["bytes_match"].values()))
     return leg
 
+# --- pinned Token-2022 non-transferable/interest multisig leg --
+# The extension legs above left the NonTransferable and
+# InterestBearingConfig extensions unexercised; this leg
+# puts both on one mint, with one 2-of-3 multisig as the
+# rate authority. Layouts and instruction shapes are the
+# SPL Token-2022 interface's (checked against its docs
+# and source, not guessed): NonTransferable is extension
+# type 9 with an empty value, InterestBearingConfig is
+# type 10 with a 52-byte value (rate authority
+# OptionalNonZeroPubkey, initialization timestamp i64,
+# pre-update average rate i16 basis points, last update
+# timestamp i64, current rate i16), NonTransferableAccount
+# is type 13 empty, and ImmutableOwner is type 7 empty.
+# InitializeNonTransferableMint is data [32], the mint
+# alone writable; the interest-bearing extension is
+# instruction 33 with sub-instruction 0 initialize (data
+# [33, 0] plus the rate authority as a plain
+# OptionalNonZeroPubkey -- 32 bytes, zero for none, no
+# COption tag -- and the rate i16, the mint alone
+# writable) and 1 update rate (data
+# [33, 1] plus the rate i16; accounts mint writable,
+# the rate authority, then the multisig signer
+# accounts). SetAuthority type 7 rotates the rate
+# authority. Both extensions initialize before
+# InitializeMint2, and re-initializing either after is
+# refused. The mint is 226 bytes: base and padding to
+# 165, account type 1, then the NonTransferable and
+# InterestBearingConfig TLVs in initialization order.
+# Token accounts are 174 bytes: InitializeAccount adds
+# the NonTransferableAccount and ImmutableOwner TLVs
+# the mint requires, and the ATA carries the same pair
+# (the Associated Token program initializes ImmutableOwner
+# first, so the ATA tail order differs from the plain
+# accounts'). Transfers and owner reassignment are
+# refused; minting and burning still work. UpdateRate
+# stamps the clock into the last update timestamp and
+# folds the old rate into the pre-update average by the
+# time-weighted formula, so the runner reads the
+# timestamps back, checks them monotonic, and recomputes
+# the average from them; every other byte and every
+# lamport is exact modeled state after every case,
+# refusals included. AmountToUiAmount display amounts,
+# a negative rate, and other extensions are not
+# exercised.
+NTI_MINT_LEN = 226
+NTI_ACCOUNT_LEN = 174
+NTI_ATA_LEN = 174
+NTI_INITIAL_RATE = 500
+NTI_UPDATED_RATE = 1_000
+NTI_FINAL_RATE = 250
+NTI_SRC_AMOUNT = 1_000_000
+NTI_DST_AMOUNT_BEFORE = 7
+NTI_TRANSFER_AMOUNT = 100_000
+NTI_APPROVE_AMOUNT = 50_000
+NTI_DELEGATE_TRANSFER = 1_000
+NTI_MINT_TO_DST = 100_000
+NTI_BURN_SRC = 10_000
+NTI_BURN_DST = 7
+NTI_MINT_TO_ATA = 40_000
+
+
+def initialize_non_transferable_instruction(mint):
+    """InitializeNonTransferableMint tuple. Pure. Data
+    [32]; the mint alone, writable."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True)], bytes([32]))
+
+
+def initialize_interest_bearing_instruction(
+        mint, rate_authority, rate):
+    """Initialize interest-bearing config tuple. Pure.
+    Data [33, 0] plus the rate authority as a plain
+    OptionalNonZeroPubkey (32 bytes, zero for none --
+    no COption tag, unlike the transfer-fee
+    authorities) and the rate as i16 basis points;
+    the mint alone, writable."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True)],
+            bytes([33, 0])
+            + (rate_authority or bytes(32))
+            + struct.pack("<h", rate))
+
+
+def update_rate_instruction(mint, authority, signer_accounts,
+                            rate, authority_signer=False):
+    """UpdateRate tuple. Pure. Data [33, 1] plus the
+    rate as i16 basis points; accounts are the mint
+    writable, the rate authority, then the multisig
+    signer accounts. authority_signer is the
+    single-key form."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([33, 1]) + struct.pack("<h", rate))
+
+
+def time_weighted_average_rate(initialization_timestamp,
+                               pre_update_average_rate,
+                               last_update_timestamp,
+                               current_rate, now):
+    """Pre-update average after an UpdateRate at `now`.
+    Pure: the average of the pre-update rate over
+    [initialization, last update] and the current rate
+    over [last update, now], integer-divided over the
+    whole span, as the pinned program computes it. A
+    zero-length span keeps the current rate."""
+    total = now - initialization_timestamp
+    if total == 0:
+        return current_rate
+    weighted = (pre_update_average_rate
+                * (last_update_timestamp
+                   - initialization_timestamp)
+                + current_rate
+                * (now - last_update_timestamp))
+    return int(weighted / total) if weighted < 0 \
+        else weighted // total
+
+
+def nontransferable_interest_mint_bytes(
+        mint_authority, rate_authority, supply,
+        initialization_timestamp, pre_update_average_rate,
+        last_update_timestamp, current_rate):
+    """Exact modeled bytes of the non-transferable,
+    interest-bearing mint. Pure. The 82-byte base mint
+    (the payer mint authority, no freeze authority),
+    padding to 165, account type 1, the empty
+    NonTransferable TLV, then the InterestBearingConfig
+    TLV; a cleared rate authority is the zero pubkey
+    slot. The timestamps are the ones read back from
+    the mint, checked monotonic by the runner."""
+    return (behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": supply,
+                "mint_authority": mint_authority,
+                "freeze_authority": None})
+            + bytes(behavior.ACCOUNT_LEN - behavior.MINT_LEN)
+            + bytes([1])
+            + struct.pack("<HH", 9, 0)
+            + struct.pack("<HH", 10, 52)
+            + (rate_authority or bytes(32))
+            + struct.pack("<qhqh",
+                          initialization_timestamp,
+                          pre_update_average_rate,
+                          last_update_timestamp,
+                          current_rate))
+
+
+def nontransferable_account_bytes(mint, owner, amount,
+                                  delegate=None,
+                                  delegated_amount=0,
+                                  ata=False):
+    """Exact modeled bytes of a token account for the
+    non-transferable mint. Pure: the 165-byte base
+    account, account type 2, and the empty
+    NonTransferableAccount and ImmutableOwner TLVs.
+    Plain accounts get the pair from InitializeAccount
+    in that order; the ATA gets ImmutableOwner from
+    the Associated Token program first, so its tail
+    order is reversed."""
+    tail = (struct.pack("<HH", 7, 0)
+            + struct.pack("<HH", 13, 0) if ata else
+            struct.pack("<HH", 13, 0)
+            + struct.pack("<HH", 7, 0))
+    return (behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": owner, "amount": amount,
+                "delegate": delegate, "state": 1,
+                "is_native": None,
+                "delegated_amount": delegated_amount,
+                "close_authority": None})
+            + bytes([2]) + tail)
+
+
+def interest_config_decode(data):
+    """Decoded InterestBearingConfig fields of the
+    leg's mint bytes, or None if the tail is not the
+    modeled NonTransferable + InterestBearingConfig
+    pair. Pure. A zero rate authority slot decodes as
+    None."""
+    if not data or len(data) != NTI_MINT_LEN:
+        return None
+    if data[165] != 1:
+        return None
+    if struct.unpack_from("<HH", data, 166) != (9, 0):
+        return None
+    if struct.unpack_from("<HH", data, 170) != (10, 52):
+        return None
+    authority = data[174:206]
+    init_ts, pre_rate, last_ts, current_rate = \
+        struct.unpack_from("<qhqh", data, 206)
+    return {
+        "rate_authority": (None if authority == bytes(32)
+                           else authority),
+        "initialization_timestamp": init_ts,
+        "pre_update_average_rate": pre_rate,
+        "last_update_timestamp": last_ts,
+        "current_rate": current_rate,
+    }
+
+
+def multisig_nontransferable_interest_cases(addresses):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries member_a..c,
+    mallory, holder, dst_owner, payer, ata_owner,
+    new_rate_authority, multisig, mint, src, dst, and
+    ata. The multisig is already initialized 2-of-3
+    and is the rate authority; the payer is mint
+    authority; src and dst exist funded, the ATA does
+    not. Model is the exact state after the case:
+    supply, each account's amount, whether the ATA
+    exists, the source delegate and delegated amount,
+    which role holds the rate authority (None once
+    cleared), the current rate, and the rate stage
+    (0 initial, 1 after the multisig update, 2 after
+    the rotated authority's update; the runner derives
+    the pre-update average from the read-back
+    timestamps). Each refusal differs from a succeeding
+    instruction in one respect -- threshold, repetition,
+    signer set, authority account, the mint being
+    non-transferable, the owner being immutable, or
+    the extension already being initialized. The
+    payer-signed mint cases name no extra signers: the
+    fee payer is the mint authority."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b, c = members
+    multisig, mint = addresses["multisig"], addresses["mint"]
+    src, dst, ata = (addresses["src"], addresses["dst"],
+                     addresses["ata"])
+    holder, mallory = addresses["holder"], addresses["mallory"]
+    dst_owner = addresses["dst_owner"]
+    payer = addresses["payer"]
+    new_authority = addresses["new_rate_authority"]
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    before = {
+        "supply": NTI_SRC_AMOUNT + NTI_DST_AMOUNT_BEFORE,
+        "src_amount": NTI_SRC_AMOUNT,
+        "dst_amount": NTI_DST_AMOUNT_BEFORE,
+        "ata_exists": False, "ata_amount": 0,
+        "src_delegate": None, "delegated_amount": 0,
+        "rate_authority": "multisig",
+        "current_rate": NTI_INITIAL_RATE, "rate_stage": 0}
+    approved = {**before, "src_delegate": "mallory",
+                "delegated_amount": NTI_APPROVE_AMOUNT}
+    minted_dst = {
+        **before, "supply": before["supply"] + NTI_MINT_TO_DST,
+        "dst_amount": before["dst_amount"] + NTI_MINT_TO_DST}
+    burned_src = {
+        **minted_dst,
+        "supply": minted_dst["supply"] - NTI_BURN_SRC,
+        "src_amount": minted_dst["src_amount"] - NTI_BURN_SRC}
+    burned_dst = {
+        **burned_src,
+        "supply": burned_src["supply"] - NTI_BURN_DST,
+        "dst_amount": burned_src["dst_amount"] - NTI_BURN_DST}
+    ata_created = {**burned_dst, "ata_exists": True}
+    ata_funded = {
+        **ata_created,
+        "supply": ata_created["supply"] + NTI_MINT_TO_ATA,
+        "ata_amount": NTI_MINT_TO_ATA}
+    rate_updated = {**ata_funded,
+                    "current_rate": NTI_UPDATED_RATE,
+                    "rate_stage": 1}
+    rotated = {**rate_updated,
+               "rate_authority": "new_rate_authority"}
+    rate_updated_again = {**rotated,
+                          "current_rate": NTI_FINAL_RATE,
+                          "rate_stage": 2}
+    cleared = {**rate_updated_again, "rate_authority": None}
+
+    def transfer(dest, authority, signer_accounts, amount,
+                 authority_signer=False):
+        return extension_transfer_checked_instruction(
+            src, mint, dest, authority, signer_accounts,
+            amount, authority_signer)
+
+    def mint_to(dest, amount):
+        return (token_key,
+                [(mint, False, True), (dest, False, True),
+                 (payer, True, False)],
+                bytes([7]) + struct.pack("<Q", amount))
+
+    def update(authority, signer_accounts, rate,
+               authority_signer=False):
+        return update_rate_instruction(
+            mint, authority, signer_accounts, rate,
+            authority_signer)
+
+    def rotate(authority, signer_accounts, new_authority,
+               authority_signer=False):
+        return multisig_set_authority_instruction(
+            mint, authority, signer_accounts, 7,
+            new_authority, behavior.TOKEN_2022_PROGRAM_ID,
+            authority_signer=authority_signer)
+
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    non_transferable = ("the mint is non-transferable, so "
+                        "the balance cannot move")
+    return [
+        ("reinitialize-non-transferable",
+         initialize_non_transferable_instruction(mint),
+         False, "the non-transferable extension cannot "
+                "be initialized after the mint", (), before),
+        ("reinitialize-interest-bearing",
+         initialize_interest_bearing_instruction(
+             mint, multisig, NTI_INITIAL_RATE),
+         False, "the interest-bearing config cannot be "
+                "initialized after the mint", (), before),
+        ("plain-transfer-non-transferable",
+         (token_key,
+          [(src, False, True), (dst, False, True),
+           (holder, True, False)],
+          bytes([3]) + struct.pack("<Q", NTI_TRANSFER_AMOUNT)),
+         False, non_transferable, ("holder",), before),
+        ("transfer-checked-non-transferable",
+         transfer(dst, holder, [], NTI_TRANSFER_AMOUNT,
+                  authority_signer=True),
+         False, non_transferable, ("holder",), before),
+        ("approve-checked-delegate",
+         (token_key,
+          [(src, False, True), (mint, False, False),
+           (mallory, False, False), (holder, True, False)],
+          bytes([13]) + struct.pack("<Q", NTI_APPROVE_AMOUNT)
+          + bytes([behavior.DECIMALS])),
+         True, None, ("holder",), approved),
+        ("delegate-transfer-checked-non-transferable",
+         transfer(dst, mallory, [], NTI_DELEGATE_TRANSFER,
+                  authority_signer=True),
+         False, "an approved delegate still cannot move "
+                "non-transferable tokens", ("mallory",),
+         approved),
+        ("revoke-delegate",
+         (token_key,
+          [(src, False, True), (holder, True, False)],
+          bytes([5])),
+         True, None, ("holder",), before),
+        ("set-authority-account-owner-immutable",
+         multisig_set_authority_instruction(
+             src, holder, [], 2, mallory,
+             behavior.TOKEN_2022_PROGRAM_ID,
+             authority_signer=True),
+         False, "the account owner is immutable, so the "
+                "account cannot be reassigned instead of "
+                "transferring", ("holder",), before),
+        ("mint-to-dst", mint_to(dst, NTI_MINT_TO_DST),
+         True, None, (), minted_dst),
+        ("burn-src",
+         multisig_burn_instruction(
+             src, mint, holder, [], NTI_BURN_SRC,
+             behavior.TOKEN_2022_PROGRAM_ID,
+             authority_signer=True),
+         True, None, ("holder",), burned_src),
+        ("burn-checked-dst",
+         multisig_burn_instruction(
+             dst, mint, dst_owner, [], NTI_BURN_DST,
+             behavior.TOKEN_2022_PROGRAM_ID,
+             authority_signer=True, checked=True),
+         True, None, ("dst_owner",), burned_dst),
+        ("create-ata-non-transferable",
+         (chain.b58decode(ATA_PROGRAM_ID),
+          [(payer, True, True), (ata, False, True),
+           (addresses["ata_owner"], False, False),
+           (mint, False, False), (system_key, False, False),
+           (token_key, False, False)],
+          b"\x00"),
+         True, None, (), ata_created),
+        ("mint-to-ata", mint_to(ata, NTI_MINT_TO_ATA),
+         True, None, (), ata_funded),
+        ("transfer-checked-to-ata",
+         transfer(ata, holder, [], NTI_TRANSFER_AMOUNT,
+                  authority_signer=True),
+         False, non_transferable, ("holder",), ata_funded),
+        ("create-ata-non-transferable-again",
+         (chain.b58decode(ATA_PROGRAM_ID),
+          [(payer, True, True), (ata, False, True),
+           (addresses["ata_owner"], False, False),
+           (mint, False, False), (system_key, False, False),
+           (token_key, False, False)],
+          b"\x00"),
+         False, "the ATA already exists", (), ata_funded),
+        ("update-rate-one-member",
+         update(multisig, [(a, True)], NTI_UPDATED_RATE),
+         False, threshold, ("member_a",), ata_funded),
+        ("update-rate-duplicate-member",
+         update(multisig, [(a, True), (a, True)],
+                NTI_UPDATED_RATE),
+         False, duplicate, ("member_a",), ata_funded),
+        ("update-rate-member-and-nonmember",
+         update(multisig, [(a, True), (mallory, True)],
+                NTI_UPDATED_RATE),
+         False, nonmember, ("member_a", "mallory"),
+         ata_funded),
+        ("update-rate-wrong-authority",
+         update(mallory, [], NTI_UPDATED_RATE,
+                authority_signer=True),
+         False, "the signer is not the rate authority",
+         ("mallory",), ata_funded),
+        ("update-rate-two-members",
+         update(multisig, [(a, True), (b, True)],
+                NTI_UPDATED_RATE),
+         True, None, ("member_a", "member_b"), rate_updated),
+        ("rotate-rate-authority-one-member",
+         rotate(multisig, [(c, True)], new_authority),
+         False, threshold, ("member_c",), rate_updated),
+        ("rotate-rate-authority-duplicate-member",
+         rotate(multisig, [(c, True), (c, True)],
+                new_authority),
+         False, duplicate, ("member_c",), rate_updated),
+        ("rotate-rate-authority-member-and-nonmember",
+         rotate(multisig, [(c, True), (mallory, True)],
+                new_authority),
+         False, nonmember, ("member_c", "mallory"),
+         rate_updated),
+        ("rotate-rate-authority-wrong-authority",
+         rotate(mallory, [], new_authority,
+                authority_signer=True),
+         False, "the signer is not the rate authority",
+         ("mallory",), rate_updated),
+        ("rotate-rate-authority-two-members",
+         rotate(multisig, [(b, True), (c, True)],
+                new_authority),
+         True, None, ("member_b", "member_c"), rotated),
+        ("update-rate-by-former-multisig",
+         update(multisig, [(a, True), (b, True)],
+                NTI_FINAL_RATE),
+         False, "the multisig is no longer the rate "
+                "authority", ("member_a", "member_b"),
+         rotated),
+        ("update-rate-by-new-authority",
+         update(new_authority, [], NTI_FINAL_RATE,
+                authority_signer=True),
+         True, None, ("new_rate_authority",),
+         rate_updated_again),
+        ("clear-rate-authority",
+         rotate(new_authority, [], None,
+                authority_signer=True),
+         True, None, ("new_rate_authority",), cleared),
+        ("update-rate-after-clear",
+         update(new_authority, [], NTI_INITIAL_RATE,
+                authority_signer=True),
+         False, "the rate authority is cleared, so the "
+                "rate is locked", ("new_rate_authority",),
+         cleared),
+        ("rotate-rate-authority-after-clear",
+         rotate(new_authority, [], mallory,
+                authority_signer=True),
+         False, "the rate authority is cleared, so it "
+                "cannot be rotated back",
+         ("new_rate_authority",), cleared),
+    ]
+
+
+def _multisig_nontransferable_interest_leg(url, payer):
+    """Token-2022 non-transferable and interest-bearing
+    extensions under a 2-of-3 multisig rate authority.
+
+    Setup creates and initializes the multisig, creates
+    the 226-byte mint, initializes NonTransferable and
+    InterestBearingConfig naming the multisig before
+    InitializeMint2 (the validator payer is mint
+    authority, no freeze authority), creates 174-byte
+    source and destination accounts, and funds both.
+    The multisig_nontransferable_interest_cases
+    sequence then runs as signed transactions with the
+    validator payer as fee payer; bytes and lamports
+    of the multisig, mint, source, destination, and
+    ATA are read back after every case and compared to
+    the exact modeled state, refusals included. The
+    interest timestamps are read back from the mint:
+    initialization and last update start equal, each
+    successful UpdateRate must stamp a last update no
+    earlier than the previous one and fold the average
+    by the time-weighted formula, and no other case
+    may move them. Genesis preload of the pinned
+    Token-2022 bytes, as in the other legs; not an
+    audit."""
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-nontransferable-interest-"
+            f"{name}".encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    holder = throwaway("holder")
+    dst_owner = throwaway("destination-owner")
+    ata_owner = throwaway("ata-owner")
+    mallory = throwaway("mallory")
+    new_authority = throwaway("new-rate-authority")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint", "src", "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN, "mint": NTI_MINT_LEN,
+              "src": NTI_ACCOUNT_LEN, "dst": NTI_ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-non-transferable", [payer], [
+        initialize_non_transferable_instruction(mint)])
+    send_step("initialize-interest-bearing", [payer], [
+        initialize_interest_bearing_instruction(
+            mint, multisig, NTI_INITIAL_RATE)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, payer.pubkey, None,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account, owner in (
+            ("initialize-src", src, holder.pubkey),
+            ("initialize-dst", dst, dst_owner.pubkey)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, owner,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, dest, amount in (
+            ("mint-src-amount", src, NTI_SRC_AMOUNT),
+            ("mint-dst-amount", dst, NTI_DST_AMOUNT_BEFORE)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+    ata, ata_bump = ata_address(
+        ata_owner.pubkey, mint, behavior.TOKEN_2022_PROGRAM_ID)
+    ata_rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [NTI_ATA_LEN])
+    authority_pubkeys = {
+        "multisig": multisig,
+        "new_rate_authority": new_authority.pubkey,
+        None: None}
+    delegate_pubkeys = {"mallory": mallory.pubkey, None: None}
+
+    def modeled_state(model, interest):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": nontransferable_interest_mint_bytes(
+                payer.pubkey,
+                authority_pubkeys[model["rate_authority"]],
+                model["supply"],
+                interest["initialization_timestamp"],
+                interest["pre_update_average_rate"],
+                interest["last_update_timestamp"],
+                model["current_rate"]),
+            "src": nontransferable_account_bytes(
+                mint, holder.pubkey, model["src_amount"],
+                delegate_pubkeys[model["src_delegate"]],
+                model["delegated_amount"]),
+            "dst": nontransferable_account_bytes(
+                mint, dst_owner.pubkey, model["dst_amount"]),
+            "ata": nontransferable_account_bytes(
+                mint, ata_owner.pubkey, model["ata_amount"],
+                ata=True)
+                if model["ata_exists"] else None,
+        }
+
+    def modeled_lamports(model):
+        return {**rents,
+                "ata": ata_rent if model["ata_exists"] else 0}
+
+    watched = {"multisig": multisig, "mint": mint, "src": src,
+               "dst": dst, "ata": ata}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "holder": holder.pubkey,
+        "dst_owner": dst_owner.pubkey,
+        "mallory": mallory.pubkey, "payer": payer.pubkey,
+        "ata_owner": ata_owner.pubkey,
+        "new_rate_authority": new_authority.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "holder": holder,
+                  "dst_owner": dst_owner, "mallory": mallory,
+                  "new_rate_authority": new_authority}
+    cases = multisig_nontransferable_interest_cases(addresses)
+    pre_model = cases[0][5]
+    previous = snapshot()
+    interest = interest_config_decode(previous["mint"][1]) or {
+        "rate_authority": None,
+        "initialization_timestamp": 0,
+        "pre_update_average_rate": NTI_INITIAL_RATE,
+        "last_update_timestamp": 0,
+        "current_rate": NTI_INITIAL_RATE}
+    initial_interest = dict(interest)
+    pre_state_match = bool(
+        interest
+        and interest["rate_authority"] == multisig
+        and interest["initialization_timestamp"]
+        == interest["last_update_timestamp"]
+        and interest["pre_update_average_rate"]
+        == NTI_INITIAL_RATE
+        and interest["current_rate"] == NTI_INITIAL_RATE
+        and all(previous[role]
+                == (modeled_lamports(pre_model)[role],
+                    modeled_state(pre_model, interest)[role])
+                for role in watched))
+    update_labels = ("update-rate-two-members",
+                     "update-rate-by-new-authority")
+    interest_after_update = {}
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        decoded = interest_config_decode(after["mint"][1]) \
+            or {}
+        if label in update_labels and err is None:
+            expected_pre = time_weighted_average_rate(
+                interest["initialization_timestamp"],
+                interest["pre_update_average_rate"],
+                interest["last_update_timestamp"],
+                interest["current_rate"],
+                decoded.get("last_update_timestamp", -1))
+            interest_match = bool(
+                decoded.get("initialization_timestamp")
+                == interest["initialization_timestamp"]
+                and decoded.get("last_update_timestamp", -1)
+                >= interest["last_update_timestamp"]
+                and decoded.get("pre_update_average_rate")
+                == expected_pre
+                and decoded.get("current_rate")
+                == model["current_rate"])
+            interest = {
+                **interest,
+                "pre_update_average_rate": expected_pre,
+                "last_update_timestamp":
+                    decoded.get("last_update_timestamp", -1),
+                "current_rate": model["current_rate"]}
+            interest_after_update[label] = dict(interest)
+        else:
+            interest_match = bool(
+                decoded.get("initialization_timestamp")
+                == interest["initialization_timestamp"]
+                and decoded.get("last_update_timestamp")
+                == interest["last_update_timestamp"]
+                and decoded.get("pre_update_average_rate")
+                == interest["pre_update_average_rate"]
+                and decoded.get("current_rate")
+                == interest["current_rate"])
+        expected = modeled_state(model, interest)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "interest_match": interest_match,
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    first_update = interest_after_update.get(
+        "update-rate-two-members", {})
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at its "
+                "canonical id, as in the token legs; one "
+                "226-byte mint carries NonTransferable and "
+                "InterestBearingConfig, one 2-of-3 multisig "
+                "is the rate authority. Plain and checked "
+                "transfers, a delegate transfer, and owner "
+                "reassignment are refused while minting, "
+                "burning, and revoking still work; "
+                "UpdateRate and rotating the rate "
+                "authority (SetAuthority type 7) move "
+                "only at threshold, the former multisig "
+                "is then refused, the new key updates "
+                "the rate and clears the authority, and "
+                "updating after the clear is refused. "
+                "Interest timestamps are read back and "
+                "checked monotonic with the pre-update "
+                "average recomputed by the time-weighted "
+                "formula; every other byte and every "
+                "lamport is exact modeled state after "
+                "every case. AmountToUiAmount display "
+                "amounts, a negative rate, and other "
+                "extensions are not exercised; not an "
+                "audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "mint_len": NTI_MINT_LEN,
+        "account_len": NTI_ACCOUNT_LEN,
+        "ata_len": NTI_ATA_LEN,
+        "ata_address": chain.b58encode(ata),
+        "ata_bump": ata_bump,
+        "ata_owner": chain.b58encode(ata_owner.pubkey),
+        "src_owner": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(dst_owner.pubkey),
+        "initial_rate": NTI_INITIAL_RATE,
+        "updated_rate": NTI_UPDATED_RATE,
+        "final_rate": NTI_FINAL_RATE,
+        "rate_authority_after": None,
+        "new_rate_authority": new_authority.address,
+        "initialization_timestamp":
+            initial_interest.get("initialization_timestamp"),
+        "last_update_timestamp_after_first_update":
+            first_update.get("last_update_timestamp"),
+        "pre_update_average_rate_after_first_update":
+            first_update.get("pre_update_average_rate"),
+        "last_update_timestamp_after":
+            interest.get("last_update_timestamp"),
+        "pre_update_average_rate_after":
+            interest.get("pre_update_average_rate"),
+        "src_amount_before": NTI_SRC_AMOUNT,
+        "dst_amount_before": NTI_DST_AMOUNT_BEFORE,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "ata_amount_after": final_model["ata_amount"],
+        "mint_tail_hex": final["mint"][1][
+            behavior.ACCOUNT_LEN:].hex()
+            if final["mint"][1] else None,
+        "expected_mint_tail_hex": modeled_state(
+            final_model, interest)[
+                "mint"][behavior.ACCOUNT_LEN:].hex(),
+        "src_tail_hex": final["src"][1][
+            behavior.ACCOUNT_LEN:].hex()
+            if final["src"][1] else None,
+        "expected_src_tail_hex": modeled_state(
+            final_model, interest)[
+                "src"][behavior.ACCOUNT_LEN:].hex(),
+        "ata_tail_hex": final["ata"][1][
+            behavior.ACCOUNT_LEN:].hex()
+            if final["ata"][1] else None,
+        "expected_ata_tail_hex": modeled_state(
+            final_model, interest)[
+                "ata"][behavior.ACCOUNT_LEN:].hex(),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model, interest)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1]),
+        "interest_decoded": {
+            **(interest_config_decode(final["mint"][1])
+               or {}),
+            "rate_authority": None},
+        "src_decoded": (behavior.decode_account(
+            final["src"][1])
+            if final["src"][1] else None),
+        "dst_decoded": (behavior.decode_account(
+            final["dst"][1])
+            if final["dst"][1] else None),
+        "ata_decoded": (behavior.decode_account(
+            final["ata"][1]) if final["ata"][1] else None),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"]
+                and r["interest_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
 # --- pinned RecoverNested extension-mint leg ----------------------
 # The RecoverNested legs above run extension-free mints; this
 # leg carries the interaction they cannot express: both mints
@@ -14514,6 +15363,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 multisig_default_state = \
                     _multisig_default_state_leg(url, payer)
                 multisig_default_state["preload"] = preload
+            if "token_2022_multisig_nontransferable_interest" \
+                    in selected:
+                multisig_nontransferable_interest = \
+                    _multisig_nontransferable_interest_leg(
+                        url, payer)
+                multisig_nontransferable_interest["preload"] \
+                    = preload
             if "address_lookup_table" in selected:
                 lookup_table = _lookup_table_leg(url, payer)
                 lookup_table["preload"] = preload
@@ -17001,6 +17857,162 @@ def _multisig_default_state_leg_ok(leg):
             == ACCOUNT_STATE_INITIALIZED)
 
 
+def _multisig_nontransferable_interest_leg_ok(leg):
+    """Main-gate shape for the Token-2022
+    non-transferable/interest-bearing multisig leg.
+    Pure. The 226-byte mint carries both extensions
+    with the 2-of-3 multisig as rate authority;
+    transfers, a delegate transfer, and owner
+    reassignment are refused while minting, burning,
+    and revoking work; UpdateRate and the type-7
+    rotation move only at threshold, the former
+    multisig is refused, the new key updates and then
+    clears the authority, and the rate is locked
+    after. Interest timestamps are monotonic and the
+    first update's pre-update average stays the
+    initial rate exactly; the final average is the
+    time-weighted fold of the initial and updated
+    rates, so it lies between them."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    mint = leg.get("mint_decoded") or {}
+    interest = leg.get("interest_decoded") or {}
+    src = leg.get("src_decoded") or {}
+    dst = leg.get("dst_decoded") or {}
+    ata = leg.get("ata_decoded") or {}
+    missing = "MissingRequiredSignature"
+    init_ts = leg.get("initialization_timestamp")
+    first_ts = leg.get(
+        "last_update_timestamp_after_first_update")
+    last_ts = leg.get("last_update_timestamp_after")
+    pre_after = leg.get("pre_update_average_rate_after")
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len") == NTI_MINT_LEN
+        and leg.get("account_len") == NTI_ACCOUNT_LEN
+        and leg.get("ata_len") == NTI_ATA_LEN
+        and leg.get("initial_rate") == NTI_INITIAL_RATE
+        and leg.get("updated_rate") == NTI_UPDATED_RATE
+        and leg.get("final_rate") == NTI_FINAL_RATE
+        and leg.get("rate_authority_after") is None
+        and leg.get("new_rate_authority")
+            not in (None, leg.get("multisig_account"))
+        and leg.get("new_rate_authority") not in members
+        and isinstance(init_ts, int)
+        and isinstance(first_ts, int)
+        and isinstance(last_ts, int)
+        and init_ts <= first_ts <= last_ts
+        and leg.get("pre_update_average_rate_after_first_update")
+            == NTI_INITIAL_RATE
+        and isinstance(pre_after, int)
+        and NTI_INITIAL_RATE <= pre_after <= NTI_UPDATED_RATE
+        and [c.get("label") for c in cases] == [
+            "reinitialize-non-transferable",
+            "reinitialize-interest-bearing",
+            "plain-transfer-non-transferable",
+            "transfer-checked-non-transferable",
+            "approve-checked-delegate",
+            "delegate-transfer-checked-non-transferable",
+            "revoke-delegate",
+            "set-authority-account-owner-immutable",
+            "mint-to-dst",
+            "burn-src",
+            "burn-checked-dst",
+            "create-ata-non-transferable",
+            "mint-to-ata",
+            "transfer-checked-to-ata",
+            "create-ata-non-transferable-again",
+            "update-rate-one-member",
+            "update-rate-duplicate-member",
+            "update-rate-member-and-nonmember",
+            "update-rate-wrong-authority",
+            "update-rate-two-members",
+            "rotate-rate-authority-one-member",
+            "rotate-rate-authority-duplicate-member",
+            "rotate-rate-authority-member-and-nonmember",
+            "rotate-rate-authority-wrong-authority",
+            "rotate-rate-authority-two-members",
+            "update-rate-by-former-multisig",
+            "update-rate-by-new-authority",
+            "clear-rate-authority",
+            "update-rate-after-clear",
+            "rotate-rate-authority-after-clear"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, False, True,
+            False, True, False, True, True,
+            True, True, True, False, False,
+            False, False, False, False, True,
+            False, False, False, False, True,
+            False, True, True, False, False]
+        and [c.get("error_kind") for c in cases] == [
+            "Custom", "Custom", "Custom", "Custom", None,
+            "Custom", None, "Custom", None, None,
+            None, None, None, "Custom", "IllegalOwner",
+            missing, missing, missing, "Custom", None,
+            missing, missing, missing, "Custom", None,
+            "Custom", None, None, "Custom", "Custom"]
+        and [c.get("signers") for c in cases] == [
+            [], [], ["holder"], ["holder"], ["holder"],
+            ["mallory"], ["holder"], ["holder"], [],
+            ["holder"], ["dst_owner"], [], [],
+            ["holder"], [], ["member_a"], ["member_a"],
+            ["member_a", "mallory"], ["mallory"],
+            ["member_a", "member_b"], ["member_c"],
+            ["member_c"], ["member_c", "mallory"],
+            ["mallory"], ["member_b", "member_c"],
+            ["member_a", "member_b"],
+            ["new_rate_authority"], ["new_rate_authority"],
+            ["new_rate_authority"], ["new_rate_authority"]]
+        and all(c.get("state_match")
+                and c.get("lamports_match")
+                and c.get("interest_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 5
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and leg.get("src_amount_before") == NTI_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == NTI_DST_AMOUNT_BEFORE
+        and leg.get("supply_after") == 1_130_000
+        and leg.get("src_amount_after") == 990_000
+        and leg.get("dst_amount_after") == 100_000
+        and leg.get("ata_amount_after") == NTI_MINT_TO_ATA
+        and leg.get("mint_tail_hex")
+            == leg.get("expected_mint_tail_hex")
+        and leg.get("src_tail_hex")
+            == leg.get("expected_src_tail_hex")
+        and leg.get("ata_tail_hex")
+            == leg.get("expected_ata_tail_hex")
+        and mint.get("supply") == leg.get("supply_after")
+        and mint.get("decimals") == behavior.DECIMALS
+        and mint.get("freeze_authority") is None
+        and interest.get("rate_authority") is None
+        and interest.get("initialization_timestamp")
+            == init_ts
+        and interest.get("last_update_timestamp") == last_ts
+        and interest.get("pre_update_average_rate")
+            == pre_after
+        and interest.get("current_rate") == NTI_FINAL_RATE
+        and src.get("amount") == leg.get("src_amount_after")
+        and src.get("owner") == leg.get("src_owner")
+        and src.get("delegate") is None
+        and dst.get("amount") == leg.get("dst_amount_after")
+        and dst.get("owner") == leg.get("dst_owner")
+        and ata.get("amount") == leg.get("ata_amount_after")
+        and ata.get("owner") == leg.get("ata_owner")
+        and ata.get("mint") == leg.get("mint"))
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -17363,6 +18375,11 @@ def _run_ok(out):
             lambda: _multisig_default_state_leg_ok(
                 out.get("token_2022_multisig_default_state")
                 or {}),
+        "token_2022_multisig_nontransferable_interest":
+            lambda: _multisig_nontransferable_interest_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_nontransferable_interest") or {}),
         "address_lookup_table": lambda: _lookup_table_leg_ok(
             out.get("address_lookup_table") or {}),
         "address_lookup_table_close_cap": lambda:

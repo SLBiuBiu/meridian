@@ -2369,6 +2369,158 @@ def check_token_2022_multisig_default_state(out):
         assert case["evidence"]["available"], case
         assert case["evidence"]["compute_units"] > 0, case
 
+
+def check_token_2022_multisig_nontransferable_interest(out):
+    nti = out["token_2022_multisig_nontransferable_interest"]
+    assert (
+        nti["preload"] == "agave genesis --bpf-program"
+    ), nti
+    assert (
+        nti["all_agree"] and nti["pre_state_match"]
+    ), nti
+    assert (
+        nti["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    ), nti
+    assert (
+        nti["multisig_len"] == 355 and
+        len(set(nti["members"])) == 3
+    ), nti
+    assert (
+        nti["mint_len"] == 226 and
+        nti["account_len"] == 174 and
+        nti["ata_len"] == 174
+    ), nti
+    assert (
+        nti["initial_rate"] == 500 and
+        nti["updated_rate"] == 1000 and
+        nti["final_rate"] == 250
+    ), nti
+    assert (
+        nti["rate_authority_after"] is None and
+        nti["new_rate_authority"] not in
+        (None, nti["multisig_account"]) and
+        nti["new_rate_authority"] not in nti["members"]
+    ), nti
+    assert (
+        nti["initialization_timestamp"] <=
+        nti["last_update_timestamp_after_first_update"] <=
+        nti["last_update_timestamp_after"] and
+        nti["pre_update_average_rate_after_first_update"]
+        == 500 and
+        500 <= nti["pre_update_average_rate_after"] <= 1000
+    ), nti
+    assert (
+        [c["label"] for c in nti["cases"]] ==
+        ['reinitialize-non-transferable',
+ 'reinitialize-interest-bearing',
+ 'plain-transfer-non-transferable',
+ 'transfer-checked-non-transferable',
+ 'approve-checked-delegate',
+ 'delegate-transfer-checked-non-transferable',
+ 'revoke-delegate',
+ 'set-authority-account-owner-immutable',
+ 'mint-to-dst',
+ 'burn-src',
+ 'burn-checked-dst',
+ 'create-ata-non-transferable',
+ 'mint-to-ata',
+ 'transfer-checked-to-ata',
+ 'create-ata-non-transferable-again',
+ 'update-rate-one-member',
+ 'update-rate-duplicate-member',
+ 'update-rate-member-and-nonmember',
+ 'update-rate-wrong-authority',
+ 'update-rate-two-members',
+ 'rotate-rate-authority-one-member',
+ 'rotate-rate-authority-duplicate-member',
+ 'rotate-rate-authority-member-and-nonmember',
+ 'rotate-rate-authority-wrong-authority',
+ 'rotate-rate-authority-two-members',
+ 'update-rate-by-former-multisig',
+ 'update-rate-by-new-authority',
+ 'clear-rate-authority',
+ 'update-rate-after-clear',
+ 'rotate-rate-authority-after-clear']
+    ), nti
+    assert (
+        [c["actual_ok"] for c in nti["cases"]] == [False,
+ False, False, False, True, False, True, False, True,
+ True, True, True, True, False, False, False, False,
+ False, False, True, False, False, False, False, True,
+ False, True, True, False, False]
+    ), nti
+    assert (
+        [c["error_kind"] for c in nti["cases"]] == ['Custom',
+ 'Custom', 'Custom', 'Custom', None, 'Custom', None,
+ 'Custom', None, None, None, None, None, 'Custom',
+ 'IllegalOwner', 'MissingRequiredSignature',
+ 'MissingRequiredSignature',
+ 'MissingRequiredSignature', 'Custom', None,
+ 'MissingRequiredSignature',
+ 'MissingRequiredSignature',
+ 'MissingRequiredSignature', 'Custom', None, 'Custom',
+ None, None, 'Custom', 'Custom']
+    ), nti
+    assert (
+        [c["signers"] for c in nti["cases"]] == [[], [],
+ ['holder'], ['holder'], ['holder'], ['mallory'],
+ ['holder'], ['holder'], [], ['holder'], ['dst_owner'],
+ [], [], ['holder'], [], ['member_a'], ['member_a'],
+ ['member_a', 'mallory'], ['mallory'],
+ ['member_a', 'member_b'], ['member_c'], ['member_c'],
+ ['member_c', 'mallory'], ['mallory'],
+ ['member_b', 'member_c'], ['member_a', 'member_b'],
+ ['new_rate_authority'], ['new_rate_authority'],
+ ['new_rate_authority'], ['new_rate_authority']]
+    ), nti
+    assert (
+        all(c["state_match"] and c["lamports_match"] and
+            c["interest_match"] for c in nti["cases"])
+    ), nti
+    assert (
+        all(c["unchanged"] for c in nti["cases"] if not
+        c["actual_ok"])
+    ), nti
+    assert (
+        all(nti["bytes_match"].values()) and
+        len(nti["bytes_match"]) == 5
+    ), nti
+    assert (
+        nti["supply_after"] == 1130000 and
+        nti["src_amount_after"] == 990000 and
+        nti["dst_amount_after"] == 100000 and
+        nti["ata_amount_after"] == 40000
+    ), nti
+    assert (
+        nti["mint_tail_hex"] ==
+        nti["expected_mint_tail_hex"] and
+        nti["src_tail_hex"] == nti["expected_src_tail_hex"]
+        and nti["ata_tail_hex"] ==
+        nti["expected_ata_tail_hex"]
+    ), nti
+    assert (
+        nti["mint_decoded"]["supply"] == 1130000 and
+        nti["mint_decoded"]["freeze_authority"] is None and
+        nti["interest_decoded"]["rate_authority"] is None
+        and nti["interest_decoded"]["current_rate"] == 250
+    ), nti
+    assert (
+        nti["src_decoded"]["amount"] == 990000 and
+        nti["src_decoded"]["owner"] == nti["src_owner"] and
+        nti["src_decoded"]["delegate"] is None and
+        nti["dst_decoded"]["amount"] == 100000 and
+        nti["dst_decoded"]["owner"] == nti["dst_owner"]
+    ), nti
+    assert (
+        nti["ata_decoded"]["amount"] == 40000 and
+        nti["ata_decoded"]["owner"] == nti["ata_owner"] and
+        nti["ata_decoded"]["mint"] == nti["mint"]
+    ), nti
+    for case in nti["cases"]:
+        assert case["evidence"]["available"], case
+        assert case["evidence"]["compute_units"] > 0, case
+
 def check_address_lookup_table(out):
     lookup = out["address_lookup_table"]
     assert lookup["fixture_matches_pin"], lookup
@@ -2554,6 +2706,8 @@ SECTION_CHECKS = {
     "token_2022_multisig_extensions": check_token_2022_multisig_extensions,
     "token_2022_multisig_default_state":
         check_token_2022_multisig_default_state,
+    "token_2022_multisig_nontransferable_interest":
+        check_token_2022_multisig_nontransferable_interest,
     "address_lookup_table": check_address_lookup_table,
     "address_lookup_table_close_cap": check_address_lookup_table_close_cap,
     "v0_lookup_table": check_v0_lookup_table,

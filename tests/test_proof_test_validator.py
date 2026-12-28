@@ -5872,6 +5872,288 @@ class TransactionShapeTest(unittest.TestCase):
             test_validator._multisig_default_state_leg_ok(
                 {**leg, "mint_tail_hex": "06010001"}))
 
+    def _multisig_nontransferable_interest_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "dst_owner", "payer",
+                 "ata_owner", "new_rate_authority",
+                 "multisig", "mint", "src", "dst", "ata")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=241)}
+
+    def test_multisig_nontransferable_interest_case_shapes(
+            self):
+        addresses = \
+            self._multisig_nontransferable_interest_addresses()
+        cases = test_validator \
+            .multisig_nontransferable_interest_cases(addresses)
+        self.assertEqual(len(cases), 30)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, False, False, False, True,
+             False, True, False, True, True,
+             True, True, True, False, False,
+             False, False, False, False, True,
+             False, False, False, False, True,
+             False, True, True, False, False])
+        # Discriminants: [32] initialize non-transferable,
+        # [33, 0] initialize interest-bearing with the
+        # rate authority as a plain 32-byte
+        # OptionalNonZeroPubkey (no COption tag) and the
+        # rate i16, [33, 1] update rate, [6, 7]
+        # SetAuthority for the interest-rate authority.
+        self.assertEqual(cases[0][1][2], bytes([32]))
+        self.assertEqual(
+            cases[1][1][2],
+            bytes([33, 0]) + addresses["multisig"]
+            + struct.pack("<h", 500))
+        self.assertEqual(
+            cases[19][1][2],
+            bytes([33, 1]) + struct.pack("<h", 1000))
+        self.assertEqual(cases[24][1][2][:2], bytes([6, 7]))
+        self.assertEqual(cases[24][1][2][2], 1)
+        self.assertEqual(cases[24][1][2][3:],
+                         addresses["new_rate_authority"])
+        # Clearing the rate authority is the COption
+        # none form of the same SetAuthority.
+        self.assertEqual(cases[27][1][2], bytes([6, 7, 0]))
+        # Update-rate account order: mint writable, the
+        # rate authority, then the multisig signer
+        # accounts.
+        self.assertEqual(
+            [account for account, _s, _w in cases[19][1][1]],
+            [addresses["mint"], addresses["multisig"],
+             addresses["member_a"], addresses["member_b"]])
+        self.assertTrue(cases[19][1][1][0][2])
+        # Refusals leave the model untouched; the
+        # sequence ends with the authority cleared, the
+        # final rate, and mint/burn-only balance moves.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        final = cases[-1][5]
+        self.assertEqual(final["supply"], 1130000)
+        self.assertEqual(final["src_amount"], 990000)
+        self.assertEqual(final["dst_amount"], 100000)
+        self.assertEqual(final["ata_amount"], 40000)
+        self.assertIsNone(final["rate_authority"])
+        self.assertEqual(final["current_rate"], 250)
+        self.assertEqual(final["rate_stage"], 2)
+        self.assertIsNone(final["src_delegate"])
+
+    def test_multisig_nontransferable_interest_model_layout(
+            self):
+        addresses = \
+            self._multisig_nontransferable_interest_addresses()
+        mint = test_validator \
+            .nontransferable_interest_mint_bytes(
+                addresses["payer"], addresses["multisig"],
+                1130000, 1000, 500, 1043, 250)
+        self.assertEqual(
+            len(mint), test_validator.NTI_MINT_LEN)
+        self.assertEqual(mint[82:165], bytes(83))
+        self.assertEqual(mint[165], 1)
+        # NonTransferable TLV type 9 empty, then
+        # InterestBearingConfig type 10, 52 bytes:
+        # authority, timestamps, and rates in order.
+        self.assertEqual(
+            struct.unpack_from("<HH", mint, 166), (9, 0))
+        self.assertEqual(
+            struct.unpack_from("<HH", mint, 170), (10, 52))
+        self.assertEqual(mint[174:206],
+                         addresses["multisig"])
+        self.assertEqual(
+            struct.unpack_from("<qhqh", mint, 206),
+            (1000, 500, 1043, 250))
+        decoded = test_validator.interest_config_decode(mint)
+        self.assertEqual(decoded["rate_authority"],
+                         addresses["multisig"])
+        self.assertEqual(decoded["current_rate"], 250)
+        # A cleared authority is the zero slot and
+        # decodes as None; a foreign tail decodes as
+        # None overall.
+        cleared = test_validator \
+            .nontransferable_interest_mint_bytes(
+                addresses["payer"], None, 0, 1000, 500,
+                1043, 250)
+        self.assertEqual(cleared[174:206], bytes(32))
+        self.assertIsNone(test_validator
+                          .interest_config_decode(
+                              cleared)["rate_authority"])
+        self.assertIsNone(test_validator
+                          .interest_config_decode(
+                              bytes(226)))
+        # Plain accounts carry NonTransferableAccount
+        # (13) then ImmutableOwner (7); the ATA tail is
+        # the reverse order.
+        account = test_validator \
+            .nontransferable_account_bytes(
+                addresses["mint"], addresses["holder"], 5)
+        self.assertEqual(
+            len(account), test_validator.NTI_ACCOUNT_LEN)
+        self.assertEqual(account[165], 2)
+        self.assertEqual(
+            struct.unpack_from("<HH", account, 166),
+            (13, 0))
+        self.assertEqual(
+            struct.unpack_from("<HH", account, 170), (7, 0))
+        ata = test_validator.nontransferable_account_bytes(
+            addresses["mint"], addresses["ata_owner"], 5,
+            ata=True)
+        self.assertEqual(
+            struct.unpack_from("<HH", ata, 166), (7, 0))
+        self.assertEqual(
+            struct.unpack_from("<HH", ata, 170), (13, 0))
+
+    def test_time_weighted_average_rate(self):
+        average = test_validator.time_weighted_average_rate
+        # First update: pre and current are both the
+        # initial rate, so the average stays exact.
+        self.assertEqual(average(1000, 500, 1000, 500, 1034),
+                         500)
+        # Second update folds 500 over 34s and 1000
+        # over 9s: 26000/43 floors to 604.
+        self.assertEqual(average(1000, 500, 1034, 1000, 1043),
+                         604)
+        # Zero-length span keeps the current rate.
+        self.assertEqual(average(1000, 500, 1000, 1000, 1000),
+                         1000)
+
+    def _multisig_nontransferable_interest_leg(self):
+        cases = test_validator \
+            .multisig_nontransferable_interest_cases(
+                self
+                ._multisig_nontransferable_interest_addresses())
+        missing = "MissingRequiredSignature"
+        kinds = ["Custom", "Custom", "Custom", "Custom",
+                 None, "Custom", None, "Custom", None,
+                 None, None, None, None, "Custom",
+                 "IllegalOwner", missing, missing, missing,
+                 "Custom", None, missing, missing, missing,
+                 "Custom", None, "Custom", None, None,
+                 "Custom", "Custom"]
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "multisig_account": "multisig",
+            "mint": "mint",
+            "mint_len": test_validator.NTI_MINT_LEN,
+            "account_len": test_validator.NTI_ACCOUNT_LEN,
+            "ata_len": test_validator.NTI_ATA_LEN,
+            "ata_owner": "ata-owner",
+            "src_owner": "holder", "dst_owner": "dst-owner",
+            "initial_rate": 500, "updated_rate": 1000,
+            "final_rate": 250,
+            "rate_authority_after": None,
+            "new_rate_authority": "new-rate-authority",
+            "initialization_timestamp": 1000,
+            "last_update_timestamp_after_first_update": 1034,
+            "pre_update_average_rate_after_first_update": 500,
+            "last_update_timestamp_after": 1043,
+            "pre_update_average_rate_after": 604,
+            "src_amount_before": 1000000,
+            "dst_amount_before": 7,
+            "supply_after": 1130000,
+            "src_amount_after": 990000,
+            "dst_amount_after": 100000,
+            "ata_amount_after": 40000,
+            "mint_tail_hex": "090000000a0034",
+            "expected_mint_tail_hex": "090000000a0034",
+            "src_tail_hex": "020d00000007000000",
+            "expected_src_tail_hex": "020d00000007000000",
+            "ata_tail_hex": "02070000000d000000",
+            "expected_ata_tail_hex": "02070000000d000000",
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": list(signers),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "interest_match": True}
+                for (label, _ix, ok, _r, signers, _m), kind
+                in zip(cases, kinds, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(5)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "mint_decoded": {
+                "supply": 1130000, "decimals": 6,
+                "freeze_authority": None},
+            "interest_decoded": {
+                "rate_authority": None,
+                "initialization_timestamp": 1000,
+                "pre_update_average_rate": 604,
+                "last_update_timestamp": 1043,
+                "current_rate": 250},
+            "src_decoded": {"amount": 990000,
+                            "owner": "holder",
+                            "delegate": None},
+            "dst_decoded": {"amount": 100000,
+                            "owner": "dst-owner"},
+            "ata_decoded": {"amount": 40000,
+                            "owner": "ata-owner",
+                            "mint": "mint"}}
+
+    def test_multisig_nontransferable_interest_leg_gate(self):
+        leg = self._multisig_nontransferable_interest_leg()
+        gate = test_validator \
+            ._multisig_nontransferable_interest_leg_ok
+        self.assertTrue(gate(leg))
+        # Token-2022 only, the authority must end
+        # cleared, and timestamps must not run backwards.
+        self.assertFalse(gate(
+            {**leg, "token_program_id":
+             behavior.TOKEN_PROGRAM_ID}))
+        self.assertFalse(gate(
+            {**leg, "rate_authority_after": "multisig"}))
+        self.assertFalse(gate(
+            {**leg, "last_update_timestamp_after": 999}))
+
+    def test_multisig_nontransferable_interest_gate_mutations(
+            self):
+        leg = self._multisig_nontransferable_interest_leg()
+        gate = test_validator \
+            ._multisig_nontransferable_interest_leg_ok
+        # A transfer, a below-threshold update or
+        # rotation, the former multisig updating, or an
+        # update after the clear succeeding each fail.
+        for index in (3, 5, 15, 20, 25, 28):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None}
+                    if i == index else case
+                    for i, case in
+                    enumerate(leg["cases"])]}))
+        # A refusal that moved state, a rotation landing
+        # back on the multisig or a member, a first
+        # average off the initial rate, a final average
+        # outside the folded range, or a tail drift
+        # each fail.
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 0 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg, "new_rate_authority": "multisig"}))
+        self.assertFalse(gate(
+            {**leg, "new_rate_authority": "member-a"}))
+        self.assertFalse(gate(
+            {**leg,
+             "pre_update_average_rate_after_first_update":
+             501}))
+        self.assertFalse(gate(
+            {**leg, "pre_update_average_rate_after": 1001}))
+        self.assertFalse(gate(
+            {**leg, "ata_tail_hex": "020d00000007000000"}))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32

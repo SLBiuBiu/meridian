@@ -63,7 +63,7 @@ jobs:
           - shard: multisig-a
             legs: "token_multisig,token_2022_multisig,token_multisig_authority,token_2022_multisig_authority,token_multisig_delegate_close,token_2022_multisig_delegate_close,token_2022_multisig_default_state"
           - shard: multisig-b
-            legs: "token_multisig_owner_delegate,token_2022_multisig_owner_delegate,token_multisig_set_authority,token_2022_multisig_set_authority,token_multisig_checked_burn,token_2022_multisig_checked_burn"
+            legs: "token_multisig_owner_delegate,token_2022_multisig_owner_delegate,token_multisig_set_authority,token_2022_multisig_set_authority,token_multisig_checked_burn,token_2022_multisig_checked_burn,token_2022_multisig_nontransferable_interest"
           - shard: multisig-c
             legs: "token_multisig_delegate_burn,token_2022_multisig_delegate_burn,token_multisig_native,token_2022_multisig_native,token_multisig_init_shapes,token_2022_multisig_init_shapes,token_multisig_account_init,token_2022_multisig_account_init"
           - shard: multisig-d
