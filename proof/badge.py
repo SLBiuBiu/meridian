@@ -107,6 +107,9 @@ RECEIPTS = {
         "proof/receipts/raydium-launchlab-2026-12-28.json",
     "kamino-vaults":
         "proof/receipts/kamino-vaults-2026-12-28.json",
+    "metaplex-core-candy-guard":
+        "proof/receipts/"
+        "metaplex-core-candy-guard-2026-12-28.json",
 }
 
 COLORS = {
