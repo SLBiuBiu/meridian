@@ -136,11 +136,13 @@ def deploy(cli, project="meridian", team_id=None,
     result = _cli(cli, "create_deployment", payload)
     if isinstance(result, dict) and "result" in result:
         result = result["result"]
+    if isinstance(result, dict) and "deployment" in result:
+        result = result["deployment"]
     deployment_id = result.get("id") or result.get("deploymentId")
     url = result.get("url")
     print(f"deployment created: id={deployment_id} url={url}")
     if not deployment_id:
-        return result
+        raise RuntimeError(f"create_deployment returned no id: {result}")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         state = _cli(cli, "get_deployment",
@@ -208,12 +210,11 @@ def main(argv=None):
     if args.dry_run:
         payload = build_payload(args.project)
         files = payload["requestBody"]["files"]
-        total = sum(len(base64.b64decode(f["data"]))
-                    for f in files)
+        total = sum(len(f["data"].encode()) for f in files)
         print(f"dry run: project={args.project} "
               f"target=production outputDirectory=src")
         for entry in files:
-            size = len(base64.b64decode(entry["data"]))
+            size = len(entry["data"].encode())
             print(f"  {entry['file']} ({size} bytes)")
         print(f"{len(files)} files, {total} bytes; "
               f"expect on aliases: {expected}")
