@@ -112,6 +112,25 @@
   prove that either layer matches the ELF, the
   interpreter or Agave on any input, so equivalence
   is not proved.
+  The reachable-site census at the end of this file
+  (distinctSites / traceEdges / sitesBitmap,
+  decodePackedSites, branchOutcome, siteCensus) states
+  what a visited-site census over the whole text means:
+  distinct-site membership, trace-edge adjacency, the
+  bitmap encoding of a visited list, the pc-paired
+  decode projecting to the whole-text decode with
+  distinct start pcs below the slot count, branch
+  outcome classes (both successors / taken only /
+  fallthrough only / no successor / unvisited) tied to
+  the observed edges, and outcome-count sums.
+  proof/sbpf_site_census.py kernel-decides that census
+  for the visited bitmap and jump-edge list of the
+  sixty-five kernel-decided Memo executions, plus three
+  further executions that reach previously unvisited
+  sites. A census of visited sites is not a proof that
+  unvisited sites are unreachable or that the model
+  matches the ELF on other inputs, so equivalence is
+  not proved.
   No CPI, no CU metering, stack-gap
   accesses are not faulted (matching the interpreter's stated
   limits).
@@ -5669,6 +5688,661 @@ theorem runningCheckpoints_log_absSim {fp : FProg}
     simp [Nat.add_assoc]
   rw [hfuel] at hrun htrace hsimk
   exact ⟨by rw [hrun]; exact hsimk, hrun, htrace⟩
+
+-- Reachable-site census layer: distinct sites and
+-- observed edges of a trace, a visited-site bitmap, the
+-- pc-paired whole-text decode, branch-outcome
+-- classification of jump sites under a visited bitmap
+-- and an observed-edge list, and the flat siteCensus
+-- count list over a packed text. The theorems state
+-- what the census counts mean (membership, adjacency,
+-- outcome classes, count sums and bounds); which sites
+-- the kernel-decided Memo executions visited is a
+-- concrete bitmap/edge literal kernel-decided against
+-- this census in proof/sbpf_site_census.py. Visited
+-- under those inputs is not reachable in general, and
+-- unvisited does not mean unreachable, so the census
+-- does not prove model-to-ELF equivalence.
+
+def distinctSites : List Nat → List Nat
+  | [] => []
+  | p :: ps =>
+      if p ∈ distinctSites ps then distinctSites ps
+      else p :: distinctSites ps
+
+theorem mem_distinctSites :
+    ∀ (l : List Nat) (p : Nat),
+      p ∈ distinctSites l ↔ p ∈ l := by
+  intro l
+  induction l with
+  | nil => intro p; simp [distinctSites]
+  | cons q qs ih =>
+      intro p
+      by_cases hq : q ∈ distinctSites qs
+      · have hq' : q ∈ qs := (ih q).mp hq
+        simp only [distinctSites, hq, ite_true,
+          List.mem_cons, ih p]
+        constructor
+        · intro h; exact Or.inr h
+        · intro h
+          cases h with
+          | inl h => exact h.symm ▸ hq'
+          | inr h => exact h
+      · simp [distinctSites, hq, ih p]
+
+theorem nodup_distinctSites :
+    ∀ (l : List Nat), (distinctSites l).Nodup := by
+  intro l
+  induction l with
+  | nil => simp [distinctSites]
+  | cons q qs ih =>
+      by_cases hq : q ∈ distinctSites qs
+      · simp [distinctSites, hq, ih]
+      · simp [distinctSites, hq, ih]
+
+theorem distinctSites_length_le :
+    ∀ (l : List Nat), (distinctSites l).length ≤ l.length := by
+  intro l
+  induction l with
+  | nil => simp [distinctSites]
+  | cons q qs ih =>
+      by_cases hq : q ∈ distinctSites qs
+      · simp only [distinctSites, hq, ite_true,
+          List.length_cons]
+        omega
+      · simp only [distinctSites, hq, ite_false,
+          List.length_cons]
+        omega
+
+def traceEdges : List Nat → List (Nat × Nat)
+  | [] => []
+  | [_] => []
+  | a :: b :: rest => (a, b) :: traceEdges (b :: rest)
+
+theorem traceEdges_length :
+    ∀ (l : List Nat),
+      (traceEdges l).length = l.length - 1 := by
+  intro l
+  induction l with
+  | nil => rfl
+  | cons a l ih =>
+      cases l with
+      | nil => rfl
+      | cons b rest =>
+          simp only [traceEdges, List.length_cons] at ih ⊢
+          omega
+
+theorem mem_traceEdges_of_append {a b : Nat}
+    {pre post : List Nat} :
+    (a, b) ∈ traceEdges (pre ++ a :: b :: post) := by
+  induction pre with
+  | nil => simp [traceEdges]
+  | cons x pre ih =>
+      cases pre with
+      | nil => simp [traceEdges]
+      | cons y pre =>
+          simp only [List.cons_append, traceEdges,
+            List.mem_cons]
+          exact Or.inr ih
+
+theorem mem_traceEdges_iff {a b : Nat} :
+    ∀ {l : List Nat}, (a, b) ∈ traceEdges l ↔
+      ∃ pre post, l = pre ++ a :: b :: post := by
+  intro l
+  induction l with
+  | nil =>
+      simp only [traceEdges, List.not_mem_nil,
+        false_iff]
+      intro h
+      obtain ⟨pre, post, h⟩ := h
+      cases pre <;> simp at h
+  | cons x l ih =>
+      cases l with
+      | nil =>
+          simp only [traceEdges, List.not_mem_nil,
+            false_iff]
+          intro h
+          obtain ⟨pre, post, h⟩ := h
+          cases pre with
+          | nil => simp at h
+          | cons y pre =>
+              cases pre <;> simp at h
+      | cons y rest =>
+          constructor
+          · intro h
+            simp only [traceEdges, List.mem_cons,
+              Prod.mk.injEq] at h
+            cases h with
+            | inl h =>
+                obtain ⟨rfl, rfl⟩ := h
+                exact ⟨[], rest, rfl⟩
+            | inr h =>
+                obtain ⟨pre, post, hpre⟩ := ih.mp h
+                exact ⟨x :: pre, post, by simp [hpre]⟩
+          · intro h
+            obtain ⟨pre, post, h⟩ := h
+            rw [h]
+            exact mem_traceEdges_of_append
+
+def sitesBitmap (l : List Nat) : Nat :=
+  l.foldl (fun acc p => acc ||| (1 <<< p)) 0
+
+theorem testBit_one_shiftLeft (p q : Nat) :
+    (1 <<< q).testBit p = decide (p = q) := by
+  have h : (1 <<< q) = 2 ^ q := by
+    simp [Nat.shiftLeft_eq]
+  rw [h, Nat.testBit_two_pow]
+  by_cases hpq : p = q
+  · simp [hpq]
+  · have hqp : ¬ q = p := fun h => hpq h.symm
+    simp [hpq, hqp]
+
+theorem testBit_sitesBitmap_aux {p : Nat} :
+    ∀ (l : List Nat) (acc : Nat),
+      (l.foldl (fun a q => a ||| (1 <<< q)) acc).testBit p
+        = (acc.testBit p || decide (p ∈ l)) := by
+  intro l
+  induction l with
+  | nil => intro acc; simp
+  | cons q qs ih =>
+      intro acc
+      simp only [List.foldl_cons, ih, Nat.testBit_or,
+        testBit_one_shiftLeft, List.mem_cons]
+      by_cases hpq : p = q <;> simp [hpq]
+
+theorem testBit_sitesBitmap {p : Nat} {l : List Nat} :
+    (sitesBitmap l).testBit p = true ↔ p ∈ l := by
+  unfold sitesBitmap
+  rw [testBit_sitesBitmap_aux]
+  simp
+
+/-- Decode packed .text at instruction starts, keeping
+    the pc of each start: the site list a census counts
+    over. Same walk as `decodePackedFuel` (an lddw
+    consumes its second slot), so the instruction
+    projection is exactly the whole-text decode. -/
+def decodePackedSitesFuel (packed slotCount : Nat) :
+    Nat → Nat → List (Nat × Insn)
+  | 0, _ => []
+  | n + 1, pc =>
+      if pc < slotCount then
+        (pc, decodeSlot (packedSlot packed pc)
+            (packedSlot packed (pc + 1)))
+          :: decodePackedSitesFuel packed slotCount n
+              (pc + if byteAt (packedSlot packed pc) 0
+                      = 0x18 then 2 else 1)
+      else []
+
+def decodePackedSites (packed slotCount : Nat) :
+    List (Nat × Insn) :=
+  decodePackedSitesFuel packed slotCount slotCount 0
+
+theorem decodePackedSitesFuel_map_snd
+    (packed slotCount : Nat) :
+    ∀ (n pc : Nat),
+      (decodePackedSitesFuel packed slotCount n pc).map
+          Prod.snd
+        = decodePackedFuel packed slotCount n pc := by
+  intro n
+  induction n with
+  | zero => intro pc; rfl
+  | succ n ih =>
+      intro pc
+      by_cases h : pc < slotCount
+      · simp only [decodePackedSitesFuel,
+          decodePackedFuel, h, ite_true, List.map_cons, ih]
+      · simp only [decodePackedSitesFuel,
+          decodePackedFuel, h, ite_false, List.map_nil]
+
+theorem decodePackedSites_map_snd
+    (packed slotCount : Nat) :
+    (decodePackedSites packed slotCount).map Prod.snd
+      = decodePacked packed slotCount :=
+  decodePackedSitesFuel_map_snd packed slotCount
+    slotCount 0
+
+theorem decodePackedSitesFuel_fst_bounds
+    (packed slotCount : Nat) :
+    ∀ {n pc q : Nat} {insn : Insn},
+      (q, insn) ∈ decodePackedSitesFuel packed slotCount
+          n pc →
+      pc ≤ q ∧ q < slotCount := by
+  intro n
+  induction n with
+  | zero =>
+      intro pc q insn h
+      simp [decodePackedSitesFuel] at h
+  | succ n ih =>
+      intro pc q insn h
+      by_cases hlt : pc < slotCount
+      · simp only [decodePackedSitesFuel, hlt, ite_true,
+          List.mem_cons, Prod.mk.injEq] at h
+        cases h with
+        | inl h =>
+            obtain ⟨hq, -⟩ := h
+            exact ⟨by omega, by omega⟩
+        | inr h =>
+            obtain ⟨hge, hlt'⟩ := ih h
+            constructor
+            · have : pc ≤ pc + (if byteAt
+                  (packedSlot packed pc) 0 = 0x18
+                  then 2 else 1) := by
+                split <;> omega
+              omega
+            · exact hlt'
+      · simp [decodePackedSitesFuel, hlt] at h
+
+theorem decodePackedSites_fst_lt
+    {packed slotCount q : Nat} {insn : Insn}
+    (h : (q, insn) ∈ decodePackedSites packed slotCount) :
+    q < slotCount :=
+  (decodePackedSitesFuel_fst_bounds packed slotCount h).2
+
+theorem decodePackedSitesFuel_nodup_fst
+    (packed slotCount : Nat) :
+    ∀ (n pc : Nat),
+      ((decodePackedSitesFuel packed slotCount n pc).map
+        Prod.fst).Nodup := by
+  intro n
+  induction n with
+  | zero => intro pc; simp [decodePackedSitesFuel]
+  | succ n ih =>
+      intro pc
+      by_cases hlt : pc < slotCount
+      · simp only [decodePackedSitesFuel, hlt, ite_true,
+          List.map_cons, List.nodup_cons]
+        constructor
+        · intro hmem
+          rw [List.mem_map] at hmem
+          obtain ⟨⟨q', insn⟩, hmem, hq⟩ := hmem
+          simp only [] at hq
+          obtain ⟨hge, -⟩ :=
+            decodePackedSitesFuel_fst_bounds packed
+              slotCount hmem
+          have hstep : 1 ≤ (if byteAt
+              (packedSlot packed pc) 0 = 0x18
+              then 2 else 1) := by split <;> omega
+          omega
+        · exact ih _
+      · simp [decodePackedSitesFuel, hlt]
+
+theorem decodePackedSites_nodup_fst
+    (packed slotCount : Nat) :
+    ((decodePackedSites packed slotCount).map
+      Prod.fst).Nodup :=
+  decodePackedSitesFuel_nodup_fst packed slotCount
+    slotCount 0
+
+
+/-- Outcome class of one jump site under a visited set
+    and an observed-edge list: unvisited, both successors
+    observed, only the taken target, only the
+    fallthrough, or visited with no observed successor
+    (the trace ended at the site). A jump with offset 0
+    has target = fallthrough; that degenerate shape is
+    classified by the same two edge tests, so a visited
+    degenerate site with its successor observed reads
+    as `both` -- the census receipt records that the
+    pinned text has no offset-0 jump sites. -/
+inductive BranchOutcome where
+  | unvisited
+  | both
+  | takenOnly
+  | fallOnly
+  | noSuccessor
+deriving DecidableEq, Repr
+
+def branchOutcomeCode : BranchOutcome → Nat
+  | .unvisited => 0
+  | .both => 1
+  | .takenOnly => 2
+  | .fallOnly => 3
+  | .noSuccessor => 4
+
+/-- Taken edge observed: some edge out of `pc` lands on
+    `pc + 1 + off`. -/
+def takenObserved (edges : List (Nat × Nat))
+    (pc : Nat) (off : Int) : Bool :=
+  edges.any fun e =>
+    e.1 = pc && (e.2 : Int) = (pc : Int) + 1 + off
+
+/-- Fallthrough edge observed: the edge list contains
+    `(pc, pc + 1)`. Stated with `List.any` so the census
+    classification is a Bool computation throughout. -/
+def fallObserved (edges : List (Nat × Nat))
+    (pc : Nat) : Bool :=
+  edges.any fun e => e = (pc, pc + 1)
+
+theorem fallObserved_iff {edges : List (Nat × Nat)}
+    {pc : Nat} :
+    fallObserved edges pc = true ↔ (pc, pc + 1) ∈ edges := by
+  simp [fallObserved]
+
+def branchOutcome (visitedBitmap : Nat)
+    (edges : List (Nat × Nat)) (pc : Nat) (off : Int) :
+    BranchOutcome :=
+  if visitedBitmap.testBit pc = false then .unvisited
+  else if takenObserved edges pc off
+      && fallObserved edges pc then .both
+  else if takenObserved edges pc off then .takenOnly
+  else if fallObserved edges pc then .fallOnly
+  else .noSuccessor
+
+theorem branchOutcome_unvisited {bm : Nat}
+    {edges : List (Nat × Nat)} {pc : Nat} {off : Int}
+    (h : bm.testBit pc = false) :
+    branchOutcome bm edges pc off = .unvisited := by
+  simp [branchOutcome, h]
+
+theorem branchOutcome_ne_unvisited_of_visited
+    {bm : Nat} {edges : List (Nat × Nat)}
+    {pc : Nat} {off : Int}
+    (h : bm.testBit pc = true) :
+    branchOutcome bm edges pc off ≠ .unvisited := by
+  cases ht : takenObserved edges pc off <;>
+    cases hf : fallObserved edges pc <;>
+    simp [branchOutcome, h, ht, hf]
+
+theorem visited_of_branchOutcome_ne_unvisited
+    {bm : Nat} {edges : List (Nat × Nat)}
+    {pc : Nat} {off : Int}
+    (h : branchOutcome bm edges pc off ≠ .unvisited) :
+    bm.testBit pc = true := by
+  by_cases hbit : bm.testBit pc = true
+  · exact hbit
+  · have : bm.testBit pc = false := by
+      cases hb : bm.testBit pc with
+      | false => rfl
+      | true => exact absurd hb hbit
+    exact absurd (branchOutcome_unvisited this) h
+
+theorem branchOutcome_both_iff {bm : Nat}
+    {edges : List (Nat × Nat)} {pc : Nat} {off : Int}
+    (h : bm.testBit pc = true) :
+    branchOutcome bm edges pc off = .both ↔
+      takenObserved edges pc off = true
+        ∧ (pc, pc + 1) ∈ edges  := by
+  cases ht : takenObserved edges pc off <;>
+    cases hf : fallObserved edges pc <;>
+    simp [branchOutcome, h, ht, hf,
+      ← fallObserved_iff]
+
+theorem branchOutcome_takenOnly_iff {bm : Nat}
+    {edges : List (Nat × Nat)} {pc : Nat} {off : Int}
+    (h : bm.testBit pc = true) :
+    branchOutcome bm edges pc off = .takenOnly ↔
+      takenObserved edges pc off = true
+        ∧ (pc, pc + 1) ∉ edges  := by
+  cases ht : takenObserved edges pc off <;>
+    cases hf : fallObserved edges pc <;>
+    simp [branchOutcome, h, ht, hf,
+      ← fallObserved_iff]
+
+theorem branchOutcome_fallOnly_iff {bm : Nat}
+    {edges : List (Nat × Nat)} {pc : Nat} {off : Int}
+    (h : bm.testBit pc = true) :
+    branchOutcome bm edges pc off = .fallOnly ↔
+      takenObserved edges pc off = false
+        ∧ (pc, pc + 1) ∈ edges  := by
+  cases ht : takenObserved edges pc off <;>
+    cases hf : fallObserved edges pc <;>
+    simp [branchOutcome, h, ht, hf,
+      ← fallObserved_iff]
+
+theorem branchOutcome_noSuccessor_iff {bm : Nat}
+    {edges : List (Nat × Nat)} {pc : Nat} {off : Int}
+    (h : bm.testBit pc = true) :
+    branchOutcome bm edges pc off = .noSuccessor ↔
+      takenObserved edges pc off = false
+        ∧ (pc, pc + 1) ∉ edges  := by
+  cases ht : takenObserved edges pc off <;>
+    cases hf : fallObserved edges pc <;>
+    simp [branchOutcome, h, ht, hf,
+      ← fallObserved_iff]
+
+theorem takenObserved_traceEdges {trace : List Nat}
+    {pc : Nat} {off : Int}
+    (h : takenObserved (traceEdges trace) pc off
+      = true) :
+    ∃ target : Nat, (target : Int) = (pc : Int) + 1 + off
+      ∧ ∃ pre post, trace = pre ++ pc :: target :: post := by
+  unfold takenObserved at h
+  rw [List.any_eq_true] at h
+  obtain ⟨⟨a, b⟩, hmem, hcond⟩ := h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+  obtain ⟨rfl, htarget⟩ := hcond
+  exact ⟨b, htarget, mem_traceEdges_iff.mp hmem⟩
+
+theorem fallthrough_mem_traceEdges {trace : List Nat}
+    {pc : Nat} (h : (pc, pc + 1) ∈ traceEdges trace) :
+    ∃ pre post, trace = pre ++ pc :: (pc + 1) :: post :=
+  mem_traceEdges_iff.mp h
+
+/-- Conditional-jump sites (jump code ≠ 0; code 0 is the
+    unconditional `ja`) of a site list. -/
+def condJumpSites (sites : List (Nat × Insn)) :
+    List (Nat × Int) :=
+  sites.filterMap fun s =>
+    match s.2 with
+    | .jump code _ _ _ off _ =>
+        if code = 0 then none else some (s.1, off)
+    | _ => none
+
+def jaSites (sites : List (Nat × Insn)) :
+    List (Nat × Int) :=
+  sites.filterMap fun s =>
+    match s.2 with
+    | .jump code _ _ _ off _ =>
+        if code = 0 then some (s.1, off) else none
+    | _ => none
+
+theorem condJumpSites_length_add_jaSites_length
+    (sites : List (Nat × Insn)) :
+    (condJumpSites sites).length + (jaSites sites).length
+      = (sites.filter fun s =>
+          match s.2 with
+          | .jump _ _ _ _ _ _ => true
+          | _ => false).length := by
+  induction sites with
+  | nil => rfl
+  | cons s sites ih =>
+      obtain ⟨pc, insn⟩ := s
+      cases insn with
+      | jump code dst src imm off useReg =>
+          by_cases hcode : code = 0 <;>
+            simp [condJumpSites, jaSites, hcode] at ih ⊢ <;>
+            omega
+      | alu wide code dst src imm useReg =>
+          simp [condJumpSites, jaSites] at ih ⊢
+          exact ih
+      | load size dst src off =>
+          simp [condJumpSites, jaSites] at ih ⊢
+          exact ih
+      | storeImm size dst off imm =>
+          simp [condJumpSites, jaSites] at ih ⊢
+          exact ih
+      | storeReg size dst src off =>
+          simp [condJumpSites, jaSites] at ih ⊢
+          exact ih
+      | lddw dst imm64 =>
+          simp [condJumpSites, jaSites] at ih ⊢
+          exact ih
+      | callImm imm =>
+          simp [condJumpSites, jaSites] at ih ⊢
+          exact ih
+      | callx reg =>
+          simp [condJumpSites, jaSites] at ih ⊢
+          exact ih
+      | exit =>
+          simp [condJumpSites, jaSites] at ih ⊢
+          exact ih
+      | unsupported op =>
+          simp [condJumpSites, jaSites] at ih ⊢
+          exact ih
+
+/-- Increment counter `k` of a counts list. -/
+def bumpCount : List Nat → Nat → List Nat
+  | [], _ => []
+  | c :: cs, 0 => (c + 1) :: cs
+  | c :: cs, k + 1 => c :: bumpCount cs k
+
+theorem bumpCount_length :
+    ∀ (cs : List Nat) (k : Nat),
+      (bumpCount cs k).length = cs.length := by
+  intro cs
+  induction cs with
+  | nil => intro k; rfl
+  | cons c cs ih =>
+      intro k
+      cases k with
+      | zero => rfl
+      | succ k => simp [bumpCount, ih k]
+
+theorem bumpCount_sum {cs : List Nat} {k : Nat}
+    (h : k < cs.length) :
+    (bumpCount cs k).sum = cs.sum + 1 := by
+  induction cs generalizing k with
+  | nil => simp at h
+  | cons c cs ih =>
+      cases k with
+      | zero => simp [bumpCount]; omega
+      | succ k =>
+          have hk : k < cs.length := by
+            simp at h; omega
+          simp [bumpCount, ih hk]
+          omega
+
+theorem branchOutcomeCode_lt (o : BranchOutcome) :
+    branchOutcomeCode o < 5 := by
+  cases o <;> simp [branchOutcomeCode]
+
+/-- Outcome counts [unvisited, both, takenOnly,
+    fallOnly, noSuccessor] over a jump-site list, one
+    bump per site. -/
+def branchOutcomeCounts (jumps : List (Nat × Int))
+    (bm : Nat) (edges : List (Nat × Nat)) : List Nat :=
+  jumps.foldl (fun cs j =>
+    bumpCount cs
+      (branchOutcomeCode (branchOutcome bm edges j.1 j.2)))
+    [0, 0, 0, 0, 0]
+
+theorem branchOutcomeCounts_length
+    (jumps : List (Nat × Int)) (bm : Nat)
+    (edges : List (Nat × Nat)) :
+    (branchOutcomeCounts jumps bm edges).length = 5 := by
+  unfold branchOutcomeCounts
+  have h : ∀ (l : List (Nat × Int)) (cs : List Nat),
+      cs.length = 5 →
+      (l.foldl (fun cs j => bumpCount cs
+          (branchOutcomeCode
+            (branchOutcome bm edges j.1 j.2))) cs).length
+        = 5 := by
+    intro l
+    induction l with
+    | nil => intro cs hcs; exact hcs
+    | cons j l ih =>
+        intro cs hcs
+        simp only [List.foldl_cons]
+        exact ih _ (by rw [bumpCount_length]; exact hcs)
+  exact h jumps [0, 0, 0, 0, 0] rfl
+
+theorem branchOutcomeCounts_sum
+    (jumps : List (Nat × Int)) (bm : Nat)
+    (edges : List (Nat × Nat)) :
+    (branchOutcomeCounts jumps bm edges).sum
+      = jumps.length := by
+  unfold branchOutcomeCounts
+  have h : ∀ (l : List (Nat × Int)) (cs : List Nat),
+      cs.length = 5 →
+      (l.foldl (fun cs j => bumpCount cs
+          (branchOutcomeCode
+            (branchOutcome bm edges j.1 j.2))) cs).sum
+        = cs.sum + l.length := by
+    intro l
+    induction l with
+    | nil => intro cs _; simp
+    | cons j l ih =>
+        intro cs hcs
+        simp only [List.foldl_cons, List.length_cons]
+        rw [ih _ (by rw [bumpCount_length]; exact hcs),
+          bumpCount_sum (by
+            rw [hcs]
+            exact branchOutcomeCode_lt _)]
+        omega
+  have := h jumps [0, 0, 0, 0, 0] rfl
+  simpa using this
+
+def isCallImm : Insn → Bool
+  | .callImm _ => true
+  | _ => false
+
+/-- The reachable-site census of a packed text under a
+    visited bitmap and an observed jump-edge list, as
+    one flat list of counts, in this order:
+    [instruction starts, visited starts]
+    ++ kind totals (kindCounts order)
+    ++ kind visited
+    ++ [conditional jumps] ++ conditional outcome counts
+    ++ [ja jumps] ++ ja outcome counts
+    ++ [callImm sites, callImm visited,
+        internal call sites, internal call visited,
+        syscall sites, syscall visited,
+        abort sites, abort visited,
+        sol_log_ sites, sol_log_ visited].
+    "Visited" means the pc's bit is set in the bitmap;
+    what the bitmap records is the caller's statement
+    (sitesBitmap ties it to a visited list, and the
+    receipt ties that list to the kernel-decided
+    traces). Unvisited is total minus visited per row;
+    unvisited does not mean unreachable on other
+    inputs. -/
+def siteCensus (packed slotCount bm : Nat)
+    (edges : List (Nat × Nat))
+    (syscalls : List (Nat × Syscall)) : List Nat :=
+  let sites := decodePackedSites packed slotCount
+  let visited := sites.filter fun s => bm.testBit s.1
+  let callSites := sites.filter fun s => isCallImm s.2
+  let internal := callSites.filter fun s =>
+    !(syscalls.map Prod.fst).contains s.1
+  [sites.length, visited.length]
+    ++ kindCounts (sites.map Prod.snd)
+    ++ kindCounts (visited.map Prod.snd)
+    ++ [(condJumpSites sites).length]
+    ++ branchOutcomeCounts (condJumpSites sites) bm edges
+    ++ [(jaSites sites).length]
+    ++ branchOutcomeCounts (jaSites sites) bm edges
+    ++ [callSites.length,
+        (callSites.filter fun s => bm.testBit s.1).length,
+        internal.length,
+        (internal.filter fun s => bm.testBit s.1).length,
+        syscalls.length,
+        (syscalls.filter fun s => bm.testBit s.1).length,
+        (syscalls.filter fun s => s.2 = .abort).length,
+        (syscalls.filter fun s =>
+          s.2 = .abort && bm.testBit s.1).length,
+        (syscalls.filter fun s => s.2 = .log).length,
+        (syscalls.filter fun s =>
+          s.2 = .log && bm.testBit s.1).length]
+
+theorem siteCensus_length (packed slotCount bm : Nat)
+    (edges : List (Nat × Nat))
+    (syscalls : List (Nat × Syscall)) :
+    (siteCensus packed slotCount bm edges syscalls).length
+      = 44 := by
+  simp [siteCensus, kindCounts_length,
+    branchOutcomeCounts_length]
+
+theorem visitedSites_length_le (packed slotCount bm : Nat) :
+    ((decodePackedSites packed slotCount).filter
+      fun s => bm.testBit s.1).length
+      ≤ (decodePackedSites packed slotCount).length :=
+  List.length_filter_le _ _
+
+theorem siteCensus_kind_totals (packed slotCount : Nat) :
+    kindCounts ((decodePackedSites packed slotCount).map
+        Prod.snd)
+      = (packedCensus packed slotCount).2.2 := by
+  rw [decodePackedSites_map_snd, packedCensus_kinds]
 
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
