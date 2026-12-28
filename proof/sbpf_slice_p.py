@@ -618,7 +618,7 @@ def render_slice_agreement_fragment(elf, whole,
     lines += ss._page_list_literal("slicePTextPages",
                                    loaded["text"])
     lines += ["", "def slicePSyscalls : "
-              "List (Nat × Syscall) := ["]
+              "List (Nat × Syscall) := ["]  # noqa: RUF001
     for pc, name in whole["syscalls"].items():
         lines.append(
             f"  ({pc}, {sbpf_slice.lean_syscall(name)}),")
