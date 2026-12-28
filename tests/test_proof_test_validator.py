@@ -9598,6 +9598,242 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertFalse(gate(
             {**leg, "mallory_lamports_after": 782800}))
 
+    def _memo_destination_addresses(self):
+        roles = ("holder", "mallory", "wallet", "payer",
+                 "mint", "src", "owner_mint", "owner_ata",
+                 "nested", "dest_ata")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=130)}
+
+    def test_memo_destination_shapes(self):
+        addresses = self._memo_destination_addresses()
+        cases = test_validator.memo_destination_cases(
+            addresses)
+        self.assertEqual(len(cases), 22)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False,
+             False,
+             False,
+             True,
+             True,
+             False,
+             True,
+             True,
+             False,
+             False,
+             True,
+             True,
+             False,
+             False,
+             False,
+             False,
+             False,
+             True,
+             True,
+             False,
+             True,
+             True])
+        # MemoTransfer enable/disable data [30, 0/1];
+        # Reallocate [29] plus the MemoTransfer extension
+        # type 8 as u16, payer and system program before
+        # the owner; RecoverNested is the ATA program's
+        # data [2].
+        self.assertEqual(cases[0][1][0][2], bytes([30, 0]))
+        self.assertEqual(cases[17][1][0][2], bytes([30, 1]))
+        self.assertEqual(cases[3][1][0][2], bytes([29, 8, 0]))
+        self.assertEqual(
+            [account for account, _s, _w in cases[3][1][0][1]],
+            [addresses["dest_ata"], addresses["payer"],
+             chain.b58decode(test_validator.SYSTEM_PROGRAM),
+             addresses["wallet"]])
+        self.assertEqual(
+            cases[18][1][0][0],
+            chain.b58decode(test_validator.ATA_PROGRAM_ID))
+        self.assertEqual(cases[18][1][0][2], b"\x02")
+        # The memo cases are multi-instruction
+        # transactions: a pinned Memo instruction
+        # immediately before the direct transfer, after
+        # it, separated from RecoverNested by the
+        # idempotent enable, and immediately before
+        # RecoverNested.
+        memo_id = chain.b58decode(
+            memo_bridge.MEMO_PROGRAM_ID)
+        self.assertEqual(cases[9][1][1][0], memo_id)
+        self.assertEqual(cases[10][1][0][0], memo_id)
+        self.assertEqual(
+            [ix[0] for ix in cases[14][1]],
+            [memo_id,
+             chain.b58decode(
+                 behavior.TOKEN_2022_PROGRAM_ID),
+             chain.b58decode(test_validator.ATA_PROGRAM_ID)])
+        self.assertEqual(cases[15][1][0][0], memo_id)
+        self.assertEqual(
+            cases[15][1][1][0],
+            chain.b58decode(test_validator.ATA_PROGRAM_ID))
+        # Refusals leave the model untouched; the
+        # immediate-memo recovery refusal keeps the nested
+        # balance stranded with the gate still on, and
+        # only the disable lets the same recovery land.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        stranded = cases[15][5]
+        self.assertIs(stranded["memo_dest"], True)
+        self.assertFalse(stranded["nested_closed"])
+        self.assertEqual(
+            stranded["nested_amount"],
+            test_validator.MD_NESTED_AMOUNT)
+        self.assertIs(cases[17][5]["memo_dest"], False)
+        self.assertTrue(cases[18][5]["nested_closed"])
+        final = cases[-1][5]
+        self.assertEqual(final["src_amount"], 977658)
+        self.assertEqual(final["supply"], 1424249)
+        self.assertEqual(final["dest_ata_amount"], 446591)
+        self.assertEqual(final["dest_ata_len"], 175)
+        self.assertIs(final["memo_dest"], False)
+        self.assertTrue(final["wallet_rent"])
+
+    def _memo_destination_leg(self):
+        cases = test_validator.memo_destination_cases(
+            self._memo_destination_addresses())
+        kinds = ['InvalidAccountData',
+                  'MissingRequiredSignature',
+                  'Custom',
+                  None,
+                  None,
+                  'Custom',
+                  None,
+                  None,
+                  'Custom',
+                  'Custom',
+                  None,
+                  None,
+                  'Custom',
+                  'Custom',
+                  'Custom',
+                  'Custom',
+                  'Custom',
+                  None,
+                  None,
+                  'IllegalOwner',
+                  None,
+                  None]
+        codes = [None,
+                  None,
+                  4,
+                  None,
+                  None,
+                  4,
+                  None,
+                  None,
+                  36,
+                  36,
+                  None,
+                  None,
+                  36,
+                  36,
+                  36,
+                  36,
+                  4,
+                  None,
+                  None,
+                  None,
+                  None,
+                  None]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "ata_program_id": test_validator.ATA_PROGRAM_ID,
+            "memo_program_id": memo_bridge.MEMO_PROGRAM_ID,
+            "src_len": 165, "ata_len": 170,
+            "dest_ata_len_after": 175,
+            "src_amount_after": 977658,
+            "supply_after": 1424249,
+            "memo_dest_after": False,
+            "dest_tail_hex": "02070000000800010000",
+            "nested_closed": True,
+            "dest_ata_amount_after": 446591,
+            "wallet_lamports_after": 767350,
+            "src_rent_lamports": 754475,
+            "ata_rent_lamports": 767350,
+            "dest_ata_rent_lamports": 780225,
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind, "error_code": code,
+                 "signers": list(signers),
+                 "instruction_count": len(instructions),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True}
+                for (label, instructions, ok, _r, signers,
+                     _m), kind, code
+                in zip(cases, kinds, codes, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(9)},
+            "mint_decoded": {
+                "supply": 1424249, "decimals": 6,
+                "freeze_authority": None},
+            "src_decoded": {"amount": 977658},
+            "dest_ata_decoded": {"amount": 446591}}
+
+    def test_memo_destination_gate(self):
+        leg = self._memo_destination_leg()
+        gate = test_validator._memo_destination_leg_ok
+        self.assertTrue(gate(leg))
+        self.assertFalse(gate(
+            {**leg, "token_program_id":
+             behavior.TOKEN_PROGRAM_ID}))
+        self.assertFalse(gate(
+            {**leg, "memo_dest_after": True}))
+        self.assertFalse(gate(
+            {**leg, "nested_closed": False}))
+        self.assertFalse(gate(
+            {**leg, "dest_ata_len_after": 170}))
+
+    def test_memo_destination_mutations(self):
+        leg = self._memo_destination_leg()
+        gate = test_validator._memo_destination_leg_ok
+        # The direct no-memo transfer, any RecoverNested
+        # memo placement (immediate included), or the
+        # second recovery landing each fail.
+        for index in (8, 12, 13, 14, 15, 19):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None,
+                     "error_code": None}
+                    if i == index else case
+                    for i, case in
+                    enumerate(leg["cases"])]}))
+        # The disable failing, the immediate-memo refusal
+        # carrying a different code, a refusal that moved
+        # state, a tail drift, or a rent drift each fail.
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "actual_ok": False,
+                 "error_kind": "Custom",
+                 "error_code": 4}
+                if i == 17 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "error_code": None}
+                if i == 15 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 15 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg,
+             "dest_tail_hex": "02070000000800010001"}))
+        self.assertFalse(gate(
+            {**leg, "wallet_lamports_after": 0}))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32
