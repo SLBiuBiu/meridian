@@ -94,6 +94,8 @@ RECEIPTS = {
         "proof/receipts/switchboard-on-demand-2026-12-27.json",
     "jupiter-perps":
         "proof/receipts/jupiter-perps-2026-12-27.json",
+    "meteora-damm-v2":
+        "proof/receipts/meteora-damm-v2-2026-12-27.json",
 }
 
 COLORS = {
