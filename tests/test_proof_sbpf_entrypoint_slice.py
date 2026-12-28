@@ -32,8 +32,8 @@ import memo_bridge as mb  # noqa: E402
 import proofseat  # noqa: E402
 import sbpf  # noqa: E402
 import sbpf_census_abort as ca  # noqa: E402
-import sbpf_entrypoint_slice as es  # noqa: E402
 import sbpf_census_push as cp  # noqa: E402
+import sbpf_entrypoint_slice as es  # noqa: E402
 import sbpf_overlay_signers as ov  # noqa: E402
 import sbpf_serialized_entry as se  # noqa: E402
 import sbpf_signed as ss  # noqa: E402
