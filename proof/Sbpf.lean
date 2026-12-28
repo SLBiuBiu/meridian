@@ -73,6 +73,25 @@
   abort site. Arbitrary checkpoint composition is a
   model theorem about chunk chaining; it does not
   prove model-to-ELF equivalence for any input.
+  The sol_log_ characterization at the end of this file
+  closes the outcome classification the abort/log step
+  lemmas left open: exact step equations in both layers,
+  running iff the r1/r2 range is readable, the
+  unmappedRead fault iff it is not, never halted, log
+  count / prefix / last-entry and snapshot byte bounds,
+  the zero-length snapshot, two successive log steps
+  appending the same snapshot twice, readable and
+  unreadable log calls under fuel and trace in both
+  layers, a readable log step as a one-fuel
+  RunningCheckpoints segment composing with an arbitrary
+  checkpoint chain, and the abstraction tie between the
+  two layers. proof/sbpf_sol_log.py kernel-decides three
+  further malformed-serialization executions that log one
+  line via sol_log_ then abort. Characterizing the
+  sol_log_ outcome in the model and deciding those
+  executions still does not prove that every reachable
+  log site in the ELF behaves as modelled, so
+  equivalence is not proved.
   No CPI, no CU metering, stack-gap
   accesses are not faulted (matching the interpreter's stated
   limits).
@@ -4443,6 +4462,580 @@ theorem runFastTraceFuel_abort_terminal {fp : FProg}
         (r.1, s.pc :: r.2)
     | o => (o, [s.pc])) = (.fault .abort s, [s.pc])
   rw [h]
+
+
+/-- Exact sol_log_ step equation, semantics layer: the
+    step is definitionally the readable/unreadable
+    branch on `accessOk` of the r1/r2 range, with the
+    full post-state named, not only its projections.
+    Every classification below is read off this
+    equation; there is no other branch. -/
+theorem syscallStep_log_eq (s : State) :
+    syscallStep s .log =
+      if accessOk s.regions (s.regs 1) (s.regs 2) false
+      then .running { setReg { s with
+          logs := s.logs
+            ++ [readList s.mem (s.regs 1) (s.regs 2)] }
+          0 0 with pc := s.pc + 1 }
+      else .fault (.unmappedRead (s.regs 1) (s.regs 2))
+        s := by
+  unfold syscallStep
+  cases h : accessOk s.regions (s.regs 1) (s.regs 2)
+    false <;> simp [h]
+
+/-- Exact sol_log_ step equation, fast layer: the same
+    branch, with the register list set at index 0 and
+    the write overlay / base memory untouched. -/
+theorem fSyscallStep_log_eq (s : FState) :
+    fSyscallStep s .log =
+      if accessOk s.regions (fReg s 1) (fReg s 2) false
+      then .running { fSetReg { s with
+          logs := s.logs
+            ++ [readList (fMem s) (fReg s 1)
+              (fReg s 2)] } 0 0 with pc := s.pc + 1 }
+      else .fault (.unmappedRead (fReg s 1) (fReg s 2))
+        s := by
+  unfold fSyscallStep
+  cases h : accessOk s.regions (fReg s 1) (fReg s 2)
+    false <;> simp [h]
+
+/-- sol_log_ runs iff the r1/r2 range is readable,
+    semantics layer. The forward direction is the
+    converse the step lemmas did not state: a running
+    log outcome cannot come from an unreadable range. -/
+theorem syscallStep_log_running_iff (s : State) :
+    (∃ s', syscallStep s .log = .running s')
+      ↔ accessOk s.regions (s.regs 1) (s.regs 2) false
+        = true := by
+  constructor
+  · rintro ⟨s', h⟩
+    cases hc : accessOk s.regions (s.regs 1) (s.regs 2)
+      false with
+    | true => rfl
+    | false =>
+        rw [syscallStep_log_unmapped hc] at h
+        simp at h
+  · intro h
+    obtain ⟨s', hstep, -⟩ := syscallStep_log_ok h
+    exact ⟨s', hstep⟩
+
+/-- sol_log_ faults `unmappedRead` in place iff the
+    r1/r2 range is unreadable, semantics layer: the
+    fault outcome characterizes unreadability exactly,
+    it is not merely implied by it. -/
+theorem syscallStep_log_fault_iff (s : State) :
+    syscallStep s .log
+        = .fault (.unmappedRead (s.regs 1) (s.regs 2)) s
+      ↔ accessOk s.regions (s.regs 1) (s.regs 2) false
+        = false := by
+  constructor
+  · intro h
+    cases hc : accessOk s.regions (s.regs 1) (s.regs 2)
+      false with
+    | false => rfl
+    | true =>
+        obtain ⟨s', hstep, -⟩ := syscallStep_log_ok hc
+        rw [hstep] at h
+        simp at h
+  · intro h
+    exact syscallStep_log_unmapped h
+
+/-- sol_log_ never halts, semantics layer: the outcome
+    is running or the unmappedRead fault, so a halted
+    outcome in a decided execution never came from a
+    log step. -/
+theorem syscallStep_log_ne_halted (s : State)
+    (r0 : Nat) (s' : State) :
+    syscallStep s .log ≠ .halted r0 s' := by
+  cases hc : accessOk s.regions (s.regs 1) (s.regs 2)
+    false with
+  | true =>
+      obtain ⟨s'', hstep, -⟩ := syscallStep_log_ok hc
+      rw [hstep]
+      simp
+  | false =>
+      rw [syscallStep_log_unmapped hc]
+      simp
+
+/-- Every byte of a read snapshot is a byte: entries of
+    `readList` are below 256, whatever the underlying
+    memory function returns. -/
+theorem readList_mem_lt (mem : Nat → Nat) (addr : Nat) :
+    ∀ (n : Nat) (b : Nat),
+      b ∈ readList mem addr n → b < 256 := by
+  intro n
+  induction n generalizing addr with
+  | zero => intro b h; simp [readList] at h
+  | succ n ih =>
+      intro b h
+      simp only [readList, List.mem_cons] at h
+      rcases h with rfl | h
+      · exact Nat.mod_lt _ (by omega)
+      · exact ih (addr + 1) b h
+
+/-- Snapshot bytes pointwise: entry `i` of the snapshot
+    is the memory byte at `addr + i`, reduced mod 256.
+    This is the byte-level content of a log entry. -/
+theorem readList_getD (mem : Nat → Nat) (addr : Nat) :
+    ∀ (n i : Nat), i < n →
+      (readList mem addr n).getD i 0
+        = mem (addr + i) % 256 := by
+  intro n
+  induction n generalizing addr with
+  | zero => intro i hi; omega
+  | succ n ih =>
+      intro i hi
+      cases i with
+      | zero => simp [readList]
+      | succ i =>
+          have h := ih (addr + 1) i (by omega)
+          rw [show addr + (i + 1) = addr + 1 + i by omega]
+          simpa [readList, List.getD] using h
+
+/-- A readable sol_log_ grows the log by exactly one
+    entry: the previous entries are the prefix, the
+    new last entry is exactly the r1/r2 snapshot, and
+    every snapshot byte is below 256. No entry is
+    dropped, reordered or rewritten. -/
+theorem syscallStep_log_ok_logs {s : State}
+    (h : accessOk s.regions (s.regs 1) (s.regs 2) false
+      = true) :
+    ∃ s', syscallStep s .log = .running s'
+      ∧ s'.logs.length = s.logs.length + 1
+      ∧ s'.logs.take s.logs.length = s.logs
+      ∧ s'.logs.getLast?
+          = some (readList s.mem (s.regs 1) (s.regs 2))
+      ∧ ∀ b ∈ readList s.mem (s.regs 1) (s.regs 2),
+          b < 256 := by
+  obtain ⟨s', hstep, hlogs, -⟩ := syscallStep_log_ok h
+  refine ⟨s', hstep, ?_, ?_, ?_,
+    fun b hb => readList_mem_lt s.mem (s.regs 1)
+      (s.regs 2) b hb⟩ <;> rw [hlogs] <;> simp
+
+/-- Zero-length sol_log_: with r2 = 0 and a readable
+    (empty) range the step still appends exactly one
+    entry, the empty byte list, zeroes r0 and advances
+    pc by one. Readability of the empty range is still
+    the `accessOk` condition; r2 = 0 alone does not
+    make an out-of-region address readable. -/
+theorem syscallStep_log_zero {s : State}
+    (h2 : s.regs 2 = 0)
+    (h : accessOk s.regions (s.regs 1) (s.regs 2) false
+      = true) :
+    ∃ s', syscallStep s .log = .running s'
+      ∧ s'.logs = s.logs ++ [[]]
+      ∧ s'.pc = s.pc + 1
+      ∧ s'.regs 0 = 0 := by
+  obtain ⟨s', hstep, hlogs, -, hpc, hr0, -⟩ :=
+    syscallStep_log_ok h
+  refine ⟨s', hstep, ?_, hpc, hr0⟩
+  rw [hlogs, h2]
+  simp [readList]
+
+/-- Two successive readable sol_log_ steps append the
+    same snapshot twice: the first step changes only
+    r0, pc and the log, so r1, r2, memory and regions
+    facing the second step are the original ones, the
+    second snapshot is byte-identical to the first,
+    pc advances by two in total, and stack, memory,
+    regions and return data are unchanged throughout.
+    This is the two-log shape of the accepting Memo
+    path, stated for the model. -/
+theorem syscallStep_log_twice {s : State}
+    (h : accessOk s.regions (s.regs 1) (s.regs 2) false
+      = true) :
+    ∃ s' s'', syscallStep s .log = .running s'
+      ∧ syscallStep s' .log = .running s''
+      ∧ s''.logs = s.logs
+          ++ [readList s.mem (s.regs 1) (s.regs 2),
+              readList s.mem (s.regs 1) (s.regs 2)]
+      ∧ s''.pc = s.pc + 2
+      ∧ s''.regs 0 = 0
+      ∧ (∀ j, j ≠ 0 → s''.regs j = s.regs j)
+      ∧ s''.stack = s.stack
+      ∧ s''.mem = s.mem
+      ∧ s''.regions = s.regions
+      ∧ s''.returnData = s.returnData := by
+  obtain ⟨s', h1, hlogs1, -, hpc1, -, hregs1, hstack1,
+    hmem1, hregions1, hrd1⟩ := syscallStep_log_ok h
+  have haccess : accessOk s'.regions (s'.regs 1)
+      (s'.regs 2) false = true := by
+    rw [hregions1, hregs1 1 (by omega),
+      hregs1 2 (by omega)]
+    exact h
+  obtain ⟨s'', h2, hlogs2, -, hpc2, hr02, hregs2,
+    hstack2, hmem2, hregions2, hrd2⟩ :=
+    syscallStep_log_ok haccess
+  have hsnap : readList s'.mem (s'.regs 1) (s'.regs 2)
+      = readList s.mem (s.regs 1) (s.regs 2) := by
+    rw [hmem1, hregs1 1 (by omega), hregs1 2 (by omega)]
+  refine ⟨s', s'', h1, h2, ?_, by omega, hr02,
+    fun j hj => by rw [hregs2 j hj]; exact hregs1 j hj,
+    by rw [hstack2, hstack1], by rw [hmem2, hmem1],
+    by rw [hregions2, hregions1], by rw [hrd2, hrd1]⟩
+  rw [hlogs2, hlogs1, hsnap]
+  simp [List.append_assoc]
+
+/-- A readable sol_log_ call site steps to the running
+    post-log state, semantics layer: exact outcome,
+    not only the dichotomy. -/
+theorem step_log_call_ok {prog : Prog} {s : State}
+    {imm : Int}
+    (hinsn : prog.insnAt s.pc = some (.callImm imm))
+    (hsys : prog.syscallAt s.pc = some .log)
+    (h : accessOk s.regions (s.regs 1) (s.regs 2) false
+      = true) :
+    ∃ s', step prog s = .running s'
+      ∧ s'.logs = s.logs
+          ++ [readList s.mem (s.regs 1) (s.regs 2)]
+      ∧ s'.pc = s.pc + 1
+      ∧ s'.regs 0 = 0
+      ∧ (∀ j, j ≠ 0 → s'.regs j = s.regs j)
+      ∧ s'.stack = s.stack
+      ∧ s'.mem = s.mem
+      ∧ s'.regions = s.regions
+      ∧ s'.returnData = s.returnData := by
+  have hstep : step prog s = syscallStep s .log := by
+    unfold step
+    rw [hinsn, hsys]
+  obtain ⟨s', hlog, hlogs, -, hpc, hr0, hregs, hstack,
+    hmem, hregions, hrd⟩ := syscallStep_log_ok h
+  exact ⟨s', by rw [hstep]; exact hlog, hlogs, hpc, hr0,
+    hregs, hstack, hmem, hregions, hrd⟩
+
+/-- An unreadable sol_log_ call site faults
+    `unmappedRead` in place, semantics layer. -/
+theorem step_log_call_unmapped {prog : Prog} {s : State}
+    {imm : Int}
+    (hinsn : prog.insnAt s.pc = some (.callImm imm))
+    (hsys : prog.syscallAt s.pc = some .log)
+    (h : accessOk s.regions (s.regs 1) (s.regs 2) false
+      = false) :
+    step prog s
+      = .fault (.unmappedRead (s.regs 1) (s.regs 2)) s := by
+  unfold step
+  rw [hinsn, hsys]
+  exact syscallStep_log_unmapped h
+
+/-- An unreadable sol_log_ call is terminal under fuel,
+    semantics layer, like abort: any positive remaining
+    fuel returns the same unmappedRead fault in the
+    same state, and the trace segment is exactly the
+    log pc. Execution does not resume past it and no
+    log entry is appended on the way out. -/
+theorem runFuel_log_unmapped_terminal {prog : Prog}
+    {s : State} {imm : Int}
+    (hinsn : prog.insnAt s.pc = some (.callImm imm))
+    (hsys : prog.syscallAt s.pc = some .log)
+    (h : accessOk s.regions (s.regs 1) (s.regs 2) false
+      = false) (n : Nat) :
+    runFuel prog (n + 1) s
+      = .fault (.unmappedRead (s.regs 1) (s.regs 2)) s
+      ∧ traceFuel prog (n + 1) s = [s.pc] := by
+  have hstep := step_log_call_unmapped hinsn hsys h
+  constructor
+  · show (match step prog s with
+      | .running s' => runFuel prog n s'
+      | o => o) = _
+    rw [hstep]
+  · rw [traceFuel_succ, hstep]
+
+/-- A readable sol_log_ call under fuel, semantics
+    layer: the first fuel unit is exactly the log step
+    (snapshot appended, pc + 1) and the remaining fuel
+    runs from the post-log state, with the log pc at
+    the head of the trace. -/
+theorem runFuel_log_ok_succ {prog : Prog} {s : State}
+    {imm : Int}
+    (hinsn : prog.insnAt s.pc = some (.callImm imm))
+    (hsys : prog.syscallAt s.pc = some .log)
+    (h : accessOk s.regions (s.regs 1) (s.regs 2) false
+      = true) (n : Nat) :
+    ∃ s', step prog s = .running s'
+      ∧ s'.logs = s.logs
+          ++ [readList s.mem (s.regs 1) (s.regs 2)]
+      ∧ s'.pc = s.pc + 1
+      ∧ runFuel prog (n + 1) s = runFuel prog n s'
+      ∧ traceFuel prog (n + 1) s
+          = s.pc :: traceFuel prog n s' := by
+  obtain ⟨s', hstep, hlogs, hpc, -⟩ :=
+    step_log_call_ok hinsn hsys h
+  refine ⟨s', hstep, hlogs, hpc, ?_, ?_⟩
+  · show (match step prog s with
+      | .running s'' => runFuel prog n s''
+      | o => o) = _
+    rw [hstep]
+  · rw [traceFuel_succ, hstep]
+
+/-- sol_log_ dichotomy, fast layer: every log step
+    either appends the r1/r2 snapshot and continues at
+    pc + 1, or faults unmappedRead in place. This is
+    the fast-layer form the earlier leg stated only
+    for the semantics layer. -/
+theorem fSyscallStep_log_cases (s : FState) :
+    (∃ s', fSyscallStep s .log = .running s'
+      ∧ s'.logs = s.logs
+          ++ [readList (fMem s) (fReg s 1) (fReg s 2)]
+      ∧ s'.pc = s.pc + 1)
+    ∨ fSyscallStep s .log
+        = .fault (.unmappedRead (fReg s 1) (fReg s 2))
+          s := by
+  cases h : accessOk s.regions (fReg s 1) (fReg s 2)
+    false with
+  | true =>
+      obtain ⟨s', hstep, hlogs, -, hpc, -⟩ :=
+        fSyscallStep_log_ok h
+      exact Or.inl ⟨s', hstep, hlogs, hpc⟩
+  | false =>
+      exact Or.inr (fSyscallStep_log_unmapped h)
+
+/-- sol_log_ runs iff the r1/r2 range is readable, and
+    faults unmappedRead in place iff it is not, fast
+    layer; in particular it never halts. -/
+theorem fSyscallStep_log_running_iff (s : FState) :
+    (∃ s', fSyscallStep s .log = .running s')
+      ↔ accessOk s.regions (fReg s 1) (fReg s 2) false
+        = true := by
+  constructor
+  · rintro ⟨s', h⟩
+    cases hc : accessOk s.regions (fReg s 1) (fReg s 2)
+      false with
+    | true => rfl
+    | false =>
+        rw [fSyscallStep_log_unmapped hc] at h
+        simp at h
+  · intro h
+    obtain ⟨s', hstep, -⟩ := fSyscallStep_log_ok h
+    exact ⟨s', hstep⟩
+
+theorem fSyscallStep_log_fault_iff (s : FState) :
+    fSyscallStep s .log
+        = .fault (.unmappedRead (fReg s 1) (fReg s 2)) s
+      ↔ accessOk s.regions (fReg s 1) (fReg s 2) false
+        = false := by
+  constructor
+  · intro h
+    cases hc : accessOk s.regions (fReg s 1) (fReg s 2)
+      false with
+    | false => rfl
+    | true =>
+        obtain ⟨s', hstep, -⟩ := fSyscallStep_log_ok hc
+        rw [hstep] at h
+        simp at h
+  · intro h
+    exact fSyscallStep_log_unmapped h
+
+theorem fSyscallStep_log_ne_halted (s : FState)
+    (r0 : Nat) (s' : FState) :
+    fSyscallStep s .log ≠ .halted r0 s' := by
+  cases hc : accessOk s.regions (fReg s 1) (fReg s 2)
+    false with
+  | true =>
+      obtain ⟨s'', hstep, -⟩ := fSyscallStep_log_ok hc
+      rw [hstep]
+      simp
+  | false =>
+      rw [fSyscallStep_log_unmapped hc]
+      simp
+
+/-- A readable sol_log_ grows the fast-layer log by
+    exactly one entry, previous entries as prefix, the
+    snapshot as last entry, snapshot bytes below 256;
+    the write overlay and base memory are unchanged,
+    so the snapshot is taken from the same memory the
+    next step sees. -/
+theorem fSyscallStep_log_ok_logs {s : FState}
+    (h : accessOk s.regions (fReg s 1) (fReg s 2) false
+      = true) :
+    ∃ s', fSyscallStep s .log = .running s'
+      ∧ s'.logs.length = s.logs.length + 1
+      ∧ s'.logs.take s.logs.length = s.logs
+      ∧ s'.logs.getLast?
+          = some (readList (fMem s) (fReg s 1)
+              (fReg s 2))
+      ∧ s'.writes = s.writes
+      ∧ s'.baseMem = s.baseMem := by
+  obtain ⟨s', hstep, hlogs, -, -, -, -, hwrites, hbase,
+    -⟩ := fSyscallStep_log_ok h
+  refine ⟨s', hstep, ?_, ?_, ?_, hwrites, hbase⟩ <;>
+    rw [hlogs] <;> simp
+
+/-- A readable sol_log_ call site steps to the running
+    post-log state, fast layer: exact outcome. -/
+theorem fStep_log_call_ok {fp : FProg} {s : FState}
+    {imm : Int}
+    (hinsn : fInsnAt fp s.pc = some (.callImm imm))
+    (hsys : fSyscallAt fp.syscalls s.pc = some .log)
+    (h : accessOk s.regions (fReg s 1) (fReg s 2) false
+      = true) :
+    ∃ s', fStep fp s = .running s'
+      ∧ s'.logs = s.logs
+          ++ [readList (fMem s) (fReg s 1) (fReg s 2)]
+      ∧ s'.pc = s.pc + 1
+      ∧ s'.regs = s.regs.set 0 0
+      ∧ s'.stack = s.stack
+      ∧ s'.writes = s.writes
+      ∧ s'.baseMem = s.baseMem
+      ∧ s'.regions = s.regions
+      ∧ s'.returnData = s.returnData := by
+  have hstep : fStep fp s = fSyscallStep s .log := by
+    unfold fStep
+    rw [hinsn, hsys]
+  obtain ⟨s', hlog, hlogs, -, hpc, hregs, hstack,
+    hwrites, hbase, hregions, hrd⟩ :=
+    fSyscallStep_log_ok h
+  exact ⟨s', by rw [hstep]; exact hlog, hlogs, hpc,
+    hregs, hstack, hwrites, hbase, hregions, hrd⟩
+
+/-- An unreadable sol_log_ call site faults
+    `unmappedRead` in place, fast layer, and a call
+    site resolved to sol_log_ steps by the fast
+    dichotomy. -/
+theorem fStep_log_call_unmapped {fp : FProg}
+    {s : FState} {imm : Int}
+    (hinsn : fInsnAt fp s.pc = some (.callImm imm))
+    (hsys : fSyscallAt fp.syscalls s.pc = some .log)
+    (h : accessOk s.regions (fReg s 1) (fReg s 2) false
+      = false) :
+    fStep fp s
+      = .fault (.unmappedRead (fReg s 1) (fReg s 2)) s := by
+  unfold fStep
+  rw [hinsn, hsys]
+  exact fSyscallStep_log_unmapped h
+
+theorem fStep_log_call_cases {fp : FProg} {s : FState}
+    {imm : Int}
+    (hinsn : fInsnAt fp s.pc = some (.callImm imm))
+    (hsys : fSyscallAt fp.syscalls s.pc = some .log) :
+    (∃ s', fStep fp s = .running s'
+      ∧ s'.logs = s.logs
+          ++ [readList (fMem s) (fReg s 1) (fReg s 2)]
+      ∧ s'.pc = s.pc + 1)
+    ∨ fStep fp s
+        = .fault (.unmappedRead (fReg s 1) (fReg s 2))
+          s := by
+  have hstep : fStep fp s = fSyscallStep s .log := by
+    unfold fStep
+    rw [hinsn, hsys]
+  rw [hstep]
+  exact fSyscallStep_log_cases s
+
+/-- An unreadable sol_log_ call is terminal in the
+    fast layer: positive remaining fuel returns the
+    same unmappedRead fault in the pre-step state and
+    the trace segment is exactly the log pc. -/
+theorem runFastTraceFuel_log_unmapped_terminal
+    {fp : FProg} {s : FState} {imm : Int}
+    (hinsn : fInsnAt fp s.pc = some (.callImm imm))
+    (hsys : fSyscallAt fp.syscalls s.pc = some .log)
+    (h : accessOk s.regions (fReg s 1) (fReg s 2) false
+      = false) (n : Nat) :
+    runFastTraceFuel fp (n + 1) s
+      = (.fault (.unmappedRead (fReg s 1) (fReg s 2)) s,
+          [s.pc]) := by
+  have hstep := fStep_log_call_unmapped hinsn hsys h
+  show (match fStep fp s with
+    | .running s' =>
+        let r := runFastTraceFuel fp n s'
+        (r.1, s.pc :: r.2)
+    | o => (o, [s.pc])) = _
+  rw [hstep]
+
+/-- A readable sol_log_ call under fast fuel: the
+    first fuel unit is exactly the log step and the
+    remaining fuel runs from the post-log state, log
+    pc at the head of the trace segment. -/
+theorem runFastTraceFuel_log_ok_succ {fp : FProg}
+    {s : FState} {imm : Int}
+    (hinsn : fInsnAt fp s.pc = some (.callImm imm))
+    (hsys : fSyscallAt fp.syscalls s.pc = some .log)
+    (h : accessOk s.regions (fReg s 1) (fReg s 2) false
+      = true) (n : Nat) :
+    ∃ s', fStep fp s = .running s'
+      ∧ s'.logs = s.logs
+          ++ [readList (fMem s) (fReg s 1) (fReg s 2)]
+      ∧ s'.pc = s.pc + 1
+      ∧ runFastTraceFuel fp (n + 1) s
+          = ((runFastTraceFuel fp n s').1,
+              s.pc :: (runFastTraceFuel fp n s').2) := by
+  obtain ⟨s', hstep, hlogs, hpc, -⟩ :=
+    fStep_log_call_ok hinsn hsys h
+  refine ⟨s', hstep, hlogs, hpc, ?_⟩
+  show (match fStep fp s with
+    | .running s'' =>
+        let r := runFastTraceFuel fp n s''
+        (r.1, s.pc :: r.2)
+    | o => (o, [s.pc])) = _
+  rw [hstep]
+
+/-- A readable sol_log_ step is a one-fuel running
+    checkpoint segment: it forms a `RunningCheckpoints`
+    chain over `[1]` ending in the post-log state, so
+    by the arbitrary checkpoint induction a chunked
+    decide may cut a checkpoint immediately after a
+    log step and still chain into the unsegmented
+    execution. -/
+theorem runningCheckpoints_log {fp : FProg}
+    {s : FState} {imm : Int}
+    (hinsn : fInsnAt fp s.pc = some (.callImm imm))
+    (hsys : fSyscallAt fp.syscalls s.pc = some .log)
+    (h : accessOk s.regions (fReg s 1) (fReg s 2) false
+      = true) :
+    ∃ s', RunningCheckpoints fp s [1] s'
+      ∧ s'.logs = s.logs
+          ++ [readList (fMem s) (fReg s 1) (fReg s 2)]
+      ∧ s'.pc = s.pc + 1 := by
+  obtain ⟨s', hstep, hlogs, hpc, hrun⟩ :=
+    runFastTraceFuel_log_ok_succ hinsn hsys h 0
+  refine ⟨s', .cons ?_ (.nil s'), hlogs, hpc⟩
+  show (runFastTraceFuel fp 1 s).1 = .running s'
+  rw [show (1 : Nat) = 0 + 1 from rfl, hrun]
+  rfl
+
+/-- A readable sol_log_ step prepends to an arbitrary
+    checkpoint chain: if the post-log state chains
+    over `ms` to `send`, the pre-log state chains over
+    `1 :: ms` to `send`, and the whole run's outcome
+    is the final segment's outcome by the arbitrary
+    checkpoint induction. The log step is counted
+    once, at the head, however long the chain is. -/
+theorem runningCheckpoints_log_cons {fp : FProg}
+    {s s' send : FState} {imm : Int} {ms : List Nat}
+    (hinsn : fInsnAt fp s.pc = some (.callImm imm))
+    (hsys : fSyscallAt fp.syscalls s.pc = some .log)
+    (h : accessOk s.regions (fReg s 1) (fReg s 2) false
+      = true)
+    (hstep : fStep fp s = .running s')
+    (hchain : RunningCheckpoints fp s' ms send) :
+    RunningCheckpoints fp s (1 :: ms) send
+      ∧ ∀ k : Nat,
+          (runFastTraceFuel fp ((1 :: ms).sum + k) s).1
+            = (runFastTraceFuel fp k send).1 := by
+  have hseg : (runFastTraceFuel fp 1 s).1
+      = .running s' := by
+    show ((match fStep fp s with
+      | .running s'' =>
+          let r := runFastTraceFuel fp 0 s''
+          (r.1, s.pc :: r.2)
+      | o => (o, [s.pc]))).1 = .running s'
+    rw [hstep]
+    rfl
+  have hwhole : RunningCheckpoints fp s (1 :: ms)
+      send := .cons hseg hchain
+  exact ⟨hwhole, fun k =>
+    runFastTraceFuel_runningCheckpoints_outcome
+      hwhole k⟩
+
+/-- The two layers agree on sol_log_ exactly: under
+    the 11-register bound, abstracting the fast log
+    step is the semantics log step of the abstracted
+    state, so the classification above is one
+    classification, not two. -/
+theorem syscallStep_log_abs {s : FState}
+    (hlen : s.regs.length = 11) :
+    syscallStep (absState s) .log
+      = absOutcome (fSyscallStep s .log) :=
+  fSyscallStep_abs hlen
 
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
