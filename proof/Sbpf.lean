@@ -53,7 +53,16 @@
   the signed valid and invalid-data paths, sol_log_ reached
   in both, outcome and exact pc trace decided in one pass
   each (proof/sbpf_signed.py); two more inputs agreeing
-  exactly is still not equivalence.
+  exactly is still not equivalence. The abort / sol_log_
+  step lemmas at the end of this file characterize those
+  two syscall steps in both layers (abort faults in place,
+  log appends exactly the r1/r2 byte snapshot or faults
+  unmappedRead in place), and proof/sbpf_abort_log.py
+  kernel-decides malformed-serialization executions that
+  reach sol_log_ (panic line) then abort; characterizing
+  the steps and deciding those executions still does not
+  prove that every reachable abort/log site in the ELF
+  behaves as modelled, so equivalence is not proved.
   No CPI, no CU metering, stack-gap
   accesses are not faulted (matching the interpreter's stated
   limits).
@@ -4062,6 +4071,213 @@ theorem absState_fInitState (imageLen inputLen : Nat)
   | _ + 11 => rfl
 
 
+
+/-- Abort syscall step, semantics layer: faults with
+    `.abort` in exactly the pre-step state. No register,
+    pc, stack, memory, log or return-data change is
+    modelled, matching the interpreter raising its abort
+    fault before any state update. -/
+theorem syscallStep_abort (s : State) :
+    syscallStep s .abort = .fault .abort s := rfl
+
+/-- sol_log_ syscall step on a readable r1/r2 range,
+    semantics layer: appends exactly the byte snapshot
+    `readList s.mem (s.regs 1) (s.regs 2)` (whose length
+    is r2) as one new log entry after the existing logs,
+    zeroes r0, leaves every other register, the stack,
+    memory, regions and return data unchanged, and
+    advances pc by one. -/
+theorem syscallStep_log_ok {s : State}
+    (h : accessOk s.regions (s.regs 1) (s.regs 2) false
+      = true) :
+    ∃ s', syscallStep s .log = .running s'
+      ∧ s'.logs = s.logs
+          ++ [readList s.mem (s.regs 1) (s.regs 2)]
+      ∧ (readList s.mem (s.regs 1) (s.regs 2)).length
+          = s.regs 2
+      ∧ s'.pc = s.pc + 1
+      ∧ s'.regs 0 = 0
+      ∧ (∀ j, j ≠ 0 → s'.regs j = s.regs j)
+      ∧ s'.stack = s.stack
+      ∧ s'.mem = s.mem
+      ∧ s'.regions = s.regions
+      ∧ s'.returnData = s.returnData := by
+  refine ⟨{ setReg { s with
+      logs := s.logs
+        ++ [readList s.mem (s.regs 1) (s.regs 2)] } 0 0 with
+    pc := s.pc + 1 }, ?_, rfl, readList_length _ _ _,
+    rfl, ?_, ?_, rfl, rfl, rfl, rfl⟩
+  · unfold syscallStep
+    rw [h]
+    rfl
+  · simp [setReg]
+  · intro j hj
+    simp [setReg, hj]
+
+/-- sol_log_ syscall step on an unreadable r1/r2 range,
+    semantics layer: faults `unmappedRead` naming exactly
+    r1/r2, in exactly the pre-step state; in particular
+    no log entry is appended. -/
+theorem syscallStep_log_unmapped {s : State}
+    (h : accessOk s.regions (s.regs 1) (s.regs 2) false
+      = false) :
+    syscallStep s .log
+      = .fault (.unmappedRead (s.regs 1) (s.regs 2)) s := by
+  unfold syscallStep
+  rw [h]
+  rfl
+
+/-- sol_log_ dichotomy, semantics layer: every log step
+    either appends the r1/r2 snapshot and continues at
+    pc + 1, or faults unmappedRead in place. There is no
+    third outcome (no partial log, no halt). -/
+theorem syscallStep_log_cases (s : State) :
+    (∃ s', syscallStep s .log = .running s'
+      ∧ s'.logs = s.logs
+          ++ [readList s.mem (s.regs 1) (s.regs 2)]
+      ∧ s'.pc = s.pc + 1)
+    ∨ syscallStep s .log
+        = .fault (.unmappedRead (s.regs 1) (s.regs 2)) s := by
+  cases h : accessOk s.regions (s.regs 1) (s.regs 2) false with
+  | true =>
+      obtain ⟨s', hstep, hlogs, -, hpc, -⟩ :=
+        syscallStep_log_ok h
+      exact Or.inl ⟨s', hstep, hlogs, hpc⟩
+  | false =>
+      exact Or.inr (syscallStep_log_unmapped h)
+
+/-- A call site resolved to abort steps to the abort
+    fault in place, whatever immediate the call carries:
+    the syscall table, not the immediate, decides. -/
+theorem step_abort_call {prog : Prog} {s : State}
+    {imm : Int}
+    (hinsn : prog.insnAt s.pc = some (.callImm imm))
+    (hsys : prog.syscallAt s.pc = some .abort) :
+    step prog s = .fault .abort s := by
+  unfold step
+  rw [hinsn, hsys]
+  rfl
+
+/-- A call site resolved to sol_log_ steps by the log
+    dichotomy: append the r1/r2 snapshot and continue at
+    pc + 1, or fault unmappedRead in place. -/
+theorem step_log_call_cases {prog : Prog} {s : State}
+    {imm : Int}
+    (hinsn : prog.insnAt s.pc = some (.callImm imm))
+    (hsys : prog.syscallAt s.pc = some .log) :
+    (∃ s', step prog s = .running s'
+      ∧ s'.logs = s.logs
+          ++ [readList s.mem (s.regs 1) (s.regs 2)]
+      ∧ s'.pc = s.pc + 1)
+    ∨ step prog s
+        = .fault (.unmappedRead (s.regs 1) (s.regs 2)) s := by
+  have hstep : step prog s = syscallStep s .log := by
+    unfold step
+    rw [hinsn, hsys]
+  rw [hstep]
+  exact syscallStep_log_cases s
+
+/-- Abort is terminal under fuel: once a step faults
+    `.abort`, any positive remaining fuel returns that
+    same fault in that same state; execution does not
+    resume past an abort call site. -/
+theorem runFuel_abort_terminal {prog : Prog} {s : State}
+    (h : step prog s = .fault .abort s) (n : Nat) :
+    runFuel prog (n + 1) s = .fault .abort s := by
+  show (match step prog s with
+    | .running s' => runFuel prog n s'
+    | o => o) = .fault .abort s
+  rw [h]
+
+/-- The abort pc is the last pc of its trace segment:
+    with positive fuel the trace from an aborting step
+    is exactly that one pc, nothing after it. -/
+theorem traceFuel_abort_terminal {prog : Prog} {s : State}
+    (h : step prog s = .fault .abort s) (n : Nat) :
+    traceFuel prog (n + 1) s = [s.pc] := by
+  show s.pc :: (match step prog s with
+    | .running s' => traceFuel prog n s'
+    | _ => []) = [s.pc]
+  rw [h]
+
+/-- Abort syscall step, fast layer: faults with `.abort`
+    in exactly the pre-step state, as in the semantics
+    layer (fSyscallStep_abs ties the two). -/
+theorem fSyscallStep_abort (s : FState) :
+    fSyscallStep s .abort = .fault .abort s := rfl
+
+/-- sol_log_ syscall step on a readable r1/r2 range,
+    fast layer: appends exactly the byte snapshot
+    `readList (fMem s) (fReg s 1) (fReg s 2)` (length r2)
+    after the existing logs, sets the register list to
+    `s.regs.set 0 0`, leaves stack, write overlay, base
+    memory, regions and return data unchanged, and
+    advances pc by one. -/
+theorem fSyscallStep_log_ok {s : FState}
+    (h : accessOk s.regions (fReg s 1) (fReg s 2) false
+      = true) :
+    ∃ s', fSyscallStep s .log = .running s'
+      ∧ s'.logs = s.logs
+          ++ [readList (fMem s) (fReg s 1) (fReg s 2)]
+      ∧ (readList (fMem s) (fReg s 1) (fReg s 2)).length
+          = fReg s 2
+      ∧ s'.pc = s.pc + 1
+      ∧ s'.regs = s.regs.set 0 0
+      ∧ s'.stack = s.stack
+      ∧ s'.writes = s.writes
+      ∧ s'.baseMem = s.baseMem
+      ∧ s'.regions = s.regions
+      ∧ s'.returnData = s.returnData := by
+  refine ⟨{ fSetReg { s with
+      logs := s.logs
+        ++ [readList (fMem s) (fReg s 1) (fReg s 2)] }
+      0 0 with pc := s.pc + 1 }, ?_, rfl,
+    readList_length _ _ _, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl⟩
+  unfold fSyscallStep
+  rw [h]
+  rfl
+
+/-- sol_log_ syscall step on an unreadable r1/r2 range,
+    fast layer: faults `unmappedRead` naming exactly
+    r1/r2, in exactly the pre-step state; no log entry
+    is appended. -/
+theorem fSyscallStep_log_unmapped {s : FState}
+    (h : accessOk s.regions (fReg s 1) (fReg s 2) false
+      = false) :
+    fSyscallStep s .log
+      = .fault (.unmappedRead (fReg s 1) (fReg s 2)) s := by
+  unfold fSyscallStep
+  rw [h]
+  rfl
+
+/-- A fast-layer call site resolved to abort steps to
+    the abort fault in place. This is the step the
+    kernel-decided abort executions end on. -/
+theorem fStep_abort_call {fp : FProg} {s : FState}
+    {imm : Int}
+    (hinsn : fInsnAt fp s.pc = some (.callImm imm))
+    (hsys : fSyscallAt fp.syscalls s.pc = some .abort) :
+    fStep fp s = .fault .abort s := by
+  unfold fStep
+  rw [hinsn, hsys]
+  rfl
+
+/-- Abort is terminal in the fast layer too: with
+    positive fuel the outcome is the abort fault in the
+    pre-step state and the trace segment is exactly the
+    abort pc. -/
+theorem runFastTraceFuel_abort_terminal {fp : FProg}
+    {s : FState}
+    (h : fStep fp s = .fault .abort s) (n : Nat) :
+    runFastTraceFuel fp (n + 1) s
+      = (.fault .abort s, [s.pc]) := by
+  show (match fStep fp s with
+    | .running s' =>
+        let r := runFastTraceFuel fp n s'
+        (r.1, s.pc :: r.2)
+    | o => (o, [s.pc])) = (.fault .abort s, [s.pc])
+  rw [h]
 
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
