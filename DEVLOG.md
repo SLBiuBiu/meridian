@@ -1386,3 +1386,7 @@ georgijecerovic45 fork clean (HEAD unchanged c701f11, v0
 lookup doc only, no releases, no token/coin signals, no
 upstream PR yet).
 837 tests.
+
+## 2026-12-28 iteration 38
+Validator: CPI guard freeze thaw close multisig leg 45 cases exact bytes refusals unchanged. Freeze thaw land under lock, guard toggles while frozen, close frozen locked zero and drained locked lands direct, outgoing CPI blocking not sampled harness limit pinned destination lock does not block RecoverNested CPI. Bridge outcome classification composed trace log serialized entry census 3358/7024 47.8% 89 executions jumps151 equivalence not proved. Receipt Jupiter DCA sunset 41 official repo ID PDA no verified IDL security absent behavior unchecked fresh not audit. Outreach fork clean.
+852 tests.
