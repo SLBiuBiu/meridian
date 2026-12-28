@@ -163,6 +163,9 @@ import sbpf_whole_text as wt  # noqa: E402
 FIXTURE = ss.FIXTURE
 RECEIPTS = HERE / "bridge-receipts"
 OWN_RECEIPT = "memo-site-census-2026-12-27.json"
+# Census is a snapshot over the 62 prior cases named in its receipt;
+# later bridge legs do not retroactively change that count.
+LATER_RECEIPTS = {"memo-deserialize-2026-12-27.json"}
 
 NEW_THEOREMS = [
     "mem_distinctSites",
@@ -372,7 +375,7 @@ def prior_cases(receipts_dir=RECEIPTS):
     it never counts its own cases twice."""
     rows = []
     for path in sorted(Path(receipts_dir).glob("*.json")):
-        if path.name == OWN_RECEIPT:
+        if path.name == OWN_RECEIPT or path.name in LATER_RECEIPTS:
             continue
         receipt = json.loads(path.read_text())
         for case in receipt.get("cases") or []:
