@@ -119,7 +119,6 @@ import chain  # noqa: E402
 import memo_bridge as mb  # noqa: E402
 import proofseat  # noqa: E402
 import sbpf_census_push as cp  # noqa: E402
-import sbpf_deserialize as de  # noqa: E402
 import sbpf_signed as ss  # noqa: E402
 import sbpf_signer_matrix as sm  # noqa: E402
 import sbpf_site_census as sc  # noqa: E402

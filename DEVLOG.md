@@ -1218,3 +1218,36 @@ verified build record, behavior unchecked, verified fresh. Outreach:
 open, quantum-escrow trial no reply, georgijecerovic45 fork clean
 (v0 lookup doc only, no token/coin signals, no upstream PR yet).
 765 tests.
+
+## 2026-12-28 iteration 33
+Validator: Token-2022 transfer-fee lifecycle multisig leg, 32 cases,
+one 2-of-3 multisig as both fee authorities, SetTransferFee only at
+threshold (basis points above 10000 refused, 10000 accepted, newer fee
+stamped two epochs ahead and pending fee overwritten in place, transfers
+still pay the older fee), harvesting needs no authority (each source
+moved once even listed twice, wrong-mint sources silently skipped,
+empty and zero harvests succeed), withdrawing from the mint only at
+threshold with wrong-mint destination refused, no amount on either
+instruction so no exceed-withheld refusal exists (balance-plus-fee
+transfer and closing an account holding withheld fees refused
+instead), epoch boundary not crossed on either backend and not
+exercised, refusals unchanged; filtered local Surfpool run passed.
+Bridge: serialized-entry execution correspondence proved in Lean
+(fast and semantics entry states over serializeInput AbsSim-related,
+buffer reads back byte for byte and deserializes to the serialized
+triple, execution correspondence at every fuel and two-way on
+running/halted/fault, checkpoint chains transfer), census to
+3,344/7,024 instruction starts (47.6%) over 74 kernel-decided Memo
+executions, conditional jumps 132 both-successors of 629, three
+invalid-UTF-8 executions kernel decided, equivalence not proved,
+unvisited is not unreachable. Receipt: SPL Stake Pool thirty-sixth,
+ID verified official sources, off-curve PDA authority, no verified
+build record, canonical IDL/security metadata absent, behavior
+unchecked, verified fresh. Outreach: 0 stars, 2 forks, starter issues
+unclaimed, Up For Grabs PR merged, awesome-formal-verification PR
+closed by maintainer (receipt-first, equivalence not proved, does not
+fit that section for now), other awesome PRs open, quantum-escrow
+trial no reply, georgijecerovic45 fork clean (v0 lookup doc only,
+merged inside the fork, no releases, no token/coin signals, no
+upstream PR yet).
+780 tests.
