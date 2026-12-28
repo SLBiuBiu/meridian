@@ -35,8 +35,8 @@ import sbpf_abort_log as al  # noqa: E402
 import sbpf_overlay_signers as ov  # noqa: E402
 import sbpf_signed as ss  # noqa: E402
 import sbpf_signer_matrix as sm  # noqa: E402
-import sbpf_slice  # noqa: E402
 import sbpf_simulation as sim  # noqa: E402
+import sbpf_slice  # noqa: E402
 import sbpf_whole_text as wt  # noqa: E402
 import validator  # noqa: E402
 

@@ -13259,7 +13259,7 @@ def _recover_nested_destination_leg(
                    "owner_mint": owner_mint,
                    "nested_mint": nested_mint}
 
-        def snapshot():
+        def snapshot(watched=watched):
             return {role: _read_account(url, pubkey)
                     for role, pubkey in watched.items()}
 
@@ -16244,7 +16244,7 @@ def _recover_nested_destination_leg_ok(
     if len(cases) != len(expected_steps) or \
             len(summaries) != len(specs):
         return False
-    for case, (name, step) in zip(cases, expected_steps):
+    for case, (name, step) in zip(cases, expected_steps, strict=True):
         if not (
                 case.get("scenario") == name
                 and case.get("label") == step["label"]
@@ -16266,7 +16266,7 @@ def _recover_nested_destination_leg_ok(
                              "cpi_inner_program_ids")
                          == [token_program_id]))):
             return False
-    for summary, spec in zip(summaries, specs):
+    for summary, spec in zip(summaries, specs, strict=True):
         if not (
                 summary.get("name") == spec["name"]
                 and summary.get("nested_amount")
