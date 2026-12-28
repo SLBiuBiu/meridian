@@ -101,6 +101,8 @@ RECEIPTS = {
     "metaplex-core-candy-machine":
         "proof/receipts/"
         "metaplex-core-candy-machine-2026-12-27.json",
+    "spl-stake-pool":
+        "proof/receipts/spl-stake-pool-2026-12-28.json",
 }
 
 COLORS = {
