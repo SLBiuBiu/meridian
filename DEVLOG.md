@@ -1110,3 +1110,14 @@ one OOM-killed attempt under parallel-lane contention.
 Receipt: Tensor Marketplace twenty-eighth, RPC limit cleared,
 off-curve PDA authority, no verified build record, verified fresh.
 672 tests.
+
+## 2026-12-27 iteration 26
+Validator: RecoverNested extension-mint leg, 7 cases, transfer fee
+2,501 withheld in destination (97,509 recovered of 100,003), nested
+closes, refusals unchanged; filtered local run 12.9s. Bridge:
+abort/sol_log step lemmas proved in Lean, malformed-serialization
+abort Memo executions kernel decided (53 inputs), equivalence not
+proved; receipt gen 10m52s under parallel-lane contention. Receipt:
+Sanctum Infinity twenty-ninth, off-curve PDA authority, no verified
+build record, verified fresh. Outreach unchanged (0 stars, 1 fork).
+682 tests.
