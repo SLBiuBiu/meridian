@@ -6426,6 +6426,304 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertFalse(gate(
             {**leg, "ata_tail_hex": "020d00000007000000"}))
 
+    def _multisig_metadata_pointer_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder",
+                 "new_pointer_authority",
+                 "new_metadata_authority", "multisig",
+                 "mint", "external", "payer")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=101)}
+
+    def test_multisig_metadata_pointer_case_shapes(self):
+        addresses = \
+            self._multisig_metadata_pointer_addresses()
+        cases = test_validator \
+            .multisig_metadata_pointer_cases(addresses)
+        self.assertEqual(len(cases), 42)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, False, False, True, False, False,
+             False, True, True, True, True, True, False,
+             True, True, False, False, False, False, True,
+             True, True, False, False, False, False, True,
+             False, True, True, True, False, False, False,
+             False, True, False, True, True, False, False,
+             False])
+        # Pointer discriminants: [39, 0] initialize and
+        # [39, 1] update, both authorities/addresses as
+        # plain 32-byte OptionalNonZeroPubkeys (zero for
+        # none, no COption tag); [6, 12] SetAuthority
+        # rotates the pointer authority, COption none
+        # clears it.
+        self.assertEqual(
+            cases[0][1][2],
+            bytes([39, 0]) + addresses["mallory"]
+            + addresses["external"])
+        self.assertEqual(
+            cases[19][1][2],
+            bytes([39, 1]) + addresses["external"])
+        self.assertEqual(
+            cases[20][1][2], bytes([39, 1]) + bytes(32))
+        self.assertEqual(cases[26][1][2][:2], bytes([6, 12]))
+        self.assertEqual(cases[26][1][2][2], 1)
+        self.assertEqual(
+            cases[26][1][2][3:],
+            addresses["new_pointer_authority"])
+        self.assertEqual(cases[30][1][2], bytes([6, 12, 0]))
+        # Token-metadata discriminators are the first
+        # eight bytes of sha256 of the interface names.
+        for index, name in (
+                (3, "initialize_account"),
+                (7, "updating_field"),
+                (13, "remove_key_ix"),
+                (35, "update_the_authority")):
+            self.assertEqual(
+                cases[index][1][2][:8],
+                hashlib.sha256(
+                    f"spl_token_metadata_interface:{name}"
+                    .encode()).digest()[:8])
+        # Initialize data is the three borsh strings;
+        # account order is metadata, update authority,
+        # mint, mint authority.
+        self.assertEqual(
+            cases[3][1][2][8:],
+            test_validator._borsh_string("Meridian Sample")
+            + test_validator._borsh_string("MRD")
+            + test_validator._borsh_string(
+                "https://example.com/mrd.json"))
+        self.assertEqual(
+            [account for account, _s, _w in cases[3][1][1]],
+            [addresses["mint"], addresses["holder"],
+             addresses["mint"], addresses["payer"]])
+        # UpdateField: Field tag 0/1/2 for name/symbol/
+        # uri, 3 plus a borsh key for a custom field,
+        # then the borsh value.
+        self.assertEqual(cases[7][1][2][8], 0)
+        self.assertEqual(cases[8][1][2][8], 1)
+        self.assertEqual(cases[9][1][2][8], 2)
+        self.assertEqual(
+            cases[10][1][2][8:],
+            bytes([3])
+            + test_validator._borsh_string("description")
+            + test_validator._borsh_string("pointer sample"))
+        # RemoveKey: idempotent bool then the borsh key.
+        self.assertEqual(
+            cases[13][1][2][8:],
+            bytes([0])
+            + test_validator._borsh_string("description"))
+        self.assertEqual(cases[14][1][2][8], 1)
+        # Pointer update account order: mint writable,
+        # the multisig authority, then the member signer
+        # accounts.
+        self.assertEqual(
+            [account for account, _s, _w in cases[19][1][1]],
+            [addresses["mint"], addresses["multisig"],
+             addresses["member_a"], addresses["member_b"]])
+        self.assertTrue(cases[19][1][1][0][2])
+        # The multisig metadata cases list the unsigned
+        # multisig as authority with two members after
+        # it; the model still refuses them, which is
+        # the finding the leg pins.
+        self.assertEqual(
+            [(account, signer)
+             for account, signer, _w in cases[39][1][1]],
+            [(addresses["mint"], False),
+             (addresses["multisig"], False),
+             (addresses["member_a"], True),
+             (addresses["member_b"], True)])
+        # Refusals leave the model untouched; the
+        # sequence ends with the pointer authority
+        # cleared, the pointer on the mint, and the
+        # metadata update authority the multisig.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        final = cases[-1][5]
+        self.assertIsNone(final["pointer_authority"])
+        self.assertEqual(final["metadata_address"], "mint")
+        self.assertEqual(
+            final["metadata"]["update_authority"],
+            "multisig")
+        self.assertEqual(
+            final["metadata"]["name"],
+            "Meridian Sample Token")
+        self.assertEqual(final["metadata"]["symbol"], "MRDZ")
+        self.assertEqual(final["metadata"]["additional"], [])
+
+    def test_multisig_metadata_pointer_model_layout(self):
+        addresses = \
+            self._multisig_metadata_pointer_addresses()
+        before = test_validator.metadata_pointer_mint_bytes(
+            addresses["payer"], addresses["mint"],
+            addresses["multisig"], addresses["mint"], None)
+        self.assertEqual(
+            len(before),
+            test_validator.MP_MINT_LEN_BEFORE_METADATA)
+        self.assertEqual(before[82:165], bytes(83))
+        self.assertEqual(before[165], 1)
+        # MetadataPointer TLV type 18, 64 bytes: the
+        # authority, then the metadata address.
+        self.assertEqual(
+            struct.unpack_from("<HH", before, 166), (18, 64))
+        self.assertEqual(before[170:202],
+                         addresses["multisig"])
+        self.assertEqual(before[202:234], addresses["mint"])
+        live = test_validator.metadata_pointer_mint_bytes(
+            addresses["payer"], addresses["mint"],
+            addresses["multisig"], addresses["mint"],
+            {"update_authority": addresses["holder"],
+             "name": "Meridian Sample", "symbol": "MRD",
+             "uri": "https://example.com/mrd.json",
+             "additional": [["description",
+                             "pointer sample"]]})
+        # TokenMetadata TLV type 19 follows the pointer;
+        # its value is the update authority, the mint,
+        # the three borsh strings, and the additional
+        # vector.
+        self.assertEqual(
+            struct.unpack_from("<HH", live, 234)[0], 19)
+        self.assertEqual(
+            struct.unpack_from("<H", live, 236)[0],
+            len(live) - 238)
+        self.assertEqual(live[238:270], addresses["holder"])
+        self.assertEqual(live[270:302], addresses["mint"])
+        decoded = test_validator.metadata_pointer_decode(live)
+        self.assertEqual(
+            decoded["pointer_authority"],
+            addresses["multisig"])
+        self.assertEqual(
+            decoded["metadata"]["additional"],
+            [["description", "pointer sample"]])
+        # Cleared slots are zero bytes and decode as
+        # None; a foreign tail decodes as None overall.
+        cleared = test_validator.metadata_pointer_mint_bytes(
+            addresses["payer"], addresses["mint"], None,
+            None, None)
+        self.assertEqual(cleared[170:234], bytes(64))
+        decoded = test_validator.metadata_pointer_decode(
+            cleared)
+        self.assertIsNone(decoded["pointer_authority"])
+        self.assertIsNone(decoded["metadata_address"])
+        self.assertIsNone(decoded["metadata"])
+        self.assertIsNone(
+            test_validator.metadata_pointer_decode(
+                bytes(234)))
+
+    def _multisig_metadata_pointer_leg(self):
+        cases = test_validator \
+            .multisig_metadata_pointer_cases(
+                self._multisig_metadata_pointer_addresses())
+        missing = "MissingRequiredSignature"
+        kinds = ["Custom", missing, "Custom", None,
+                 "Custom", missing, "Custom", None, None,
+                 None, None, None, "Custom", None, None,
+                 missing, missing, missing, "Custom", None,
+                 None, None, missing, missing, missing,
+                 "Custom", None, "Custom", None, None,
+                 None, "Custom", "Custom", missing,
+                 "Custom", None, "Custom", None, None,
+                 missing, missing, "Custom"]
+        lens = [234, 234, 234, 364, 364, 364, 364, 370,
+                371, 369, 402, 395, 395] + [369] * 29
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "multisig_account": "multisig",
+            "mint": "mint",
+            "mint_len_before_metadata": 234,
+            "mint_len_max": 402, "mint_len_after": 369,
+            "mint_lamports": 1364750,
+            "external_address": "external",
+            "pointer_authority_after": None,
+            "metadata_address_after": "mint",
+            "metadata_update_authority_after": "multisig",
+            "name_after": "Meridian Sample Token",
+            "symbol_after": "MRDZ",
+            "uri_after": "https://example.com/m.json",
+            "additional_after": [],
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": list(signers),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "mint_len": mint_len}
+                for (label, _ix, ok, _r, signers, _m),
+                kind, mint_len
+                in zip(cases, kinds, lens, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(3)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "mint_decoded": {
+                "supply": 0, "decimals": 6,
+                "freeze_authority": None},
+            "metadata_decoded": {
+                "pointer_authority": None,
+                "metadata_address": "mint",
+                "update_authority": "multisig",
+                "mint": "mint",
+                "name": "Meridian Sample Token",
+                "symbol": "MRDZ",
+                "uri": "https://example.com/m.json",
+                "additional": []}}
+
+    def test_multisig_metadata_pointer_leg_gate(self):
+        leg = self._multisig_metadata_pointer_leg()
+        gate = test_validator \
+            ._multisig_metadata_pointer_leg_ok
+        self.assertTrue(gate(leg))
+        # Token-2022 only, the pointer authority must
+        # end cleared, and the metadata update authority
+        # must end as the multisig.
+        self.assertFalse(gate(
+            {**leg, "token_program_id":
+             behavior.TOKEN_PROGRAM_ID}))
+        self.assertFalse(gate(
+            {**leg, "pointer_authority_after": "multisig"}))
+        self.assertFalse(gate(
+            {**leg,
+             "metadata_update_authority_after": "holder"}))
+
+    def test_multisig_metadata_pointer_gate_mutations(self):
+        leg = self._multisig_metadata_pointer_leg()
+        gate = test_validator \
+            ._multisig_metadata_pointer_leg_ok
+        # A below-threshold pointer update or rotation,
+        # the former multisig updating, an update after
+        # the clear, or the multisig metadata cases
+        # succeeding each fail.
+        for index in (15, 22, 27, 31, 39, 40):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None}
+                    if i == index else case
+                    for i, case in
+                    enumerate(leg["cases"])]}))
+        # A refusal that moved state, a mint length
+        # drift, or a final field drift each fail.
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 0 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "mint_len": 355}
+                if i == 10 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg, "symbol_after": "MRDX"}))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32
