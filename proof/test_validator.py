@@ -130,10 +130,32 @@ unchanged: the token program is a derivation seed, so
 the three ATA addresses do not derive under it. The
 Token-2022 accounts are 170 bytes, the ImmutableOwner
 tail the ATA program initializes modeled exactly, like
-the ATA leg above. Both mints in each leg are
+the ATA leg above. Both mints in each of those legs are
 extension-free; a destination the recovery itself
-creates, a zero-balance nested account, and mints
-carrying extensions are not exercised.
+creates and a zero-balance nested account are not
+exercised.
+
+Then the RecoverNested extension leg: the same nested
+shape under Token-2022, but both mints carry a
+TransferFeeConfig extension (278-byte mints, fee
+authority a separate throwaway key that never signs,
+no permanent delegate, so RecoverNested is still the
+only sampled way out of the nested account). All three
+ATAs are 182 bytes (ImmutableOwner and TransferFeeAmount
+tails modeled exactly). The six single-fault refusals
+leave every watched account -- both mints included --
+unchanged; the signed recovery then moves the full
+nested balance through the ATA program's transfer CPI,
+the transfer fee is withheld in the destination's
+TransferFeeAmount tail (basis points rounded up, under
+the maximum-fee cap), the destination keeps its
+pre-existing balance under the recovered amount minus
+the fee, the nested account closes with nothing
+withheld in it, and its rent lands in the wallet.
+Withdrawing or harvesting the withheld fee, a
+destination the recovery itself creates, a
+zero-balance nested account, and extensions other than
+TransferFeeConfig are not exercised there.
 
 Then the multisig authority legs, against each pinned
 token program in turn (SPL Token, then Token-2022): a
@@ -1339,6 +1361,7 @@ LEG_NAMES = (
     "associated_token_2022",
     "associated_token_recover_nested",
     "associated_token_recover_nested_2022",
+    "associated_token_recover_nested_2022_extension",
     "token_multisig",
     "token_2022_multisig",
     "token_multisig_authority",
@@ -1384,6 +1407,8 @@ LEG_RESULT_VARS = {
     "associated_token_recover_nested": "recover_nested",
     "associated_token_recover_nested_2022":
         "recover_nested_2022",
+    "associated_token_recover_nested_2022_extension":
+        "recover_nested_2022_extension",
     "token_multisig": "multisig",
     "token_2022_multisig": "multisig_2022",
     "token_multisig_authority": "multisig_authority",
@@ -10981,6 +11006,340 @@ def _multisig_extension_leg(url, payer):
         and all(leg["bytes_match"].values()))
     return leg
 
+# --- pinned RecoverNested extension-mint leg ----------------------
+# The RecoverNested legs above run extension-free mints; this
+# leg carries the interaction they cannot express: both mints
+# are Token-2022 mints with a TransferFeeConfig extension, so
+# every ATA is 182 bytes and the recovery's transfer CPI is
+# charged the transfer fee, withheld in the destination.
+# TransferFeeConfig only -- no PermanentDelegate -- and the
+# fee config / withdraw-withheld authority is a separate
+# throwaway key that never signs, so no sampled key can move
+# the nested balance except RecoverNested itself. The nested
+# amount is chosen so the fee is the basis points rounded up
+# (2501 on 100003 at 250 bps), under the 4000 maximum-fee cap
+# the multisig extension leg sampled, and the destination's
+# pre-existing balance proves the recovered amount lands on
+# top of it minus the fee, not as an overwrite. The nested
+# account is funded by MintTo, which withholds nothing, so it
+# closes with zero withheld; withdrawing or harvesting the
+# destination's withheld fee is not exercised.
+RECOVER_EXT_MINT_LEN = 278
+RECOVER_EXT_NESTED_AMOUNT = 100_003
+
+
+def transfer_fee_mint_bytes(mint_authority, fee_authority,
+                            supply, epoch):
+    """Exact modeled bytes of a TransferFeeConfig-only
+    mint. Pure. The 82-byte base mint, padding to 165,
+    account type 1, then the TransferFeeConfig TLV (both
+    authorities the fee authority, nothing withheld on
+    the mint itself, older and newer fees both stamped
+    with the initialization epoch): 278 bytes, no
+    PermanentDelegate tail."""
+    fee = struct.pack("<QQH", epoch, EXT_FEE_MAXIMUM,
+                      EXT_FEE_BASIS_POINTS)
+    return (behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": supply,
+                "mint_authority": mint_authority,
+                "freeze_authority": None})
+            + bytes(behavior.ACCOUNT_LEN - behavior.MINT_LEN)
+            + bytes([1])
+            + struct.pack("<HH", 1, 108)
+            + fee_authority + fee_authority
+            + struct.pack("<Q", 0)
+            + fee + fee)
+
+
+def _recover_nested_extension_leg(url, payer):
+    """Recover a funded nested ATA whose mints carry a
+    TransferFeeConfig extension, on the validator.
+
+    Setup creates two 278-byte extension mints (fee
+    config initialized before InitializeMint2, the
+    validator payer mint authority, no freeze authority)
+    and three 182-byte ATAs through the pinned programs
+    (owner ATA for the wallet, nested ATA owned by the
+    owner ATA, destination ATA for the wallet), funds
+    each with a distinct modeled balance, then runs the
+    same recover_nested_cases sequence as the
+    extension-free legs. Bytes and lamports of the
+    nested, destination, and owner ATAs, both mints, and
+    the wallet's lamports are read back after every
+    case: refusals must leave the snapshot identical,
+    and the recovery must close the nested account, add
+    its balance minus the withheld transfer fee onto the
+    destination's exact modeled bytes (withheld fee in
+    its TransferFeeAmount tail), leave the owner ATA
+    and both mints byte-identical, and move the nested
+    rent to the wallet. The fee fields are stamped with
+    the epoch read before each mint initializes, so the
+    mint byte comparison stays exact on either backend.
+    Genesis preload of the pinned Associated Token and
+    Token-2022 bytes, as in the other legs; not an
+    audit."""
+    ata_key = chain.b58decode(ATA_PROGRAM_ID)
+    token_key = chain.b58decode(
+        behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-recover-nested-extension-{name}"
+            .encode()).digest())
+
+    wallet = throwaway("wallet")
+    mallory = throwaway("mallory")
+    fee_authority = throwaway("fee-authority")
+    mint_kps = {"owner_mint": throwaway("owner-mint"),
+                "nested_mint": throwaway("nested-mint")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    send_step("fund-wallet", [payer], [(
+        system_key,
+        [(payer.pubkey, True, True),
+         (wallet.pubkey, False, True)],
+        struct.pack("<IQ", 2, 1_000_000))])
+    fee_epochs = {}
+    for role, kp in mint_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [RECOVER_EXT_MINT_LEN])
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, RECOVER_EXT_MINT_LEN)
+            + token_key)])
+        fee_epochs[role] = _rpc(
+            url, "getEpochInfo", [])["epoch"]
+        send_step(f"initialize-transfer-fee-config-{role}",
+                  [payer], [
+                      initialize_transfer_fee_config_instruction(
+                          kp.pubkey, fee_authority.pubkey,
+                          fee_authority.pubkey)])
+        send_step(f"initialize-{role}", [payer], [
+            initialize_mint2_instruction(
+                kp.pubkey, behavior.DECIMALS, payer.pubkey,
+                None, behavior.TOKEN_2022_PROGRAM_ID)])
+    owner_mint = mint_kps["owner_mint"].pubkey
+    nested_mint = mint_kps["nested_mint"].pubkey
+    owner_ata, _bump = ata_address(
+        wallet.pubkey, owner_mint,
+        behavior.TOKEN_2022_PROGRAM_ID)
+    nested, _bump = ata_address(
+        owner_ata, nested_mint,
+        behavior.TOKEN_2022_PROGRAM_ID)
+    destination, _bump = ata_address(
+        wallet.pubkey, nested_mint,
+        behavior.TOKEN_2022_PROGRAM_ID)
+    for step, address, owner, mint in (
+            ("create-owner-ata", owner_ata, wallet.pubkey,
+             owner_mint),
+            ("create-nested-ata", nested, owner_ata,
+             nested_mint),
+            ("create-destination-ata", destination,
+             wallet.pubkey, nested_mint)):
+        send_step(step, [payer], [(
+            ata_key,
+            [(payer.pubkey, True, True),
+             (address, False, True),
+             (owner, False, False),
+             (mint, False, False),
+             (system_key, False, False),
+             (token_key, False, False)],
+            b"\x00")])
+    for step, mint, dest, amount in (
+            ("mint-owner-amount", owner_mint, owner_ata,
+             RECOVER_OWNER_AMOUNT),
+            ("mint-nested-amount", nested_mint, nested,
+             RECOVER_EXT_NESTED_AMOUNT),
+            ("mint-destination-amount", nested_mint,
+             destination, RECOVER_DESTINATION_AMOUNT)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+
+    recovery_fee = extension_fee(RECOVER_EXT_NESTED_AMOUNT)
+    expected_before = {
+        "nested": extension_ata_bytes(
+            nested_mint, owner_ata,
+            RECOVER_EXT_NESTED_AMOUNT, 0),
+        "destination": extension_ata_bytes(
+            nested_mint, wallet.pubkey,
+            RECOVER_DESTINATION_AMOUNT, 0),
+        "owner_ata": extension_ata_bytes(
+            owner_mint, wallet.pubkey,
+            RECOVER_OWNER_AMOUNT, 0),
+        "owner_mint": transfer_fee_mint_bytes(
+            payer.pubkey, fee_authority.pubkey,
+            RECOVER_OWNER_AMOUNT, fee_epochs["owner_mint"]),
+        "nested_mint": transfer_fee_mint_bytes(
+            payer.pubkey, fee_authority.pubkey,
+            RECOVER_EXT_NESTED_AMOUNT
+            + RECOVER_DESTINATION_AMOUNT,
+            fee_epochs["nested_mint"]),
+    }
+    destination_after_amount = (
+        RECOVER_DESTINATION_AMOUNT
+        + RECOVER_EXT_NESTED_AMOUNT - recovery_fee)
+    expected_destination_after = extension_ata_bytes(
+        nested_mint, wallet.pubkey,
+        destination_after_amount, recovery_fee)
+    watched = {"nested": nested, "destination": destination,
+               "owner_ata": owner_ata, "wallet": wallet.pubkey,
+               "owner_mint": owner_mint,
+               "nested_mint": nested_mint}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    before = snapshot()
+    pre_state_match = all(
+        before[role][1] == expected_before[role]
+        for role in expected_before)
+    addresses = {
+        "nested": nested, "nested_mint": nested_mint,
+        "destination": destination, "owner_ata": owner_ata,
+        "owner_mint": owner_mint, "wallet": wallet.pubkey,
+        "mallory": mallory.pubkey}
+    rows = []
+    signer_kps = {"wallet": wallet, "mallory": mallory}
+    final = before
+    for label, instruction, expect_ok, reason, signer in \
+            recover_nested_cases(
+                addresses, behavior.TOKEN_2022_PROGRAM_ID):
+        signers = [payer] if signer == "none" else \
+            [payer, signer_kps[signer]]
+        sig, status = _send(url, payer, signers,
+                            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "signer": signer,
+            "unchanged": after == before,
+            "evidence": _tx_evidence(url, sig),
+        })
+        if expect_ok:
+            final = after
+    success = rows[-1]
+    cpi = success["evidence"]["cpi"]
+    nested_lamports_before = before["nested"][0]
+    wallet_delta = final["wallet"][0] - before["wallet"][0]
+    destination_after = final["destination"][1]
+    leg = {
+        "note": "pinned Associated Token and Token-2022 "
+                "bytes preloaded at their canonical ids, "
+                "as in the ATA legs; both mints carry a "
+                "TransferFeeConfig extension (no "
+                "permanent delegate, fee authority a "
+                "separate key that never signs), so the "
+                "nested account's owner is the owner ATA "
+                "(a PDA) and only RecoverNested can move "
+                "its balance in this leg. The wallet "
+                "signs every case it is named in and the "
+                "fee payer is a separate key; the ATA "
+                "program signs the transfer and close "
+                "CPIs with the owner ATA's PDA seeds, "
+                "and the transfer fee is withheld in "
+                "the destination. Withdrawing or "
+                "harvesting the withheld fee, a "
+                "destination created by the recovery "
+                "itself, a zero-balance nested account, "
+                "and other extensions are not "
+                "exercised; not an audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "account_data_len": EXT_ATA_LEN,
+        "mint_len": RECOVER_EXT_MINT_LEN,
+        "fee_basis_points": EXT_FEE_BASIS_POINTS,
+        "fee_maximum": EXT_FEE_MAXIMUM,
+        "fee_epochs": fee_epochs,
+        "extension_authority": fee_authority.address,
+        "wallet": wallet.address,
+        "wallet_signed": True,
+        "owner_mint": chain.b58encode(owner_mint),
+        "nested_mint": chain.b58encode(nested_mint),
+        "owner_ata": chain.b58encode(owner_ata),
+        "nested_ata": chain.b58encode(nested),
+        "destination_ata": chain.b58encode(destination),
+        "owner_amount": RECOVER_OWNER_AMOUNT,
+        "nested_amount": RECOVER_EXT_NESTED_AMOUNT,
+        "destination_amount_before":
+            RECOVER_DESTINATION_AMOUNT,
+        "recovery_fee": recovery_fee,
+        "destination_amount_after":
+            destination_after_amount,
+        "destination_withheld_before": 0,
+        "destination_withheld_after": recovery_fee,
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "nested_closed": final["nested"] == (0, None),
+        "nested_lamports_before": nested_lamports_before,
+        "wallet_lamports_delta": wallet_delta,
+        "destination_bytes_match":
+            destination_after == expected_destination_after,
+        "destination_decoded": behavior.decode_account(
+            destination_after) if destination_after else None,
+        "nested_tail_hex_before":
+            before["nested"][1][behavior.ACCOUNT_LEN:].hex()
+            if before["nested"][1] else None,
+        "destination_tail_hex":
+            destination_after[behavior.ACCOUNT_LEN:].hex()
+            if destination_after else None,
+        "expected_destination_tail_hex":
+            expected_destination_after[
+                behavior.ACCOUNT_LEN:].hex(),
+        "owner_ata_unchanged":
+            final["owner_ata"] == before["owner_ata"]
+            and final["owner_ata"][1]
+            == expected_before["owner_ata"],
+        "mints_unchanged":
+            final["owner_mint"] == before["owner_mint"]
+            and final["nested_mint"] == before["nested_mint"],
+        "mint_bytes_match": {
+            role: final[role][1] == expected_before[role]
+            for role in ("owner_mint", "nested_mint")},
+        "cpi_max_depth": cpi["max_depth"],
+        "cpi_inner_program_ids": cpi["inner_program_ids"],
+        "inner_instruction_count":
+            success["evidence"]["inner_instruction_count"],
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                for r in rows)
+        and all(r["unchanged"] for r in rows[:-1])
+        and not success["unchanged"]
+        and leg["nested_closed"]
+        and wallet_delta == nested_lamports_before > 0
+        and leg["destination_bytes_match"]
+        and leg["owner_ata_unchanged"]
+        and leg["mints_unchanged"]
+        and all(leg["mint_bytes_match"].values())
+        and cpi["max_depth"] == 2
+        and cpi["inner_program_ids"]
+            == [behavior.TOKEN_2022_PROGRAM_ID]
+        and leg["inner_instruction_count"] == 2)
+    return leg
+
 
 # --- pinned real Address Lookup Table leg -------------------------
 # Model of the lookup-table program's sampled surface. Table
@@ -13290,6 +13649,12 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 recover_nested_2022 = _recover_nested_leg(
                     url, payer, behavior.TOKEN_2022_PROGRAM_ID)
                 recover_nested_2022["preload"] = preload
+            if "associated_token_recover_nested_2022_extension" \
+                    in selected:
+                recover_nested_2022_extension = \
+                    _recover_nested_extension_leg(url, payer)
+                recover_nested_2022_extension["preload"] = \
+                    preload
             if "token_multisig" in selected:
                 multisig = _multisig_leg(url, payer)
                 multisig["preload"] = preload
@@ -13649,6 +14014,80 @@ def _recover_nested_leg_ok(
         and leg.get("cpi_max_depth") == 2
         and leg.get("cpi_inner_program_ids")
         == [token_program_id]
+        and leg.get("inner_instruction_count") == 2)
+
+def _recover_nested_extension_leg_ok(leg):
+    """Main-gate shape for the RecoverNested extension
+    leg. Pure. Six refusals leave every watched account
+    (both extension mints included) unchanged; the
+    recovery closes the nested 182-byte ATA, adds its
+    balance minus the withheld transfer fee onto the
+    destination's pre-existing balance with the fee in
+    its TransferFeeAmount tail, leaves the owner ATA and
+    both 278-byte mints untouched, and moves the nested
+    rent to the wallet, which signed."""
+    cases = leg.get("cases") or []
+    fee = extension_fee(RECOVER_EXT_NESTED_AMOUNT)
+    expected_tail = (
+        bytes([2]) + struct.pack("<HH", 7, 0)
+        + struct.pack("<HH", 2, 8)
+        + struct.pack("<Q", fee)).hex()
+    expected_nested_tail = (
+        bytes([2]) + struct.pack("<HH", 7, 0)
+        + struct.pack("<HH", 2, 8)
+        + struct.pack("<Q", 0)).hex()
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("wallet_signed") is True
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("account_data_len") == EXT_ATA_LEN
+        and leg.get("mint_len") == RECOVER_EXT_MINT_LEN
+        and leg.get("fee_basis_points")
+            == EXT_FEE_BASIS_POINTS
+        and leg.get("fee_maximum") == EXT_FEE_MAXIMUM
+        and leg.get("extension_authority")
+            not in (None, leg.get("wallet"))
+        and [c.get("label") for c in cases] == [
+            "recover-wrong-wallet",
+            "recover-wrong-destination",
+            "recover-wrong-owner-mint",
+            "recover-wrong-nested-mint",
+            "recover-unsigned-wallet",
+            "recover-wrong-token-program",
+            "recover-nested"]
+        and [c.get("actual_ok") for c in cases]
+        == [False, False, False, False, False, False, True]
+        and all(c.get("unchanged") for c in cases[:-1])
+        and leg.get("nested_closed")
+        and leg.get("nested_lamports_before")
+        and leg.get("wallet_lamports_delta")
+        == leg.get("nested_lamports_before")
+        and leg.get("destination_bytes_match")
+        and leg.get("owner_amount") == RECOVER_OWNER_AMOUNT
+        and leg.get("nested_amount")
+            == RECOVER_EXT_NESTED_AMOUNT
+        and leg.get("destination_amount_before")
+            == RECOVER_DESTINATION_AMOUNT
+        and leg.get("recovery_fee") == fee
+        and leg.get("destination_amount_after")
+        == RECOVER_DESTINATION_AMOUNT
+        + RECOVER_EXT_NESTED_AMOUNT - fee
+        and leg.get("destination_withheld_before") == 0
+        and leg.get("destination_withheld_after") == fee
+        and leg.get("nested_tail_hex_before")
+            == expected_nested_tail
+        and leg.get("destination_tail_hex") == expected_tail
+        and leg.get("expected_destination_tail_hex")
+            == expected_tail
+        and leg.get("owner_ata_unchanged")
+        and leg.get("mints_unchanged")
+        and leg.get("mint_bytes_match")
+            == {"owner_mint": True, "nested_mint": True}
+        and leg.get("cpi_max_depth") == 2
+        and leg.get("cpi_inner_program_ids")
+            == [behavior.TOKEN_2022_PROGRAM_ID]
         and leg.get("inner_instruction_count") == 2)
 
 
@@ -15911,6 +16350,11 @@ def _run_ok(out):
                 out.get(
                     "associated_token_recover_nested_2022")
                 or {}, token_2022),
+        "associated_token_recover_nested_2022_extension":
+            lambda: _recover_nested_extension_leg_ok(
+                out.get(
+                    "associated_token_recover_nested_2022"
+                    "_extension") or {}),
         "token_multisig": lambda: _multisig_leg_ok(
             out.get("token_multisig") or {}),
         "token_2022_multisig": lambda: _multisig_leg_ok(

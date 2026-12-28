@@ -297,6 +297,69 @@ def check_associated_token_recover_nested_2022(out):
         assert case["evidence"]["available"], case
         assert case["evidence"]["compute_units"] > 0, case
 
+def check_associated_token_recover_nested_2022_extension(out):
+    recover = out[
+        "associated_token_recover_nested_2022_extension"]
+    assert recover["preload"] == "agave genesis --bpf-program", recover
+    assert recover["all_agree"] and recover["pre_state_match"], recover
+    assert recover["wallet_signed"] is True, recover
+    assert (
+            recover["token_program_id"]
+            == "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        ), recover
+    assert (
+            recover["account_data_len"] == 182
+            and recover["mint_len"] == 278
+        ), recover
+    assert (
+            recover["fee_basis_points"] == 250
+            and recover["fee_maximum"] == 4000
+        ), recover
+    assert recover["extension_authority"] != recover["wallet"], recover
+    assert (
+            [c["label"] for c in recover["cases"]] == ["recover-wrong-wallet",
+            "recover-wrong-destination", "recover-wrong-owner-mint",
+            "recover-wrong-nested-mint", "recover-unsigned-wallet",
+            "recover-wrong-token-program", "recover-nested"]
+        ), recover
+    assert (
+            [c["actual_ok"] for c in recover["cases"]] == [False, False, False,
+            False, False, False, True]
+        ), recover
+    assert all(c["unchanged"] for c in recover["cases"][:-1]), recover
+    assert recover["nested_closed"], recover
+    assert (
+            recover["wallet_lamports_delta"] == recover[
+            "nested_lamports_before"] > 0
+        ), recover
+    assert recover["destination_bytes_match"], recover
+    assert recover["destination_amount_before"] == 7, recover
+    assert recover["nested_amount"] == 100003, recover
+    assert recover["recovery_fee"] == 2501, recover
+    assert recover["destination_amount_after"] == 97509, recover
+    assert recover["destination_withheld_before"] == 0, recover
+    assert recover["destination_withheld_after"] == 2501, recover
+    assert recover["destination_decoded"]["amount"] == 97509, recover
+    assert (
+            recover["destination_tail_hex"] == recover[
+            "expected_destination_tail_hex"]
+        ), recover
+    assert recover["owner_ata_unchanged"], recover
+    assert recover["mints_unchanged"], recover
+    assert (
+            recover["mint_bytes_match"] == {"owner_mint": True,
+            "nested_mint": True}
+        ), recover
+    assert recover["cpi_max_depth"] == 2, recover
+    assert (
+            recover["cpi_inner_program_ids"] == [
+            "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"]
+        ), recover
+    assert recover["inner_instruction_count"] == 2, recover
+    for case in recover["cases"]:
+        assert case["evidence"]["available"], case
+        assert case["evidence"]["compute_units"] > 0, case
+
 
 def check_token_multisig(out):
     multisig = out["token_multisig"]
@@ -2207,6 +2270,8 @@ SECTION_CHECKS = {
     "associated_token_2022": check_associated_token_2022,
     "associated_token_recover_nested": check_associated_token_recover_nested,
     "associated_token_recover_nested_2022": check_associated_token_recover_nested_2022,
+    "associated_token_recover_nested_2022_extension":
+        check_associated_token_recover_nested_2022_extension,
     "token_multisig": check_token_multisig,
     "token_2022_multisig": check_token_2022_multisig,
     "token_multisig_authority": check_token_multisig_authority,
