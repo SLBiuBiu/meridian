@@ -8012,6 +8012,448 @@ theorem serEntry_of_deserialize {bs : List Nat}
   rw [hlen, serializeInput_length, hprog]
   omega
 
+/- Entrypoint-slice correspondence: the serialized-entry
+   correspondence above composed with the progOfSlice
+   entrypoint slice and arbitrary checkpoint chains.
+   traceFuel_congr is the trace counterpart of the
+   runFuel_congr restriction lemma, and
+   runFuel_running_preserves carries a step-preserved
+   slice-agreement invariant to a checkpoint boundary.
+   serEntry_slice_execution / serEntry_slice_checkpoint /
+   serEntry_of_deserialize_slice then state that, under
+   that invariant taken as a hypothesis, slice execution
+   from the serialized entry state equals the
+   whole-program semantics execution in outcome and
+   trace at every fuel and across a checkpoint chain.
+   The invariant is not proved for a concrete ELF slice
+   or any input, unvisited does not mean unreachable,
+   and whole-program equivalence is not proved.
+   proof/sbpf_entrypoint_slice.py kernel-decides the
+   census over eighty executions. -/
+
+/-- Trace counterpart of `runFuel_congr`: two programs
+    agreeing at every pc of every `P` state, with `P`
+    preserved by running steps of `p`, generate the
+    identical pc trace for any fuel from a `P` state.
+    Outcome agreement alone would leave the traces free
+    to differ; this is the statement a slice execution
+    needs to inherit the whole program's trace. -/
+theorem traceFuel_congr {p q : Prog} (P : State → Prop)
+    (htext : p.textOffset = q.textOffset)
+    (himage : p.imageLen = q.imageLen)
+    (hlen : p.textLen = q.textLen)
+    (hagree : ∀ s, P s →
+      p.insnAt s.pc = q.insnAt s.pc
+        ∧ p.syscallAt s.pc = q.syscallAt s.pc)
+    (hpres : ∀ s, P s → ∀ s',
+      step p s = .running s' → P s') :
+    ∀ (n : Nat) (s : State), P s →
+      traceFuel p n s = traceFuel q n s := by
+  intro n
+  induction n with
+  | zero => intro s _; rfl
+  | succ n ih =>
+      intro s hs
+      have hstep : step p s = step q s :=
+        step_congr (hagree s hs).1 (hagree s hs).2
+          htext himage hlen
+      rw [traceFuel_succ, traceFuel_succ, hstep]
+      cases hq : step q s with
+      | running s' =>
+          simp [ih s' (hpres s hs s' (by rw [hstep]; exact hq))]
+      | halted r0 s' => rfl
+      | fault f s' => rfl
+
+/-- A predicate preserved by every running step is still
+    true at the end of any fuel-bounded run that ends
+    running: the invariant a checkpoint boundary needs
+    before a continuation can be stated under it. -/
+theorem runFuel_running_preserves {p : Prog}
+    (P : State → Prop)
+    (hpres : ∀ s, P s → ∀ s',
+      step p s = .running s' → P s') :
+    ∀ (n : Nat) (s s' : State), P s →
+      runFuel p n s = .running s' → P s' := by
+  intro n
+  induction n with
+  | zero =>
+      intro s s' hs hrun
+      have : s' = s := by
+        injection hrun with h
+        exact h.symm
+      rw [this]; exact hs
+  | succ n ih =>
+      intro s s' hs hrun
+      have h' : (match step p s with
+          | .running s'' => runFuel p n s''
+          | o => o) = .running s' := hrun
+      cases hstep : step p s with
+      | running s'' =>
+          rw [hstep] at h'
+          exact ih s'' s' (hpres s hs s'' hstep) h'
+      | halted r0 s'' => rw [hstep] at h'; simp at h'
+      | fault f s'' => rw [hstep] at h'; simp at h'
+
+/-- Entrypoint-slice correspondence for a serialized
+    entry, composing the serialized-entry simulation
+    with the slice restriction lemma. The slice is a
+    `progOfSlice` over raw slots (the entrypoint slice
+    shape: slots from a base pc, syscall sites by
+    absolute pc) with the fast program's geometry; `P`
+    is the slice-agreement invariant (the slice decodes
+    the whole text and binds the same syscalls at every
+    `P` pc, and whole-program running steps preserve
+    `P`), and the serialized entry state satisfies `P`.
+    Then at every fuel the slice execution from the
+    serialized entry state is exactly the whole-program
+    semantics execution -- same outcome, same pc trace
+    -- the fast execution from the fast serialized entry
+    state is related to the slice outcome with the
+    slice trace, and the buffer deserializes to exactly
+    the serialized triple. The hypotheses are the
+    content: nothing here proves `P` for a concrete ELF
+    slice or any input, and a slice execution that
+    steps outside `P` is not covered. -/
+theorem serEntry_slice_execution {fp : FProg}
+    {imageLen entryPc basePc : Nat}
+    {slots : List (List Nat)}
+    {syscalls : List (Nat × Syscall)}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (P : State → Prop)
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hentry : P (serAbsEntry imageLen entryPc entries
+      ix prog))
+    (hagree : ∀ s, P s →
+      (absProg fp).insnAt s.pc
+        = (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen).insnAt
+            s.pc
+        ∧ (absProg fp).syscallAt s.pc
+          = (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen
+              fp.textLen).syscallAt s.pc)
+    (hpres : ∀ s, P s → ∀ s',
+      step (absProg fp) s = .running s' → P s') :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ ∀ n : Nat,
+          runFuel (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+            = runFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog)
+          ∧ traceFuel (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+            = traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog)
+          ∧ AbsOutcomeSim
+              (runFastTraceFuel fp n
+                (serFastEntry imageLen entryPc entries ix
+                  prog)).1
+              (runFuel (progOfSlice basePc slots syscalls
+                  fp.textOffset fp.imageLen fp.textLen) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog))
+          ∧ (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).2
+            = traceFuel (progOfSlice basePc slots
+                syscalls fp.textOffset fp.imageLen
+                fp.textLen) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog) := by
+  have hrun : ∀ n : Nat,
+      runFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix prog)
+        = runFuel (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog) :=
+    fun n => runFuel_congr (p := absProg fp)
+      (q := progOfSlice basePc slots syscalls
+        fp.textOffset fp.imageLen fp.textLen) P rfl rfl
+      rfl hagree hpres n
+      _ hentry
+  have htrace : ∀ n : Nat,
+      traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix prog)
+        = traceFuel (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog) :=
+    fun n => traceFuel_congr (p := absProg fp)
+      (q := progOfSlice basePc slots syscalls
+        fp.textOffset fp.imageLen fp.textLen) P rfl rfl
+      rfl hagree hpres n
+      _ hentry
+  obtain ⟨hdeser, hwhole⟩ :=
+    serEntry_execution_absSim hbound hWF hcount hix hprog
+  refine ⟨hdeser, fun n => ?_⟩
+  obtain ⟨hout, hftrace⟩ := hwhole n
+  exact ⟨(hrun n).symm, (htrace n).symm,
+    by rw [← hrun n]; exact hout,
+    by rw [hftrace, htrace n]⟩
+
+/-- Checkpoint form of the entrypoint-slice
+    correspondence: an arbitrary fast checkpoint chain
+    from the fast serialized entry state (the chunked
+    kernel decide shape) transfers to the slice. The
+    slice execution over the chain's total fuel ends
+    running in the abstraction of the chain end, the
+    slice-agreement invariant still holds there, the
+    first `ms.sum` pcs of any longer slice trace are
+    exactly the chain-length slice trace, and every
+    continuation under the slice is the continuation
+    from the chain end under the slice, related to the
+    fast whole execution with identical traces. This
+    composes the serialized-entry checkpoint transfer
+    with the slice restriction on both sides of the
+    boundary; the boundary invariant is what licenses
+    the continuation half. -/
+theorem serEntry_slice_checkpoint {fp : FProg}
+    {imageLen entryPc basePc : Nat}
+    {slots : List (List Nat)}
+    {syscalls : List (Nat × Syscall)}
+    {entries : List SerEntry} {ix prog : List Nat}
+    {send : FState} {ms : List Nat}
+    (P : State → Prop)
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hentry : P (serAbsEntry imageLen entryPc entries
+      ix prog))
+    (hagree : ∀ s, P s →
+      (absProg fp).insnAt s.pc
+        = (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen).insnAt
+            s.pc
+        ∧ (absProg fp).syscallAt s.pc
+          = (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen
+              fp.textLen).syscallAt s.pc)
+    (hpres : ∀ s, P s → ∀ s',
+      step (absProg fp) s = .running s' → P s')
+    (hchain : RunningCheckpoints fp
+      (serFastEntry imageLen entryPc entries ix prog)
+      ms send) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ AbsSim send (absState send)
+      ∧ runFuel (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen) ms.sum
+            (serAbsEntry imageLen entryPc entries ix
+              prog)
+          = .running (absState send)
+      ∧ P (absState send)
+      ∧ (traceFuel (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen) ms.sum
+            (serAbsEntry imageLen entryPc entries ix
+              prog)).length = ms.sum
+      ∧ ∀ k : Nat,
+          runFuel (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen fp.textLen)
+              (ms.sum + k)
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+            = runFuel (progOfSlice basePc slots syscalls
+                fp.textOffset fp.imageLen fp.textLen) k
+                (absState send)
+          ∧ traceFuel (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen fp.textLen)
+              (ms.sum + k)
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+            = traceFuel (progOfSlice basePc slots
+                syscalls fp.textOffset fp.imageLen
+                fp.textLen) ms.sum
+                (serAbsEntry imageLen entryPc entries ix
+                  prog)
+              ++ traceFuel (progOfSlice basePc slots
+                  syscalls fp.textOffset fp.imageLen
+                  fp.textLen) k (absState send)
+          ∧ (traceFuel (progOfSlice basePc slots
+              syscalls fp.textOffset fp.imageLen
+              fp.textLen) (ms.sum + k)
+              (serAbsEntry imageLen entryPc entries ix
+                prog)).take ms.sum
+            = traceFuel (progOfSlice basePc slots
+                syscalls fp.textOffset fp.imageLen
+                fp.textLen) ms.sum
+                (serAbsEntry imageLen entryPc entries ix
+                  prog)
+          ∧ AbsOutcomeSim
+              (runFastTraceFuel fp (ms.sum + k)
+                (serFastEntry imageLen entryPc entries ix
+                  prog)).1
+              (runFuel (progOfSlice basePc slots syscalls
+                  fp.textOffset fp.imageLen fp.textLen)
+                  (ms.sum + k)
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog))
+          ∧ (runFastTraceFuel fp (ms.sum + k)
+              (serFastEntry imageLen entryPc entries ix
+                prog)).2
+            = traceFuel (progOfSlice basePc slots
+                syscalls fp.textOffset fp.imageLen
+                fp.textLen) (ms.sum + k)
+                (serAbsEntry imageLen entryPc entries ix
+                  prog) := by
+  obtain ⟨hdeser, hsend, hrunEnd, hlen, hwhole⟩ :=
+    serEntry_checkpoint_absSim hbound hWF hcount hix
+      hprog hchain
+  have hPsend : P (absState send) :=
+    runFuel_running_preserves P hpres ms.sum _ _
+      hentry hrunEnd
+  have hcongr : ∀ (n : Nat) (s : State), P s →
+      runFuel (absProg fp) n s
+        = runFuel (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen) n s :=
+    fun n s hs => runFuel_congr (p := absProg fp)
+      (q := progOfSlice basePc slots syscalls
+        fp.textOffset fp.imageLen fp.textLen) P rfl rfl
+      rfl hagree hpres n s hs
+  have hsliceEnd :
+      runFuel (progOfSlice basePc slots syscalls
+          fp.textOffset fp.imageLen fp.textLen) ms.sum
+          (serAbsEntry imageLen entryPc entries ix prog)
+        = .running (absState send) := by
+    rw [← hcongr ms.sum _ hentry]; exact hrunEnd
+  have hsliceLen :
+      (traceFuel (progOfSlice basePc slots syscalls
+          fp.textOffset fp.imageLen fp.textLen) ms.sum
+          (serAbsEntry imageLen entryPc entries ix
+            prog)).length = ms.sum := by
+    have h := traceFuel_congr (p := absProg fp)
+      (q := progOfSlice basePc slots syscalls
+        fp.textOffset fp.imageLen fp.textLen) P rfl rfl
+      rfl hagree hpres ms.sum _ hentry
+    rw [← h]; exact hlen
+  refine ⟨hdeser, hsend, hsliceEnd, hPsend, hsliceLen,
+    fun k => ?_⟩
+  obtain ⟨hout, hftrace, hdecomp⟩ := hwhole k
+  have hcont :
+      runFuel (progOfSlice basePc slots syscalls
+          fp.textOffset fp.imageLen fp.textLen)
+          (ms.sum + k)
+          (serAbsEntry imageLen entryPc entries ix prog)
+        = runFuel (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen) k
+            (absState send) := by
+    rw [← hcongr (ms.sum + k) _ hentry, hdecomp,
+      hcongr k _ hPsend]
+  have htraceSplit :
+      traceFuel (progOfSlice basePc slots syscalls
+          fp.textOffset fp.imageLen fp.textLen)
+          (ms.sum + k)
+          (serAbsEntry imageLen entryPc entries ix prog)
+        = traceFuel (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen) ms.sum
+            (serAbsEntry imageLen entryPc entries ix
+              prog)
+          ++ traceFuel (progOfSlice basePc slots
+              syscalls fp.textOffset fp.imageLen
+              fp.textLen) k (absState send) :=
+    traceFuel_append_running _ ms.sum k _ _ hsliceEnd
+  have htake :
+      (traceFuel (progOfSlice basePc slots syscalls
+          fp.textOffset fp.imageLen fp.textLen)
+          (ms.sum + k)
+          (serAbsEntry imageLen entryPc entries ix
+            prog)).take ms.sum
+        = traceFuel (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen) ms.sum
+            (serAbsEntry imageLen entryPc entries ix
+              prog) := by
+    rw [htraceSplit, List.take_left' hsliceLen]
+  have hwholeSlice := (serEntry_slice_execution P
+    hbound hWF hcount hix hprog hentry hagree
+    hpres).2 (ms.sum + k)
+  exact ⟨hcont, htraceSplit, htake,
+    hwholeSlice.2.2.1, hwholeSlice.2.2.2⟩
+
+/-- Buffer form: a byte buffer that deserializes to a
+    triple, executed from its re-serialized entry
+    states, is the entrypoint-slice execution at every
+    fuel under the same slice-agreement invariant, with
+    the buffer length equal to the re-serialization
+    length. Not byte identity on the buffer (pad and
+    realloc bytes unchecked, flags nonzero-is-true),
+    and the invariant is a hypothesis, not proved for
+    a concrete slice. -/
+theorem serEntry_of_deserialize_slice {fp : FProg}
+    {imageLen entryPc basePc : Nat}
+    {slots : List (List Nat)}
+    {syscalls : List (Nat × Syscall)}
+    {bs : List Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (P : State → Prop)
+    (hbytes : ∀ b ∈ bs, b < 256)
+    (h : deserializeInput bs = some (entries, ix, prog))
+    (hbound : fDstBoundOk fp = true)
+    (hentry : P (serAbsEntry imageLen entryPc entries
+      ix prog))
+    (hagree : ∀ s, P s →
+      (absProg fp).insnAt s.pc
+        = (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen).insnAt
+            s.pc
+        ∧ (absProg fp).syscallAt s.pc
+          = (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen
+              fp.textLen).syscallAt s.pc)
+    (hpres : ∀ s, P s → ∀ s',
+      step (absProg fp) s = .running s' → P s') :
+    SerEntriesWF 0 entries
+      ∧ bs.length
+          = (serializeInput entries ix prog).length
+      ∧ ∀ n : Nat,
+          runFuel (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+            = runFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog)
+          ∧ traceFuel (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+            = traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog)
+          ∧ AbsOutcomeSim
+              (runFastTraceFuel fp n
+                (serFastEntry imageLen entryPc entries ix
+                  prog)).1
+              (runFuel (progOfSlice basePc slots syscalls
+                  fp.textOffset fp.imageLen fp.textLen) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog))
+          ∧ (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).2
+            = traceFuel (progOfSlice basePc slots
+                syscalls fp.textOffset fp.imageLen
+                fp.textLen) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog) := by
+  obtain ⟨hWF, hprog, hcount, hix, hlen, -, -⟩ :=
+    serEntry_of_deserialize hbytes h
+  exact ⟨hWF, hlen,
+    (serEntry_slice_execution P hbound hWF hcount hix
+      hprog hentry hagree hpres).2⟩
+
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
 -- decide it; they pin the semantics to the interpreter's
