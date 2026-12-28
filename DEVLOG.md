@@ -1352,3 +1352,37 @@ reply, georgijecerovic45 fork clean (HEAD unchanged c701f11,
 v0 lookup doc only, no releases, no token/coin signals, no
 upstream PR yet).
 822 tests.
+
+## 2026-12-28 iteration 37
+Validator: mint-authority rotation/clearing multisig legs, both
+token programs, 44 cases each, exact modeled bytes/lamports,
+refusals unchanged; rotate multisig to multisig to plain key
+and back, clear to none caps supply irreversibly (MintTo and
+SetAuthority type 0 refused after clear), freeze control
+survives clear, Token-2022 extension tail undisturbed, stale
+COption pubkey bytes remain under SPL Token and are zeroed
+under Token-2022; filtered local Surfpool run passed, Agave
+shard CI is the ship gate. Bridge: trace/log correspondence
+proved in Lean under serialized entry (fast, whole-program,
+direct-entry and slice traces and sol_log sequences identical
+at every fuel, slice under stated hypothesis P, buffer form
+only for byte-for-byte serializeInput buffers), census
+3,358/7,024 instruction starts (47.8%) over 86 kernel-decided
+Memo executions, conditional jumps 148 both-successors of
+629, three new executions kernel decided flipping one-sided
+jumps, no new site or abort site found, opcode 0xaf and 65
+of 67 abort sites still unvisited, equivalence not proved,
+unvisited is not unreachable. Receipt: Drift Vaults fortieth,
+ID verified official Drift vaults SDK, off-curve PDA
+authority, verified build record predates deployment so it
+does not cover current bytes, canonical IDL/security
+metadata absent, behavior unchecked, verified fresh, not an
+audit; Drift core protocol suspension after the April 2026
+exploit labelled, receipt pins vaults program bytes only.
+Outreach: 0 stars, 2 forks, starter issues unclaimed, Up For
+Grabs merged, awesome-formal-verification closed, other
+awesome PRs open, quantum-escrow trial no reply,
+georgijecerovic45 fork clean (HEAD unchanged c701f11, v0
+lookup doc only, no releases, no token/coin signals, no
+upstream PR yet).
+837 tests.
