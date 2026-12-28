@@ -8715,6 +8715,431 @@ theorem serEntry_slice_outcome_class {fp : FProg}
       hprog hentry hagree hpres).2 n
   exact ⟨absOutcomeSim_class hsim, by rw [hslice]⟩
 
+/- Trace/log correspondence under serialized entry: the
+   pc trace (traceFuel / the fast trace) and the sol_log_
+   sequence (the outcome state's logs, in order) of an
+   execution from a well-formed serialized entry are the
+   same object in every layer the earlier legs relate --
+   fast, whole-program semantics, entrypoint slice under
+   its slice-agreement invariant, and the direct entry
+   state built over the serialized buffer -- and a
+   sol_log_ call site inside such an execution appends
+   exactly its r1/r2 snapshot (readable) or faults
+   unmappedRead in place appending nothing (unreadable),
+   with the trace continuing past the log pc exactly in
+   the readable case. This composes
+   serEntry_execution_absSim / serEntry_slice_execution
+   with the sol_log_ characterization
+   (step_log_call_ok / step_log_call_unmapped /
+   runFuel_log_ok_succ / runFuel_log_unmapped_terminal).
+   The buffer form needs the stronger hypothesis stated
+   there exactly: the buffer IS the serialization, not
+   merely a buffer that deserializes to the same triple
+   (pad / realloc bytes are unchecked by the parser, so
+   a merely-deserializing buffer can differ in bytes an
+   execution reads). Correspondence of traces and log
+   sequences between Lean layers is not model-to-ELF
+   equivalence, unvisited does not mean unreachable, and
+   no theorem here states which pcs or log lines any
+   concrete input produces.
+   proof/sbpf_trace_log.py kernel-decides the census
+   over eighty-six executions. -/
+
+/-- The sol_log_ sequence of a semantics outcome: the
+    final state's logs, in append order, whatever the
+    outcome class. -/
+def outcomeLogs : Outcome → List (List Nat)
+  | .running s => s.logs
+  | .halted _ s => s.logs
+  | .fault _ s => s.logs
+
+/-- The sol_log_ sequence of a fast outcome, same
+    reading. -/
+def fOutcomeLogs : FOutcome → List (List Nat)
+  | .running s => s.logs
+  | .halted _ s => s.logs
+  | .fault _ s => s.logs
+
+/-- Abstraction preserves the log sequence exactly. -/
+theorem outcomeLogs_absOutcome (o : FOutcome) :
+    outcomeLogs (absOutcome o) = fOutcomeLogs o := by
+  cases o <;> rfl
+
+/-- Related outcomes have identical log sequences: the
+    simulation never relates executions that logged
+    different lines, in any outcome class. Composes
+    `absOutcomeSim_iff` with `outcomeLogs_absOutcome`,
+    as `absOutcomeSim_class` does for the class. -/
+theorem absOutcomeSim_logs {o : FOutcome} {a : Outcome}
+    (h : AbsOutcomeSim o a) :
+    fOutcomeLogs o = outcomeLogs a := by
+  obtain ⟨rfl, -⟩ := absOutcomeSim_iff.mp h
+  exact (outcomeLogs_absOutcome o).symm
+
+/-- Trace/log dichotomy at a sol_log_ call site, any
+    continuation fuel: either the r1/r2 range is
+    readable and the step appends exactly the snapshot
+    `readList s.mem (s.regs 1) (s.regs 2)` (length r2)
+    after the existing logs, continues at pc + 1, and
+    every `n + 1`-fuel run / trace from `s` is the
+    `n`-fuel run from the post-log state with the log
+    pc prepended to its trace; or the range is
+    unreadable and every positive-fuel run faults
+    `unmappedRead` in exactly `s` -- log sequence
+    unchanged, nothing appended -- with trace exactly
+    the log pc. No third shape: a log line in the
+    sequence is always a readable snapshot appended at
+    a pc the trace visited, and an unreadable log call
+    ends both trace and sequence there. -/
+theorem traceFuel_log_call_cases {prog : Prog}
+    {s : State} {imm : Int}
+    (hinsn : prog.insnAt s.pc = some (.callImm imm))
+    (hsys : prog.syscallAt s.pc = some .log) :
+    (∃ s', step prog s = .running s'
+        ∧ s'.logs = s.logs
+            ++ [readList s.mem (s.regs 1) (s.regs 2)]
+        ∧ (readList s.mem (s.regs 1) (s.regs 2)).length
+            = s.regs 2
+        ∧ s'.pc = s.pc + 1
+        ∧ ∀ n : Nat,
+            runFuel prog (n + 1) s = runFuel prog n s'
+            ∧ traceFuel prog (n + 1) s
+                = s.pc :: traceFuel prog n s')
+      ∨ (∀ n : Nat,
+          runFuel prog (n + 1) s
+            = .fault (.unmappedRead (s.regs 1)
+                (s.regs 2)) s
+          ∧ traceFuel prog (n + 1) s = [s.pc]
+          ∧ outcomeLogs (runFuel prog (n + 1) s)
+              = s.logs) := by
+  cases h : accessOk s.regions (s.regs 1) (s.regs 2)
+      false with
+  | true =>
+      obtain ⟨s', hstep, hlogs, hpc, -, -⟩ :=
+        runFuel_log_ok_succ hinsn hsys h 0
+      refine Or.inl ⟨s', hstep, hlogs,
+        readList_length _ _ _, hpc, fun n => ?_⟩
+      obtain ⟨s'', hstep'', -, -, hrun, htrace⟩ :=
+        runFuel_log_ok_succ hinsn hsys h n
+      have hss : s'' = s' := by
+        rw [hstep] at hstep''
+        injection hstep'' with ht'
+        exact ht'.symm
+      rw [hss] at hrun htrace
+      exact ⟨hrun, htrace⟩
+  | false =>
+      refine Or.inr fun n => ?_
+      obtain ⟨hrun, htrace⟩ :=
+        runFuel_log_unmapped_terminal hinsn hsys h n
+      exact ⟨hrun, htrace, by rw [hrun]; rfl⟩
+
+/-- Trace/log correspondence for a well-formed
+    serialized entry, fast against whole-program
+    semantics against the direct entry state: under the
+    destination bound, with `SerEntriesWF 0 entries`,
+    the count / instruction lengths below 2^64 and a
+    32-byte program id, the serialized buffer
+    deserializes to exactly the serialized triple and
+    at every fuel the fast execution from the fast
+    serialized entry state, the semantics execution
+    from the semantics serialized entry state, and the
+    semantics execution from the direct entry state
+    (`initState` over the serialized buffer in input
+    memory, at the entry pc) have identical pc traces
+    and identical sol_log_ sequences. A kernel decide
+    pinning the fast trace and logs therefore pins the
+    trace and log sequence of the execution over the
+    serialized buffer itself, at the fuel decided.
+    Composes `serEntry_execution_absSim` with
+    `absOutcomeSim_logs`; the direct-entry equality is
+    the definition of `serAbsEntry`, stated so the
+    buffer form below has its exact target. -/
+theorem serEntry_trace_log_correspondence {fp : FProg}
+    {imageLen entryPc : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ ∀ n : Nat,
+          (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).2
+            = traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+          ∧ fOutcomeLogs
+              (runFastTraceFuel fp n
+                (serFastEntry imageLen entryPc entries
+                  ix prog)).1
+            = outcomeLogs
+                (runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog))
+          ∧ traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+            = traceFuel (absProg fp) n
+                { initState imageLen
+                    (serializeInput entries ix
+                      prog).length
+                    (listMem inputBase
+                      (serializeInput entries ix prog))
+                  with pc := entryPc }
+          ∧ outcomeLogs
+                (runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog))
+            = outcomeLogs
+                (runFuel (absProg fp) n
+                  { initState imageLen
+                      (serializeInput entries ix
+                        prog).length
+                      (listMem inputBase
+                        (serializeInput entries ix
+                          prog))
+                    with pc := entryPc }) := by
+  obtain ⟨hdeser, hwhole⟩ :=
+    serEntry_execution_absSim hbound hWF hcount hix hprog
+  refine ⟨hdeser, fun n => ?_⟩
+  obtain ⟨hout, htrace⟩ := hwhole n
+  exact ⟨htrace, absOutcomeSim_logs hout, rfl, rfl⟩
+
+/-- Trace/log correspondence across the entrypoint
+    slice: under the same slice-agreement invariant `P`
+    as `serEntry_slice_execution` (a hypothesis, not
+    proved for a concrete slice), at every fuel the
+    fast execution from the fast serialized entry
+    state, the slice execution and the whole-program
+    semantics execution from the serialized entry state
+    have identical pc traces and identical sol_log_
+    sequences, and the buffer deserializes to exactly
+    the serialized triple. The log sequence a chunked
+    kernel decide pins on the fast layer is therefore
+    the slice's and the whole program's log sequence
+    over the serialized buffer, under `P`; `P` itself
+    is not discharged here. -/
+theorem serEntry_slice_trace_log_correspondence
+    {fp : FProg}
+    {imageLen entryPc basePc : Nat}
+    {slots : List (List Nat)}
+    {syscalls : List (Nat × Syscall)}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (P : State → Prop)
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hentry : P (serAbsEntry imageLen entryPc entries
+      ix prog))
+    (hagree : ∀ s, P s →
+      (absProg fp).insnAt s.pc
+        = (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen).insnAt
+            s.pc
+        ∧ (absProg fp).syscallAt s.pc
+          = (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen
+              fp.textLen).syscallAt s.pc)
+    (hpres : ∀ s, P s → ∀ s',
+      step (absProg fp) s = .running s' → P s') :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ ∀ n : Nat,
+          (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).2
+            = traceFuel
+                (progOfSlice basePc slots syscalls
+                  fp.textOffset fp.imageLen fp.textLen)
+                n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+          ∧ traceFuel
+                (progOfSlice basePc slots syscalls
+                  fp.textOffset fp.imageLen fp.textLen)
+                n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+            = traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+          ∧ fOutcomeLogs
+              (runFastTraceFuel fp n
+                (serFastEntry imageLen entryPc entries
+                  ix prog)).1
+            = outcomeLogs
+                (runFuel
+                  (progOfSlice basePc slots syscalls
+                    fp.textOffset fp.imageLen
+                    fp.textLen) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog))
+          ∧ outcomeLogs
+                (runFuel
+                  (progOfSlice basePc slots syscalls
+                    fp.textOffset fp.imageLen
+                    fp.textLen) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog))
+            = outcomeLogs
+                (runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)) := by
+  obtain ⟨hdeser, hwhole⟩ :=
+    serEntry_slice_execution P hbound hWF hcount hix
+      hprog hentry hagree hpres
+  refine ⟨hdeser, fun n => ?_⟩
+  obtain ⟨hrun, htrace, hsim, hftrace⟩ := hwhole n
+  exact ⟨hftrace, htrace, absOutcomeSim_logs hsim,
+    by rw [hrun]⟩
+
+/-- Buffer form, with the stronger hypothesis stated
+    exactly: if a byte buffer `bs` deserializes to
+    `(entries, ix, prog)` AND `bs` is byte-for-byte the
+    serialization `serializeInput entries ix prog`,
+    then at every fuel the execution from the direct
+    entry state over `bs` in input memory has the same
+    pc trace and the same sol_log_ sequence as the
+    fast execution from the fast serialized entry
+    state (under the destination bound), and the
+    entries are well-formed with a 32-byte program id.
+    The byte-identity hypothesis cannot be weakened to
+    deserialization alone: the parser does not check
+    pad / realloc bytes and reads flag bytes as
+    nonzero-is-true (`serEntry_of_deserialize`), so a
+    buffer that merely deserializes to the same triple
+    may carry different bytes at offsets an execution
+    reads, and its trace / log sequence is not claimed
+    here. -/
+theorem serEntry_of_buffer_trace_log {fp : FProg}
+    {imageLen entryPc : Nat}
+    {bs : List Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbytes : ∀ b ∈ bs, b < 256)
+    (h : deserializeInput bs = some (entries, ix, prog))
+    (hbs : bs = serializeInput entries ix prog)
+    (hbound : fDstBoundOk fp = true) :
+    SerEntriesWF 0 entries
+      ∧ prog.length = 32
+      ∧ ∀ n : Nat,
+          traceFuel (absProg fp) n
+              { initState imageLen bs.length
+                  (listMem inputBase bs)
+                with pc := entryPc }
+            = (runFastTraceFuel fp n
+                (serFastEntry imageLen entryPc entries
+                  ix prog)).2
+          ∧ outcomeLogs
+                (runFuel (absProg fp) n
+                  { initState imageLen bs.length
+                      (listMem inputBase bs)
+                    with pc := entryPc })
+            = fOutcomeLogs
+                (runFastTraceFuel fp n
+                  (serFastEntry imageLen entryPc entries
+                    ix prog)).1 := by
+  obtain ⟨hWF, hprog, hcount, hix, -, -, -⟩ :=
+    serEntry_of_deserialize hbytes h
+  obtain ⟨-, hcorr⟩ :=
+    serEntry_trace_log_correspondence hbound hWF
+      hcount hix hprog
+  refine ⟨hWF, hprog, fun n => ?_⟩
+  obtain ⟨htrace, hlogs, hdirect, hdirectLogs⟩ :=
+    hcorr n
+  subst hbs
+  exact ⟨by rw [← hdirect, ← htrace],
+    by rw [← hdirectLogs, ← hlogs]⟩
+
+/-- Checkpoint form of the trace/log correspondence:
+    an arbitrary fast checkpoint chain from the fast
+    serialized entry state (the chunked kernel decide
+    shape) ends at a boundary whose log sequence is
+    exactly the slice execution's log sequence over the
+    chain fuel, the first `ms.sum` pcs of any longer
+    slice trace are the chain-fuel slice trace, and
+    every continuation's slice log sequence is the fast
+    whole execution's log sequence -- so the logs a
+    chunked decide pins chunk by chunk are the logs of
+    the unsegmented slice / whole execution over the
+    serialized buffer, under the slice-agreement
+    invariant `P` of `serEntry_slice_checkpoint`, which
+    stays a hypothesis. -/
+theorem serEntry_slice_checkpoint_trace_log
+    {fp : FProg}
+    {imageLen entryPc basePc : Nat}
+    {slots : List (List Nat)}
+    {syscalls : List (Nat × Syscall)}
+    {entries : List SerEntry} {ix prog : List Nat}
+    {send : FState} {ms : List Nat}
+    (P : State → Prop)
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hentry : P (serAbsEntry imageLen entryPc entries
+      ix prog))
+    (hagree : ∀ s, P s →
+      (absProg fp).insnAt s.pc
+        = (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen).insnAt
+            s.pc
+        ∧ (absProg fp).syscallAt s.pc
+          = (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen
+              fp.textLen).syscallAt s.pc)
+    (hpres : ∀ s, P s → ∀ s',
+      step (absProg fp) s = .running s' → P s')
+    (hchain : RunningCheckpoints fp
+      (serFastEntry imageLen entryPc entries ix prog)
+      ms send) :
+    outcomeLogs
+        (runFuel
+          (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen) ms.sum
+          (serAbsEntry imageLen entryPc entries ix
+            prog))
+      = send.logs
+      ∧ ∀ k : Nat,
+          (traceFuel
+              (progOfSlice basePc slots syscalls
+                fp.textOffset fp.imageLen fp.textLen)
+              (ms.sum + k)
+              (serAbsEntry imageLen entryPc entries
+                ix prog)).take ms.sum
+            = traceFuel
+                (progOfSlice basePc slots syscalls
+                  fp.textOffset fp.imageLen
+                  fp.textLen) ms.sum
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+          ∧ outcomeLogs
+                (runFuel
+                  (progOfSlice basePc slots syscalls
+                    fp.textOffset fp.imageLen
+                    fp.textLen) (ms.sum + k)
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog))
+            = fOutcomeLogs
+                (runFastTraceFuel fp (ms.sum + k)
+                  (serFastEntry imageLen entryPc entries
+                    ix prog)).1 := by
+  obtain ⟨-, -, hsliceEnd, -, -, hcont⟩ :=
+    serEntry_slice_checkpoint P hbound hWF hcount hix
+      hprog hentry hagree hpres hchain
+  obtain ⟨-, hcorr⟩ :=
+    serEntry_slice_trace_log_correspondence P hbound
+      hWF hcount hix hprog hentry hagree hpres
+  refine ⟨by rw [hsliceEnd]; rfl, fun k => ?_⟩
+  obtain ⟨-, -, htake, -, -⟩ := hcont k
+  obtain ⟨-, -, hlogs, -⟩ := hcorr (ms.sum + k)
+  exact ⟨htake, hlogs.symm⟩
+
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
 -- decide it; they pin the semantics to the interpreter's
