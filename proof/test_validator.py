@@ -694,6 +694,39 @@ pointer to an account another program owns, a multisig
 mint authority initializing the group or a member, and
 other extensions are not exercised.
 
+Then the Token-2022 transfer-fee lifecycle multisig
+leg: one 2-of-3 multisig is both fee authorities of a
+278-byte TransferFeeConfig-only mint, beside a second
+such mint for the wrong-mint shapes. SetTransferFee
+moves only at two distinct members (one member, a
+duplicate, a member plus a nonmember, and a wrong
+authority refused), refuses basis points above 10000
+and accepts 10000, stamps the newer fee two epochs
+ahead, and overwrites a still-pending newer fee in
+place; transfers after each set are still charged the
+older fee, including TransferCheckedWithFee stating
+the pending rate refused and the older rate accepted.
+Harvesting withheld fees to the mint needs no
+authority account, moves each source's withheld fee
+once even listed twice, silently skips a source of
+the other mint either way round (moving nothing, even
+with withheld fees on it), and succeeds with no
+sources and again at zero; withdrawing from the mint
+moves the harvested total only at two distinct
+members, refuses a fee destination of the other mint
+either way round, and succeeds again at zero.
+Neither instruction carries an amount, so there is no
+exceed-withheld amount to refuse; transferring the
+available balance plus the withheld fee and closing
+an account holding withheld fees are refused. Every
+refusal leaves every watched account's bytes and
+lamports unchanged, exact modeled bytes after every
+case. The epoch boundary where the newer fee takes
+over cannot be crossed on either backend inside a leg
+(the epoch is read before and after to show it) and
+is not exercised; rotating either authority and other
+extensions are not exercised.
+
 Then the lookup-table close/cap leg, against the same
 pinned Address Lookup Table bytes: a second table is
 extended in 30-address batches (the largest batch a
@@ -1564,6 +1597,7 @@ LEG_NAMES = (
     "token_2022_multisig_metadata_pointer",
     "token_2022_multisig_memo_cpi_guard",
     "token_2022_multisig_group_member",
+    "token_2022_multisig_transfer_fee_lifecycle",
     "address_lookup_table",
     "address_lookup_table_close_cap",
     "v0_lookup_table",
@@ -1640,6 +1674,8 @@ LEG_RESULT_VARS = {
         "multisig_memo_cpi_guard",
     "token_2022_multisig_group_member":
         "multisig_group_member",
+    "token_2022_multisig_transfer_fee_lifecycle":
+        "multisig_transfer_fee_lifecycle",
     "address_lookup_table": "lookup_table",
     "address_lookup_table_close_cap":
         "lookup_table_close_cap",
@@ -14812,6 +14848,863 @@ def _multisig_group_member_leg(url, payer):
     return leg
 
 
+# --- pinned Token-2022 transfer-fee lifecycle multisig leg ------
+# The extension leg above left SetTransferFee, harvesting
+# to the mint, and withdrawing from the mint unexercised;
+# this leg runs that lifecycle with one 2-of-3 multisig as
+# both the transfer-fee config authority and the
+# withdraw-withheld authority of a 278-byte
+# TransferFeeConfig-only mint, beside a second such mint
+# for the wrong-mint refusals. Instruction shapes are the
+# SPL Token-2022 interface's transfer-fee enum under the
+# common prefix 26 (checked against its source, not
+# guessed): InitializeTransferFeeConfig 0,
+# TransferCheckedWithFee 1 (amount u64, decimals u8, fee
+# u64; source, mint, destination, authority, then the
+# multisig signer accounts), WithdrawWithheldTokensFromMint
+# 2 (mint and destination writable, authority, then the
+# signer accounts), WithdrawWithheldTokensFromAccounts 3
+# (the extension leg), HarvestWithheldTokensToMint 4
+# (mint writable, then the source accounts writable, no
+# authority account at all: harvesting is permissionless
+# and a source belonging to another mint is silently
+# skipped, moving nothing, either way round),
+# SetTransferFee 5 (basis points u16, maximum fee u64;
+# mint writable, authority, then the signer accounts).
+# SetTransferFee writes the newer fee stamped two epochs
+# ahead, overwriting a still-pending newer fee in place;
+# until that epoch the older fee is charged, which the
+# transfers after each set pin. Neither backend can
+# advance an epoch inside a leg, so the boundary itself
+# -- the newer fee taking over -- is not exercised, and
+# the leg records the epoch before and after to show it
+# never crossed. Harvest and withdraw-from-mint carry no
+# amount: each moves the full withheld total, so there
+# is no exceed-withheld amount to refuse; the sampled
+# neighbours are transferring the destination's available
+# balance plus its withheld fee (refused, the withheld
+# part is not spendable), closing an account that still
+# holds withheld fees (refused), and harvesting or
+# withdrawing again once the withheld total is zero.
+# Every refusal leaves every watched account's bytes and
+# lamports unchanged, exact modeled bytes after every
+# case. Rotating either extension authority (the
+# default-state leg), withdrawing directly from accounts
+# (the extension leg), and other extensions are not
+# exercised.
+TF_LIFE_MINT_LEN = 278
+TF_LIFE_ACCOUNT_LEN = 178
+TF_LIFE_SRC_AMOUNT = 1_000_000
+TF_LIFE_DST_AMOUNT_BEFORE = 7
+TF_LIFE_DST2_AMOUNT_BEFORE = 11
+TF_LIFE_FEE_DST_AMOUNT_BEFORE = 13
+TF_LIFE_OTHER_DST_AMOUNT = 17
+TF_LIFE_OTHER_SRC_AMOUNT = 100_000
+TF_LIFE_OTHER_TRANSFER = 40_000
+TF_LIFE_OTHER_FEE = 1_000
+TF_LIFE_SET_BPS = 500
+TF_LIFE_SET_MAXIMUM = 9_000
+TF_LIFE_OVERWRITE_BPS = 300
+TF_LIFE_OVERWRITE_MAXIMUM = 6_000
+TF_LIFE_MAX_BPS = 10_000
+TF_LIFE_MAX_MAXIMUM = 12_345
+TF_LIFE_OVER_BPS = 10_001
+TF_LIFE_WITH_FEE_AMOUNT = 10_000
+TF_LIFE_WITH_FEE_FEE = 250
+TF_LIFE_WITH_FEE_WRONG_FEE = 300
+TF_LIFE_CAPPED_TRANSFER = 200_000
+TF_LIFE_CAPPED_FEE = 4_000
+TF_LIFE_BPS_TRANSFER = 100_000
+TF_LIFE_BPS_FEE = 2_500
+TF_LIFE_AFTER_TRANSFER = 40_000
+TF_LIFE_AFTER_FEE = 1_000
+TF_LIFE_FINAL_TRANSFER = 10_000
+TF_LIFE_FINAL_FEE = 250
+
+
+def set_transfer_fee_instruction(
+        mint, authority, signer_accounts, basis_points,
+        maximum_fee, authority_signer=False):
+    """SetTransferFee instruction tuple. Pure. Data
+    [26, 5] plus basis points u16 and maximum fee u64;
+    accounts are the mint writable, the config
+    authority, then the multisig signer accounts.
+    authority_signer is the single-key form."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([26, 5])
+            + struct.pack("<HQ", basis_points, maximum_fee))
+
+
+def harvest_withheld_instruction(mint, sources):
+    """HarvestWithheldTokensToMint tuple. Pure. Data
+    [26, 4] with no count and no authority account;
+    accounts are the mint writable, then each source
+    account writable."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True)]
+            + [(source, False, True) for source in sources],
+            bytes([26, 4]))
+
+
+def withdraw_withheld_from_mint_instruction(
+        mint, destination, authority, signer_accounts,
+        authority_signer=False):
+    """WithdrawWithheldTokensFromMint tuple. Pure. Data
+    [26, 2] with no amount; accounts are the mint and
+    the fee destination writable, the withdraw
+    authority, then the multisig signer accounts.
+    authority_signer is the single-key form."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True), (destination, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([26, 2]))
+
+
+def transfer_checked_with_fee_instruction(
+        src, mint, dst, authority, signer_accounts, amount,
+        fee, authority_signer=False):
+    """TransferCheckedWithFee tuple. Pure. Data [26, 1]
+    plus amount u64, decimals u8, and the expected fee
+    u64; accounts are source, mint, destination, the
+    owner authority, then the multisig signer accounts.
+    authority_signer is the single-key form."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(src, False, True), (mint, False, False),
+             (dst, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([26, 1]) + struct.pack("<Q", amount)
+            + bytes([behavior.DECIMALS])
+            + struct.pack("<Q", fee))
+
+
+def transfer_fee_lifecycle_mint_bytes(
+        mint_authority, multisig, supply, withheld, older,
+        newer):
+    """Exact modeled bytes of the lifecycle mint. Pure.
+    The 82-byte base mint, padding to 165, account type
+    1, then the TransferFeeConfig TLV: both authorities
+    the multisig, the withheld total harvested to the
+    mint, and the older and newer fees, each an
+    (epoch, maximum fee, basis points) triple: 278
+    bytes, no other extension."""
+    def fee(triple):
+        epoch, maximum, basis_points = triple
+        return struct.pack("<QQH", epoch, maximum,
+                           basis_points)
+
+    return (behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": supply,
+                "mint_authority": mint_authority,
+                "freeze_authority": None})
+            + bytes(behavior.ACCOUNT_LEN - behavior.MINT_LEN)
+            + bytes([1])
+            + struct.pack("<HH", 1, 108)
+            + multisig + multisig
+            + struct.pack("<Q", withheld)
+            + fee(older) + fee(newer))
+
+
+def transfer_fee_config_decode(data):
+    """Decoded TransferFeeConfig of a modeled lifecycle
+    mint, or None if the tail is not account type 1
+    followed by the single 108-byte type-1 TLV. Pure.
+    Authorities decode as raw pubkeys, None for the
+    all-zero OptionalNonZeroPubkey; each fee is an
+    (epoch, maximum fee, basis points) triple."""
+    if not data or len(data) != TF_LIFE_MINT_LEN:
+        return None
+    if data[behavior.ACCOUNT_LEN] != 1:
+        return None
+    kind, size = struct.unpack_from(
+        "<HH", data, behavior.ACCOUNT_LEN + 1)
+    if (kind, size) != (1, 108):
+        return None
+    pos = behavior.ACCOUNT_LEN + 5
+    config_authority = data[pos:pos + 32]
+    withdraw_authority = data[pos + 32:pos + 64]
+    withheld = struct.unpack_from("<Q", data, pos + 64)[0]
+    older = struct.unpack_from("<QQH", data, pos + 72)
+    newer = struct.unpack_from("<QQH", data, pos + 90)
+    return {
+        "config_authority": (None if config_authority
+                             == bytes(32)
+                             else config_authority),
+        "withdraw_authority": (None if withdraw_authority
+                               == bytes(32)
+                               else withdraw_authority),
+        "withheld": withheld,
+        "older": older,
+        "newer": newer,
+    }
+
+
+def multisig_transfer_fee_lifecycle_cases(addresses, epoch):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries member_a..c,
+    mallory, holder, dst_owner, multisig, mint,
+    other_mint, src, dst, dst2, fee_dst, and other_dst;
+    epoch is the epoch the mints initialized in, which
+    the leg does not cross. The multisig is already
+    initialized 2-of-3 and is both fee authorities of
+    both mints; holder owns the funded source. Model is
+    the exact state after the case: source, destination,
+    second destination, and fee destination amounts and
+    withheld fees, the mint's harvested withheld total,
+    and the older and newer fee triples. Each refusal
+    differs from a succeeding instruction in one respect
+    -- threshold, repetition, signer set, authority
+    account, basis points over the maximum, the stated
+    fee, the spendable balance, withheld fees still
+    held, or the mint the account belongs to."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig, mint = addresses["multisig"], addresses["mint"]
+    other_mint = addresses["other_mint"]
+    src, dst = addresses["src"], addresses["dst"]
+    dst2, fee_dst = addresses["dst2"], addresses["fee_dst"]
+    other_dst = addresses["other_dst"]
+    holder, mallory = addresses["holder"], addresses["mallory"]
+    dst_owner = addresses["dst_owner"]
+    initial_fee = (epoch, EXT_FEE_MAXIMUM,
+                   EXT_FEE_BASIS_POINTS)
+    before = {
+        "src_amount": TF_LIFE_SRC_AMOUNT,
+        "dst_amount": TF_LIFE_DST_AMOUNT_BEFORE,
+        "dst_withheld": 0,
+        "dst2_amount": TF_LIFE_DST2_AMOUNT_BEFORE,
+        "dst2_withheld": 0,
+        "fee_dst_amount": TF_LIFE_FEE_DST_AMOUNT_BEFORE,
+        "mint_withheld": 0,
+        "older": initial_fee,
+        "newer": initial_fee,
+    }
+    after_set = {
+        **before,
+        "newer": (epoch + 2, TF_LIFE_SET_MAXIMUM,
+                  TF_LIFE_SET_BPS)}
+    after_overwrite = {
+        **before,
+        "newer": (epoch + 2, TF_LIFE_OVERWRITE_MAXIMUM,
+                  TF_LIFE_OVERWRITE_BPS)}
+    after_with_fee = {
+        **after_overwrite,
+        "src_amount": TF_LIFE_SRC_AMOUNT
+                      - TF_LIFE_WITH_FEE_AMOUNT,
+        "dst2_amount": TF_LIFE_DST2_AMOUNT_BEFORE
+                       + TF_LIFE_WITH_FEE_AMOUNT
+                       - TF_LIFE_WITH_FEE_FEE,
+        "dst2_withheld": TF_LIFE_WITH_FEE_FEE}
+    after_capped = {
+        **after_with_fee,
+        "src_amount": after_with_fee["src_amount"]
+                      - TF_LIFE_CAPPED_TRANSFER,
+        "dst_amount": TF_LIFE_DST_AMOUNT_BEFORE
+                      + TF_LIFE_CAPPED_TRANSFER
+                      - TF_LIFE_CAPPED_FEE,
+        "dst_withheld": TF_LIFE_CAPPED_FEE}
+    after_bps = {
+        **after_capped,
+        "src_amount": after_capped["src_amount"]
+                      - TF_LIFE_BPS_TRANSFER,
+        "dst2_amount": after_capped["dst2_amount"]
+                       + TF_LIFE_BPS_TRANSFER
+                       - TF_LIFE_BPS_FEE,
+        "dst2_withheld": TF_LIFE_WITH_FEE_FEE
+                         + TF_LIFE_BPS_FEE}
+    after_harvest_dst = {
+        **after_bps, "dst_withheld": 0,
+        "mint_withheld": TF_LIFE_CAPPED_FEE}
+    harvested = TF_LIFE_CAPPED_FEE + TF_LIFE_WITH_FEE_FEE \
+        + TF_LIFE_BPS_FEE
+    after_harvest_dst2 = {
+        **after_harvest_dst, "dst2_withheld": 0,
+        "mint_withheld": harvested}
+    after_withdraw = {
+        **after_harvest_dst2, "mint_withheld": 0,
+        "fee_dst_amount": TF_LIFE_FEE_DST_AMOUNT_BEFORE
+                          + harvested}
+    after_transfer = {
+        **after_withdraw,
+        "src_amount": after_withdraw["src_amount"]
+                      - TF_LIFE_AFTER_TRANSFER,
+        "dst_amount": after_withdraw["dst_amount"]
+                      + TF_LIFE_AFTER_TRANSFER
+                      - TF_LIFE_AFTER_FEE,
+        "dst_withheld": TF_LIFE_AFTER_FEE}
+    after_second_harvest = {
+        **after_transfer, "dst_withheld": 0,
+        "mint_withheld": TF_LIFE_AFTER_FEE}
+    after_second_withdraw = {
+        **after_second_harvest, "mint_withheld": 0,
+        "fee_dst_amount": after_withdraw["fee_dst_amount"]
+                          + TF_LIFE_AFTER_FEE}
+    after_max_set = {
+        **after_second_withdraw,
+        "newer": (epoch + 2, TF_LIFE_MAX_MAXIMUM,
+                  TF_LIFE_MAX_BPS)}
+    after_final = {
+        **after_max_set,
+        "src_amount": after_max_set["src_amount"]
+                      - TF_LIFE_FINAL_TRANSFER,
+        "dst_amount": after_max_set["dst_amount"]
+                      + TF_LIFE_FINAL_TRANSFER
+                      - TF_LIFE_FINAL_FEE,
+        "dst_withheld": TF_LIFE_FINAL_FEE}
+
+    def set_fee(authority, signer_accounts, basis_points,
+                maximum_fee, authority_signer=False):
+        return set_transfer_fee_instruction(
+            mint, authority, signer_accounts, basis_points,
+            maximum_fee, authority_signer)
+
+    def withdraw(mint_arg, destination, authority,
+                 signer_accounts, authority_signer=False):
+        return withdraw_withheld_from_mint_instruction(
+            mint_arg, destination, authority,
+            signer_accounts, authority_signer)
+
+    return [
+        ("set-transfer-fee-one-member",
+         set_fee(multisig, [(a, True)], TF_LIFE_SET_BPS,
+                 TF_LIFE_SET_MAXIMUM),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), before),
+        ("set-transfer-fee-duplicate-member",
+         set_fee(multisig, [(a, True), (a, True)],
+                 TF_LIFE_SET_BPS, TF_LIFE_SET_MAXIMUM),
+         False, "one member listed twice is still one "
+                "distinct member", ("member_a",), before),
+        ("set-transfer-fee-member-and-nonmember",
+         set_fee(multisig, [(a, True), (mallory, True)],
+                 TF_LIFE_SET_BPS, TF_LIFE_SET_MAXIMUM),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), before),
+        ("set-transfer-fee-wrong-authority",
+         set_fee(mallory, [], TF_LIFE_SET_BPS,
+                 TF_LIFE_SET_MAXIMUM, authority_signer=True),
+         False, "the signer is not the transfer-fee "
+                "config authority", ("mallory",), before),
+        ("set-transfer-fee-bps-over-max",
+         set_fee(multisig, [(a, True), (b, True)],
+                 TF_LIFE_OVER_BPS, TF_LIFE_SET_MAXIMUM),
+         False, "basis points above 10000 exceed the "
+                "maximum fee rate",
+         ("member_a", "member_b"), before),
+        ("set-transfer-fee-two-members",
+         set_fee(multisig, [(a, True), (b, True)],
+                 TF_LIFE_SET_BPS, TF_LIFE_SET_MAXIMUM),
+         True, None, ("member_a", "member_b"), after_set),
+        ("set-transfer-fee-overwrite-pending",
+         set_fee(multisig, [(b, True), (c, True)],
+                 TF_LIFE_OVERWRITE_BPS,
+                 TF_LIFE_OVERWRITE_MAXIMUM),
+         True, None, ("member_b", "member_c"),
+         after_overwrite),
+        ("transfer-checked-with-fee-wrong-fee",
+         transfer_checked_with_fee_instruction(
+             src, mint, dst2, holder, [],
+             TF_LIFE_WITH_FEE_AMOUNT,
+             TF_LIFE_WITH_FEE_WRONG_FEE,
+             authority_signer=True),
+         False, "the stated fee is the pending newer "
+                "rate, not the older fee in force",
+         ("holder",), after_overwrite),
+        ("transfer-checked-with-fee-older-fee",
+         transfer_checked_with_fee_instruction(
+             src, mint, dst2, holder, [],
+             TF_LIFE_WITH_FEE_AMOUNT, TF_LIFE_WITH_FEE_FEE,
+             authority_signer=True),
+         True, None, ("holder",), after_with_fee),
+        ("transfer-checked-older-fee-capped",
+         extension_transfer_checked_instruction(
+             src, mint, dst, holder, [],
+             TF_LIFE_CAPPED_TRANSFER, authority_signer=True),
+         True, None, ("holder",), after_capped),
+        ("transfer-checked-older-fee-bps",
+         extension_transfer_checked_instruction(
+             src, mint, dst2, holder, [],
+             TF_LIFE_BPS_TRANSFER, authority_signer=True),
+         True, None, ("holder",), after_bps),
+        ("close-dst-with-withheld",
+         multisig_close_instruction(
+             dst, dst_owner, dst_owner, [],
+             behavior.TOKEN_2022_PROGRAM_ID,
+             authority_signer=True),
+         False, "an account holding withheld fees cannot "
+                "close", ("dst_owner",), after_bps),
+        ("transfer-exceeds-available-withheld",
+         extension_transfer_checked_instruction(
+             dst, mint, src, dst_owner, [],
+             after_bps["dst_amount"]
+             + after_bps["dst_withheld"],
+             authority_signer=True),
+         False, "the available balance plus the withheld "
+                "fee exceeds what the account can spend",
+         ("dst_owner",), after_bps),
+        ("harvest-wrong-mint-source-skipped",
+         harvest_withheld_instruction(mint, [other_dst]),
+         True, None, (), after_bps),
+        ("harvest-into-wrong-mint-skipped",
+         harvest_withheld_instruction(other_mint, [dst]),
+         True, None, (), after_bps),
+        ("harvest-no-sources",
+         harvest_withheld_instruction(mint, []),
+         True, None, (), after_bps),
+        ("harvest-duplicate-source",
+         harvest_withheld_instruction(mint, [dst, dst]),
+         True, None, (), after_harvest_dst),
+        ("harvest-second-source",
+         harvest_withheld_instruction(mint, [dst2]),
+         True, None, (), after_harvest_dst2),
+        ("harvest-again-zero",
+         harvest_withheld_instruction(mint, [dst, dst2]),
+         True, None, (), after_harvest_dst2),
+        ("withdraw-from-mint-one-member",
+         withdraw(mint, fee_dst, multisig, [(a, True)]),
+         False, "one member is below the 2-of-3 threshold",
+         ("member_a",), after_harvest_dst2),
+        ("withdraw-from-mint-duplicate-member",
+         withdraw(mint, fee_dst, multisig,
+                  [(a, True), (a, True)]),
+         False, "one member listed twice is still one "
+                "distinct member", ("member_a",),
+         after_harvest_dst2),
+        ("withdraw-from-mint-member-and-nonmember",
+         withdraw(mint, fee_dst, multisig,
+                  [(a, True), (mallory, True)]),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), after_harvest_dst2),
+        ("withdraw-from-mint-wrong-authority",
+         withdraw(mint, fee_dst, mallory, [],
+                  authority_signer=True),
+         False, "the signer is not the withdraw-withheld "
+                "authority", ("mallory",),
+         after_harvest_dst2),
+        ("withdraw-to-wrong-mint-account",
+         withdraw(mint, other_dst, multisig,
+                  [(a, True), (b, True)]),
+         False, "the fee destination belongs to the "
+                "other mint",
+         ("member_a", "member_b"), after_harvest_dst2),
+        ("withdraw-from-wrong-mint",
+         withdraw(other_mint, fee_dst, multisig,
+                  [(a, True), (b, True)]),
+         False, "the fee destination does not belong to "
+                "the named mint",
+         ("member_a", "member_b"), after_harvest_dst2),
+        ("withdraw-from-mint-two-members",
+         withdraw(mint, fee_dst, multisig,
+                  [(a, True), (b, True)]),
+         True, None, ("member_a", "member_b"),
+         after_withdraw),
+        ("withdraw-from-mint-again-zero",
+         withdraw(mint, fee_dst, multisig,
+                  [(a, True), (b, True)]),
+         True, None, ("member_a", "member_b"),
+         after_withdraw),
+        ("transfer-checked-after-withdraw",
+         extension_transfer_checked_instruction(
+             src, mint, dst, holder, [],
+             TF_LIFE_AFTER_TRANSFER, authority_signer=True),
+         True, None, ("holder",), after_transfer),
+        ("harvest-after-withdraw",
+         harvest_withheld_instruction(mint, [dst]),
+         True, None, (), after_second_harvest),
+        ("withdraw-from-mint-second-cycle",
+         withdraw(mint, fee_dst, multisig,
+                  [(c, True), (a, True)]),
+         True, None, ("member_c", "member_a"),
+         after_second_withdraw),
+        ("set-transfer-fee-bps-at-max",
+         set_fee(multisig, [(a, True), (c, True)],
+                 TF_LIFE_MAX_BPS, TF_LIFE_MAX_MAXIMUM),
+         True, None, ("member_a", "member_c"),
+         after_max_set),
+        ("transfer-checked-older-fee-after-max-set",
+         extension_transfer_checked_instruction(
+             src, mint, dst, holder, [],
+             TF_LIFE_FINAL_TRANSFER, authority_signer=True),
+         True, None, ("holder",), after_final),
+    ]
+
+
+def _multisig_transfer_fee_lifecycle_leg(url, payer):
+    """Token-2022 transfer-fee lifecycle under a 2-of-3
+    multisig.
+
+    Setup creates and initializes the multisig, creates
+    two 278-byte TransferFeeConfig-only mints naming the
+    multisig as both fee authorities before
+    InitializeMint2 (the validator payer is mint
+    authority, no freeze authority), creates 178-byte
+    source, destination, second destination, and fee
+    destination accounts for the first mint and one for
+    the second, and funds each with a distinct modeled
+    balance. The
+    multisig_transfer_fee_lifecycle_cases sequence then
+    runs as signed transactions with the validator payer
+    as fee payer; bytes and lamports of the multisig,
+    both mints, and every token account are read back
+    after every case and compared to the exact modeled
+    state, refusals included. The fee fields are stamped
+    with the epoch read before the mints initialize and
+    the epoch is read again after the last case, so the
+    mint byte comparison stays exact on either backend
+    and the uncrossed epoch boundary is on the record.
+    Genesis preload of the pinned Token-2022 bytes, as
+    in the other legs; not an audit."""
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-transfer-fee-lifecycle-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    holder = throwaway("holder")
+    dst_owner = throwaway("destination-owner")
+    dst2_owner = throwaway("second-destination-owner")
+    mallory = throwaway("mallory")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint", "other_mint",
+                     "src", "dst", "dst2", "fee_dst",
+                     "other_src", "other_dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": TF_LIFE_MINT_LEN,
+              "other_mint": TF_LIFE_MINT_LEN,
+              "src": TF_LIFE_ACCOUNT_LEN,
+              "dst": TF_LIFE_ACCOUNT_LEN,
+              "dst2": TF_LIFE_ACCOUNT_LEN,
+              "fee_dst": TF_LIFE_ACCOUNT_LEN,
+              "other_src": TF_LIFE_ACCOUNT_LEN,
+              "other_dst": TF_LIFE_ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    other_mint = account_kps["other_mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    dst2 = account_kps["dst2"].pubkey
+    fee_dst = account_kps["fee_dst"].pubkey
+    other_src = account_kps["other_src"].pubkey
+    other_dst = account_kps["other_dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    epoch = _rpc(url, "getEpochInfo", [])["epoch"]
+    for role, mint_arg in (("mint", mint),
+                           ("other-mint", other_mint)):
+        send_step(f"initialize-transfer-fee-config-{role}",
+                  [payer], [
+                      initialize_transfer_fee_config_instruction(
+                          mint_arg, multisig, multisig)])
+        send_step(f"initialize-{role}", [payer], [
+            initialize_mint2_instruction(
+                mint_arg, behavior.DECIMALS, payer.pubkey,
+                None, behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account, mint_arg, owner in (
+            ("initialize-src", src, mint, holder.pubkey),
+            ("initialize-dst", dst, mint, dst_owner.pubkey),
+            ("initialize-dst2", dst2, mint, dst2_owner.pubkey),
+            ("initialize-fee-dst", fee_dst, mint, multisig),
+            ("initialize-other-src", other_src, other_mint,
+             holder.pubkey),
+            ("initialize-other-dst", other_dst, other_mint,
+             holder.pubkey)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint_arg, owner,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+    supply = (TF_LIFE_SRC_AMOUNT + TF_LIFE_DST_AMOUNT_BEFORE
+              + TF_LIFE_DST2_AMOUNT_BEFORE
+              + TF_LIFE_FEE_DST_AMOUNT_BEFORE)
+    for step, mint_arg, dest, amount in (
+            ("mint-src-amount", mint, src, TF_LIFE_SRC_AMOUNT),
+            ("mint-dst-amount", mint, dst,
+             TF_LIFE_DST_AMOUNT_BEFORE),
+            ("mint-dst2-amount", mint, dst2,
+             TF_LIFE_DST2_AMOUNT_BEFORE),
+            ("mint-fee-dst-amount", mint, fee_dst,
+             TF_LIFE_FEE_DST_AMOUNT_BEFORE),
+            ("mint-other-src-amount", other_mint, other_src,
+             TF_LIFE_OTHER_SRC_AMOUNT),
+            ("mint-other-dst-amount", other_mint, other_dst,
+             TF_LIFE_OTHER_DST_AMOUNT)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint_arg, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+
+    send_step("transfer-other-mint-amount", [payer, holder], [
+        extension_transfer_checked_instruction(
+            other_src, other_mint, other_dst, holder.pubkey,
+            [], TF_LIFE_OTHER_TRANSFER,
+            authority_signer=True)])
+    other_supply = (TF_LIFE_OTHER_SRC_AMOUNT
+                    + TF_LIFE_OTHER_DST_AMOUNT)
+    other_dst_amount = (TF_LIFE_OTHER_DST_AMOUNT
+                        + TF_LIFE_OTHER_TRANSFER
+                        - TF_LIFE_OTHER_FEE)
+
+    def modeled_state(model):
+        initial_fee = (epoch, EXT_FEE_MAXIMUM,
+                       EXT_FEE_BASIS_POINTS)
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": transfer_fee_lifecycle_mint_bytes(
+                payer.pubkey, multisig, supply,
+                model["mint_withheld"], model["older"],
+                model["newer"]),
+            "other_mint": transfer_fee_lifecycle_mint_bytes(
+                payer.pubkey, multisig, other_supply, 0,
+                initial_fee, initial_fee),
+            "src": extension_account_bytes(
+                mint, holder.pubkey, model["src_amount"], 0),
+            "dst": extension_account_bytes(
+                mint, dst_owner.pubkey, model["dst_amount"],
+                model["dst_withheld"]),
+            "dst2": extension_account_bytes(
+                mint, dst2_owner.pubkey, model["dst2_amount"],
+                model["dst2_withheld"]),
+            "fee_dst": extension_account_bytes(
+                mint, multisig, model["fee_dst_amount"], 0),
+            "other_src": extension_account_bytes(
+                other_mint, holder.pubkey,
+                TF_LIFE_OTHER_SRC_AMOUNT
+                - TF_LIFE_OTHER_TRANSFER, 0),
+            "other_dst": extension_account_bytes(
+                other_mint, holder.pubkey,
+                other_dst_amount, TF_LIFE_OTHER_FEE),
+        }
+
+    watched = {"multisig": multisig, "mint": mint,
+               "other_mint": other_mint, "src": src,
+               "dst": dst, "dst2": dst2, "fee_dst": fee_dst,
+               "other_src": other_src,
+               "other_dst": other_dst}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "holder": holder.pubkey,
+        "dst_owner": dst_owner.pubkey,
+        "mallory": mallory.pubkey, "payer": payer.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "holder": holder,
+                  "dst_owner": dst_owner, "mallory": mallory}
+    cases = multisig_transfer_fee_lifecycle_cases(
+        addresses, epoch)
+    pre_model = cases[0][5]
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role] == (rents[role],
+                           modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == rents[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    epoch_after = _rpc(url, "getEpochInfo", [])["epoch"]
+    decoded = transfer_fee_config_decode(
+        final["mint"][1]) or {}
+    other_decoded = transfer_fee_config_decode(
+        final["other_mint"][1]) or {}
+
+    def fee_dict(triple):
+        if triple is None:
+            return None
+        return {"epoch": triple[0],
+                "maximum_fee": triple[1],
+                "basis_points": triple[2]}
+
+    def b58_or_none(pubkey):
+        return (None if pubkey is None
+                else chain.b58encode(pubkey))
+
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at its "
+                "canonical id, as in the token legs; one "
+                "2-of-3 multisig is both transfer-fee "
+                "authorities of a 278-byte "
+                "TransferFeeConfig-only mint, beside a "
+                "second such mint for the wrong-mint "
+                "refusals. SetTransferFee moves only at "
+                "two distinct members, refuses basis "
+                "points above 10000, stamps the newer "
+                "fee two epochs ahead, and overwrites a "
+                "still-pending newer fee in place; "
+                "transfers after each set are still "
+                "charged the older fee, including a "
+                "TransferCheckedWithFee stating the "
+                "pending rate refused and the older rate "
+                "accepted. Harvesting to the mint needs "
+                "no authority account, moves each "
+                "source's withheld fee once even listed "
+                "twice, and silently skips a source of "
+                "the other mint either way round, "
+                "moving nothing; "
+                "withdrawing from the mint needs two "
+                "distinct members and refuses a fee "
+                "destination of the other mint either "
+                "way round. Neither instruction carries "
+                "an amount, so there is no "
+                "exceed-withheld amount to refuse; "
+                "transferring the available balance plus "
+                "the withheld fee and closing an account "
+                "holding withheld fees are refused, and "
+                "harvesting or withdrawing again at zero "
+                "withheld is sampled. Exact bytes and "
+                "lamports are compared after every case. "
+                "The epoch boundary where the newer fee "
+                "takes over is not crossed on either "
+                "backend and is not exercised; rotating "
+                "either authority and other extensions "
+                "are not exercised; not an audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "other_mint": chain.b58encode(other_mint),
+        "mint_len": TF_LIFE_MINT_LEN,
+        "account_len": TF_LIFE_ACCOUNT_LEN,
+        "fee_basis_points": EXT_FEE_BASIS_POINTS,
+        "fee_maximum": EXT_FEE_MAXIMUM,
+        "fee_epoch": epoch,
+        "epoch_after": epoch_after,
+        "supply": supply,
+        "src_owner": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(dst_owner.pubkey),
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "dst_withheld_after": final_model["dst_withheld"],
+        "dst2_amount_after": final_model["dst2_amount"],
+        "dst2_withheld_after": final_model["dst2_withheld"],
+        "fee_dst_amount_after":
+            final_model["fee_dst_amount"],
+        "mint_withheld_after": final_model["mint_withheld"],
+        "other_src_amount_after":
+            TF_LIFE_OTHER_SRC_AMOUNT - TF_LIFE_OTHER_TRANSFER,
+        "other_dst_amount_after": other_dst_amount,
+        "other_dst_withheld_after": TF_LIFE_OTHER_FEE,
+        "config_authority_after": b58_or_none(
+            decoded.get("config_authority")),
+        "withdraw_authority_after": b58_or_none(
+            decoded.get("withdraw_authority")),
+        "older_fee_after": fee_dict(decoded.get("older")),
+        "newer_fee_after": fee_dict(decoded.get("newer")),
+        "other_mint_withheld_after":
+            other_decoded.get("withheld"),
+        "other_older_fee_after": fee_dict(
+            other_decoded.get("older")),
+        "other_newer_fee_after": fee_dict(
+            other_decoded.get("newer")),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1]),
+        "other_mint_decoded": behavior.decode_mint(
+            final["other_mint"][1]),
+        "src_decoded": behavior.decode_account(
+            final["src"][1]),
+        "dst_decoded": behavior.decode_account(
+            final["dst"][1]),
+        "dst2_decoded": behavior.decode_account(
+            final["dst2"][1]),
+        "fee_dst_decoded": behavior.decode_account(
+            final["fee_dst"][1]),
+        "other_src_decoded": behavior.decode_account(
+            final["other_src"][1]),
+        "other_dst_decoded": behavior.decode_account(
+            final["other_dst"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and epoch_after == epoch
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
 # --- pinned Token-2022 memo-transfer / CPI-guard leg -------------
 # The extension legs above left the two account extensions
 # MemoTransfer and CpiGuard unexercised; this leg puts both
@@ -18993,6 +19886,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 multisig_group_member = \
                     _multisig_group_member_leg(url, payer)
                 multisig_group_member["preload"] = preload
+            if "token_2022_multisig_transfer_fee_lifecycle" \
+                    in selected:
+                multisig_transfer_fee_lifecycle = \
+                    _multisig_transfer_fee_lifecycle_leg(
+                        url, payer)
+                multisig_transfer_fee_lifecycle["preload"] \
+                    = preload
             if "address_lookup_table" in selected:
                 lookup_table = _lookup_table_leg(url, payer)
                 lookup_table["preload"] = preload
@@ -22788,6 +23688,166 @@ def _multisig_memo_cpi_guard_leg_ok(leg):
             == leg.get("multisig_account"))
 
 
+def _multisig_transfer_fee_lifecycle_leg_ok(leg):
+    """Main-gate shape for the Token-2022 transfer-fee
+    lifecycle multisig leg. Pure. The 278-byte mint
+    names the 2-of-3 multisig as both fee authorities;
+    SetTransferFee stamps the newer fee two epochs ahead
+    (overwriting a pending one in place, basis points
+    above 10000 refused, 10000 accepted) while transfers
+    keep paying the older fee, harvesting silently skips
+    a source of the other mint either way round, and
+    withdrawing from the mint moves the harvested total
+    only at threshold. The epoch never crosses, so the
+    newer fee taking over is not claimed."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    epoch = leg.get("fee_epoch")
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len") == TF_LIFE_MINT_LEN
+        and leg.get("account_len") == TF_LIFE_ACCOUNT_LEN
+        and leg.get("fee_basis_points")
+            == EXT_FEE_BASIS_POINTS
+        and leg.get("fee_maximum") == EXT_FEE_MAXIMUM
+        and isinstance(epoch, int)
+        and leg.get("epoch_after") == epoch
+        and leg.get("supply") == 1_000_031
+        and leg.get("src_amount_after") == 640_000
+        and leg.get("dst_amount_after") == 244_757
+        and leg.get("dst_withheld_after")
+            == TF_LIFE_FINAL_FEE
+        and leg.get("dst2_amount_after") == 107_261
+        and leg.get("dst2_withheld_after") == 0
+        and leg.get("fee_dst_amount_after") == 7_763
+        and leg.get("mint_withheld_after") == 0
+        and leg.get("other_src_amount_after") == 60_000
+        and leg.get("other_dst_amount_after") == 39_017
+        and leg.get("other_dst_withheld_after")
+            == TF_LIFE_OTHER_FEE
+        and leg.get("config_authority_after")
+            == leg.get("multisig_account")
+        and leg.get("withdraw_authority_after")
+            == leg.get("multisig_account")
+        and leg.get("older_fee_after") == {
+            "epoch": epoch, "maximum_fee": EXT_FEE_MAXIMUM,
+            "basis_points": EXT_FEE_BASIS_POINTS}
+        and leg.get("newer_fee_after") == {
+            "epoch": epoch + 2,
+            "maximum_fee": TF_LIFE_MAX_MAXIMUM,
+            "basis_points": TF_LIFE_MAX_BPS}
+        and leg.get("other_mint_withheld_after") == 0
+        and leg.get("other_older_fee_after") == {
+            "epoch": epoch, "maximum_fee": EXT_FEE_MAXIMUM,
+            "basis_points": EXT_FEE_BASIS_POINTS}
+        and leg.get("other_newer_fee_after") == {
+            "epoch": epoch, "maximum_fee": EXT_FEE_MAXIMUM,
+            "basis_points": EXT_FEE_BASIS_POINTS}
+        and [c.get("label") for c in cases] == [
+            "set-transfer-fee-one-member",
+            "set-transfer-fee-duplicate-member",
+            "set-transfer-fee-member-and-nonmember",
+            "set-transfer-fee-wrong-authority",
+            "set-transfer-fee-bps-over-max",
+            "set-transfer-fee-two-members",
+            "set-transfer-fee-overwrite-pending",
+            "transfer-checked-with-fee-wrong-fee",
+            "transfer-checked-with-fee-older-fee",
+            "transfer-checked-older-fee-capped",
+            "transfer-checked-older-fee-bps",
+            "close-dst-with-withheld",
+            "transfer-exceeds-available-withheld",
+            "harvest-wrong-mint-source-skipped",
+            "harvest-into-wrong-mint-skipped",
+            "harvest-no-sources",
+            "harvest-duplicate-source",
+            "harvest-second-source",
+            "harvest-again-zero",
+            "withdraw-from-mint-one-member",
+            "withdraw-from-mint-duplicate-member",
+            "withdraw-from-mint-member-and-nonmember",
+            "withdraw-from-mint-wrong-authority",
+            "withdraw-to-wrong-mint-account",
+            "withdraw-from-wrong-mint",
+            "withdraw-from-mint-two-members",
+            "withdraw-from-mint-again-zero",
+            "transfer-checked-after-withdraw",
+            "harvest-after-withdraw",
+            "withdraw-from-mint-second-cycle",
+            "set-transfer-fee-bps-at-max",
+            "transfer-checked-older-fee-after-max-set"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, False, False, True, True,
+            False, True, True, True, False, False, True,
+            True, True, True, True, True, False, False,
+            False, False, False, False, True, True, True,
+            True, True, True, True]
+        and [c.get("error_kind") for c in cases] == [
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", "Custom", "Custom",
+            None, None, "Custom", None, None, None,
+            "Custom", "Custom", None, None, None, None,
+            None, None, "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", "Custom", "Custom",
+            "Custom", None, None, None, None, None, None,
+            None]
+        and [c.get("signers") for c in cases] == [
+            ["member_a"], ["member_a"],
+            ["member_a", "mallory"], ["mallory"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["member_b", "member_c"], ["holder"],
+            ["holder"], ["holder"], ["holder"],
+            ["dst_owner"], ["dst_owner"], [], [], [], [],
+            [], [], ["member_a"], ["member_a"],
+            ["member_a", "mallory"], ["mallory"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"], ["holder"], [],
+            ["member_c", "member_a"],
+            ["member_a", "member_c"], ["holder"]]
+        and [c.get("model", {}).get("mint_withheld")
+             for c in cases] == (
+            [0] * 16 + [4_000] + [6_750] * 8
+            + [0, 0, 0, 1_000, 0, 0, 0])
+        and [c.get("model", {}).get("fee_dst_amount")
+             for c in cases] == (
+            [13] * 25 + [6_763] * 4 + [7_763] * 3)
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 9
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and (leg.get("mint_decoded") or {}).get("supply")
+            == leg.get("supply")
+        and (leg.get("mint_decoded") or {}).get("decimals")
+            == behavior.DECIMALS
+        and (leg.get("other_mint_decoded") or {}).get(
+            "supply") == 100_017
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == leg.get("dst_amount_after")
+        and (leg.get("fee_dst_decoded") or {}).get(
+            "amount") == leg.get("fee_dst_amount_after")
+        and (leg.get("fee_dst_decoded") or {}).get("owner")
+            == leg.get("multisig_account")
+        and (leg.get("other_dst_decoded") or {}).get(
+            "amount") == leg.get("other_dst_amount_after"))
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -23180,6 +24240,11 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_group_member") or {}),
+        "token_2022_multisig_transfer_fee_lifecycle":
+            lambda: _multisig_transfer_fee_lifecycle_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_transfer_fee_lifecycle") or {}),
         "address_lookup_table": lambda: _lookup_table_leg_ok(
             out.get("address_lookup_table") or {}),
         "address_lookup_table_close_cap": lambda:

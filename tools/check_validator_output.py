@@ -3846,6 +3846,176 @@ def check_token_2022_multisig_memo_cpi_guard(out):
         assert case["evidence"]["available"], case
         assert case["evidence"]["compute_units"] > 0, case
 
+def check_token_2022_multisig_transfer_fee_lifecycle(out):
+    tf = out["token_2022_multisig_transfer_fee_lifecycle"]
+    assert (
+        tf["preload"] == "agave genesis --bpf-program"
+        ), tf
+    assert tf["all_agree"] and tf["pre_state_match"], tf
+    assert (
+        tf["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        ), tf
+    assert (
+        tf["multisig_len"] == 355 and
+        len(set(tf["members"])) == 3 and
+        tf["mint_len"] == 278 and tf["account_len"] == 178
+        ), tf
+    assert (
+        tf["fee_basis_points"] == 250 and
+        tf["fee_maximum"] == 4000 and
+        tf["epoch_after"] == tf["fee_epoch"] and
+        tf["supply"] == 1000031
+        ), tf
+    assert (
+        tf["src_amount_after"] == 640000 and
+        tf["dst_amount_after"] == 244757 and
+        tf["dst_withheld_after"] == 250 and
+        tf["dst2_amount_after"] == 107261 and
+        tf["dst2_withheld_after"] == 0 and
+        tf["fee_dst_amount_after"] == 7763 and
+        tf["mint_withheld_after"] == 0
+        ), tf
+    assert (
+        tf["other_src_amount_after"] == 60000 and
+        tf["other_dst_amount_after"] == 39017 and
+        tf["other_dst_withheld_after"] == 1000 and
+        tf["other_mint_withheld_after"] == 0
+        ), tf
+    assert (
+        tf["config_authority_after"] ==
+        tf["multisig_account"] and
+        tf["withdraw_authority_after"] ==
+        tf["multisig_account"]
+        ), tf
+    assert (
+        tf["older_fee_after"] == {
+            "epoch": tf["fee_epoch"], "maximum_fee": 4000,
+            "basis_points": 250} and
+        tf["newer_fee_after"] == {
+            "epoch": tf["fee_epoch"] + 2,
+            "maximum_fee": 12345, "basis_points": 10000} and
+        tf["other_older_fee_after"] ==
+        tf["older_fee_after"] and
+        tf["other_newer_fee_after"] ==
+        tf["older_fee_after"]
+        ), tf
+    assert (
+        [c["label"] for c in tf["cases"]] == [
+            "set-transfer-fee-one-member",
+            "set-transfer-fee-duplicate-member",
+            "set-transfer-fee-member-and-nonmember",
+            "set-transfer-fee-wrong-authority",
+            "set-transfer-fee-bps-over-max",
+            "set-transfer-fee-two-members",
+            "set-transfer-fee-overwrite-pending",
+            "transfer-checked-with-fee-wrong-fee",
+            "transfer-checked-with-fee-older-fee",
+            "transfer-checked-older-fee-capped",
+            "transfer-checked-older-fee-bps",
+            "close-dst-with-withheld",
+            "transfer-exceeds-available-withheld",
+            "harvest-wrong-mint-source-skipped",
+            "harvest-into-wrong-mint-skipped",
+            "harvest-no-sources",
+            "harvest-duplicate-source",
+            "harvest-second-source",
+            "harvest-again-zero",
+            "withdraw-from-mint-one-member",
+            "withdraw-from-mint-duplicate-member",
+            "withdraw-from-mint-member-and-nonmember",
+            "withdraw-from-mint-wrong-authority",
+            "withdraw-to-wrong-mint-account",
+            "withdraw-from-wrong-mint",
+            "withdraw-from-mint-two-members",
+            "withdraw-from-mint-again-zero",
+            "transfer-checked-after-withdraw",
+            "harvest-after-withdraw",
+            "withdraw-from-mint-second-cycle",
+            "set-transfer-fee-bps-at-max",
+            "transfer-checked-older-fee-after-max-set"]
+        ), tf
+    assert (
+        [c["actual_ok"] for c in tf["cases"]] == [
+            False, False, False, False, False, True, True,
+            False, True, True, True, False, False, True,
+            True, True, True, True, True, False, False,
+            False, False, False, False, True, True, True,
+            True, True, True, True]
+        ), tf
+    assert (
+        [c["error_kind"] for c in tf["cases"]] == [
+            "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", "Custom", "Custom",
+            None, None, "Custom", None, None, None,
+            "Custom", "Custom", None, None, None, None,
+            None, None, "MissingRequiredSignature",
+            "MissingRequiredSignature",
+            "MissingRequiredSignature", "Custom", "Custom",
+            "Custom", None, None, None, None, None, None,
+            None]
+        ), tf
+    assert (
+        [c["signers"] for c in tf["cases"]] == [
+            ["member_a"], ["member_a"],
+            ["member_a", "mallory"], ["mallory"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["member_b", "member_c"], ["holder"],
+            ["holder"], ["holder"], ["holder"],
+            ["dst_owner"], ["dst_owner"], [], [], [], [],
+            [], [], ["member_a"], ["member_a"],
+            ["member_a", "mallory"], ["mallory"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"], ["holder"], [],
+            ["member_c", "member_a"],
+            ["member_a", "member_c"], ["holder"]]
+        ), tf
+    assert (
+        [c["model"]["mint_withheld"]
+         for c in tf["cases"]] ==
+        [0] * 16 + [4000] + [6750] * 8
+        + [0, 0, 0, 1000, 0, 0, 0]
+        ), tf
+    assert (
+        [c["model"]["fee_dst_amount"]
+         for c in tf["cases"]] ==
+        [13] * 25 + [6763] * 4 + [7763] * 3
+        ), tf
+    assert (
+        [c["model"]["dst_withheld"]
+         for c in tf["cases"]] ==
+        [0] * 9 + [4000] * 7 + [0] * 11 + [1000]
+        + [0] * 3 + [250]
+        ), tf
+    assert (
+        [c["model"]["dst2_withheld"]
+         for c in tf["cases"]] ==
+        [0] * 8 + [250, 250] + [2750] * 7 + [0] * 15
+        ), tf
+    assert (
+        [c["model"]["newer"] for c in tf["cases"]] ==
+        [[tf["fee_epoch"], 4000, 250]] * 5
+        + [[tf["fee_epoch"] + 2, 9000, 500]]
+        + [[tf["fee_epoch"] + 2, 6000, 300]] * 24
+        + [[tf["fee_epoch"] + 2, 12345, 10000]] * 2
+        ), tf
+    assert (
+        [c["model"]["older"] for c in tf["cases"]] ==
+        [[tf["fee_epoch"], 4000, 250]] * 32
+        ), tf
+    for case in tf["cases"]:
+        assert case["state_match"], case
+        assert case["lamports_match"], case
+        if not case["actual_ok"]:
+            assert case["unchanged"], case
+        assert case["evidence"]["available"], case
+        assert case["evidence"]["compute_units"] > 0, case
+
+
 def check_address_lookup_table(out):
     lookup = out["address_lookup_table"]
     assert lookup["fixture_matches_pin"], lookup
@@ -4043,6 +4213,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_memo_cpi_guard,
     "token_2022_multisig_group_member":
         check_token_2022_multisig_group_member,
+    "token_2022_multisig_transfer_fee_lifecycle":
+        check_token_2022_multisig_transfer_fee_lifecycle,
     "address_lookup_table": check_address_lookup_table,
     "address_lookup_table_close_cap": check_address_lookup_table_close_cap,
     "v0_lookup_table": check_v0_lookup_table,
