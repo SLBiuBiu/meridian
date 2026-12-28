@@ -633,9 +633,48 @@ requires that authority account itself to sign, so a
 multisig cannot fill the TokenMetadata
 update-authority role. Every refusal leaves every
 watched account's bytes and lamports unchanged, exact
-modeled bytes after every case. Emit, a multisig mint
-authority initializing the metadata, and other
-extensions are not exercised.
+modeled bytes after every case. Emit and a multisig
+mint authority initializing the metadata are the next
+leg; other extensions are not exercised.
+
+Then the Token-2022 metadata Emit / multisig
+mint-authority leg: one mint starts with a 2-of-3
+multisig as both pointer authority (aiming at the mint
+itself) and mint authority, beside a plain mint with
+no metadata. Emit before initialization is refused.
+Initializing TokenMetadata under the multisig is
+refused for one member, a duplicate, a member plus a
+nonmember, two distinct members, and all three members
+signing beside the unsigned multisig account, and a
+member signing in the mint-authority slot is refused
+as the wrong authority: the pinned processor requires
+the mint-authority account itself to sign and does not
+read signer accounts after it, so the threshold form
+does not initialize the metadata. SetAuthority type 0
+does validate the multisig way, so two distinct
+members rotate the mint authority to a single key
+(below-threshold forms refused), the former multisig
+is then refused, and the new key initializes the
+metadata under itself as update authority. Emit (the
+emitter discriminator plus borsh Option<u64> start and
+end, the metadata account alone readonly) then writes
+the requested slice of the TokenMetadata TLV value as
+transaction return data, checked byte for byte: full,
+explicit full range, start-only, end-only, and a name
+subrange return their slices, and an empty in-range
+slice, a reversed range, and an out-of-range range
+all succeed recording no return data.
+Extra accounts are unread and a writable metadata
+account is accepted; Emit on a never-created external
+address, the plain mint, the multisig account, and
+with no account are refused, as is a malformed Option
+tag. A name update under the single-key update
+authority is then reflected in a final full Emit. The
+update authority stays single-key here, its multisig
+trap already pinned by the previous leg. Every
+refusal leaves every watched account's bytes and
+lamports unchanged, exact modeled bytes after every
+case.
 
 Then the Token-2022 memo-transfer / CPI-guard leg: one
 176-byte destination account owned by a 2-of-3 multisig
@@ -1383,6 +1422,7 @@ def parse_tx_evidence(result):
         return {"available": False, "slot": None, "fee": None,
                 "compute_units": None, "err": None,
                 "log_tail": [], "cpi": cpi_log_evidence([]),
+                "return_data": None,
                 "inner_instruction_count": None,
                 "inner_max_stack_height": None,
                 "version": None, "loaded_addresses": None}
@@ -1390,6 +1430,21 @@ def parse_tx_evidence(result):
     logs = meta.get("logMessages") or []
     inner = [ix for group in meta.get("innerInstructions") or []
              for ix in group.get("instructions") or []]
+    # meta.returnData is {programId, data: [base64, "base64"]}
+    # where the backend provides it; an empty base64 string
+    # is empty return data, kept distinct from absent.
+    raw_return = meta.get("returnData") or {}
+    raw_data = raw_return.get("data") or []
+    return_data = None
+    if raw_return:
+        encoded = raw_data[0] if raw_data else ""
+        try:
+            size = len(base64.b64decode(encoded))
+        except ValueError:
+            size = None
+        return_data = {
+            "program_id": raw_return.get("programId"),
+            "data_base64": encoded, "data_len": size}
     return {"available": True,
             "slot": result.get("slot"),
             "fee": meta.get("fee"),
@@ -1397,6 +1452,7 @@ def parse_tx_evidence(result):
             "err": meta.get("err"),
             "log_tail": logs[-3:],
             "cpi": cpi_log_evidence(logs),
+            "return_data": return_data,
             "inner_instruction_count": len(inner),
             "inner_max_stack_height": max(
                 (ix.get("stackHeight") or 0 for ix in inner),
@@ -1642,6 +1698,7 @@ LEG_NAMES = (
     "token_2022_multisig_default_state",
     "token_2022_multisig_nontransferable_interest",
     "token_2022_multisig_metadata_pointer",
+    "token_2022_multisig_metadata_emit",
     "token_2022_multisig_memo_cpi_guard",
     "token_2022_multisig_group_member",
     "token_2022_multisig_transfer_fee_lifecycle",
@@ -1719,6 +1776,8 @@ LEG_RESULT_VARS = {
         "multisig_nontransferable_interest",
     "token_2022_multisig_metadata_pointer":
         "multisig_metadata_pointer",
+    "token_2022_multisig_metadata_emit":
+        "multisig_metadata_emit",
     "token_2022_multisig_memo_cpi_guard":
         "multisig_memo_cpi_guard",
     "token_2022_multisig_group_member":
@@ -12850,10 +12909,11 @@ def _multisig_nontransferable_interest_leg(url, payer):
 # members signing beside the unsigned multisig account
 # are refused: a multisig cannot fill the TokenMetadata
 # update-authority role in the pinned bytes, and the
-# metadata is then stuck with that authority. Emit, a
-# multisig mint authority initializing the metadata, a
-# pointer to a metadata account another program owns,
-# and other extensions are not exercised.
+# metadata is then stuck with that authority. Emit and
+# a multisig mint authority initializing the metadata
+# are the next leg; a pointer to a metadata account
+# another program owns, and other extensions, are not
+# exercised.
 MP_MINT_LEN_BEFORE_METADATA = 234
 MP_NAME_BEFORE = "Meridian Sample"
 MP_NAME_AFTER = "Meridian Sample Token"
@@ -12918,19 +12978,25 @@ def update_metadata_pointer_instruction(
 
 def initialize_token_metadata_instruction(
         mint, update_authority, mint_authority,
-        mint_authority_signer, name, symbol, uri):
+        mint_authority_signer, name, symbol, uri,
+        signer_accounts=()):
     """Initialize TokenMetadata tuple. Pure. The
     initialize_account discriminator plus the name,
     symbol, and uri as borsh strings; accounts are the
     metadata account writable (the mint itself here),
     the update authority, the mint, and the mint
-    authority. The pinned processor requires the mint
-    authority account itself to sign."""
+    authority, then any extra signer accounts. The
+    pinned processor reads only the first four accounts
+    and requires the mint authority account itself to
+    sign, so extra multisig signer accounts cannot
+    substitute."""
     return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
             [(mint, False, True),
              (update_authority, False, False),
              (mint, False, False),
-             (mint_authority, mint_authority_signer, False)],
+             (mint_authority, mint_authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
             token_metadata_discriminator("initialize_account")
             + _borsh_string(name) + _borsh_string(symbol)
             + _borsh_string(uri))
@@ -13024,18 +13090,30 @@ def metadata_pointer_mint_bytes(mint_authority, mint,
            + (metadata_address or bytes(32)))
     if metadata is None:
         return out
-    value = ((metadata["update_authority"] or bytes(32))
-             + mint
-             + _borsh_string(metadata["name"])
-             + _borsh_string(metadata["symbol"])
-             + _borsh_string(metadata["uri"])
-             + struct.pack("<I",
-                           len(metadata["additional"]))
-             + b"".join(_borsh_string(key)
-                        + _borsh_string(val)
-                        for key, val
-                        in metadata["additional"]))
+    value = token_metadata_value_bytes(
+        metadata["update_authority"], mint, metadata)
     return out + struct.pack("<HH", 19, len(value)) + value
+
+
+def token_metadata_value_bytes(update_authority, mint,
+                               metadata):
+    """Exact TokenMetadata TLV value bytes. Pure. The
+    update authority as a plain OptionalNonZeroPubkey
+    (zero for none), the mint, name, symbol, and uri as
+    borsh strings, then the additional-metadata vector
+    of string pairs. This is also the byte string Emit
+    slices into return data."""
+    return ((update_authority or bytes(32))
+            + mint
+            + _borsh_string(metadata["name"])
+            + _borsh_string(metadata["symbol"])
+            + _borsh_string(metadata["uri"])
+            + struct.pack("<I",
+                          len(metadata["additional"]))
+            + b"".join(_borsh_string(key)
+                       + _borsh_string(val)
+                       for key, val
+                       in metadata["additional"]))
 
 
 def metadata_pointer_decode(data):
@@ -13645,10 +13723,11 @@ def _multisig_metadata_pointer_leg(url, payer):
                 "field and update authority: the "
                 "pinned processor requires that "
                 "authority account itself to sign, so "
-                "a multisig cannot fill the role. Emit, "
-                "a multisig mint authority initializing "
-                "the metadata, and other extensions "
-                "are not exercised; not an audit",
+                "a multisig cannot fill the role. Emit "
+                "and a multisig mint authority "
+                "initializing the metadata are the next "
+                "leg; other extensions are not "
+                "exercised; not an audit",
         "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
         "multisig_len": MULTISIG_LEN,
         "members": [chain.b58encode(m) for m in members],
@@ -13699,6 +13778,601 @@ def _multisig_metadata_pointer_leg(url, payer):
         and all(r["actual_ok"] == r["expect_ok"]
                 and r["state_match"]
                 and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
+# --- pinned Token-2022 metadata Emit / multisig mint-authority leg ---
+# The metadata-pointer leg above left Emit and a multisig
+# mint authority initializing TokenMetadata unexercised;
+# this leg exercises both on one mint whose mint authority
+# starts as a 2-of-3 multisig (the pointer authority is
+# the same multisig, aiming at the mint itself), beside a
+# plain 82-byte Token-2022 mint with no metadata and a
+# never-created external address. Shapes are the SPL
+# token-metadata interface's (checked against its source
+# and the Token-2022 processor, not guessed): Emit carries
+# the emitter discriminator, the first eight bytes of
+# sha256("spl_token_metadata_interface:emitter"), plus
+# start and end as borsh Option<u64> (a 0 byte for none,
+# else 1 plus the little-endian u64); its only expected
+# account is the metadata account, readonly. The pinned
+# processor checks that account is owned by Token-2022,
+# reads the TokenMetadata TLV value bytes, and writes the
+# start..end slice of that value (start defaulting to 0,
+# end to the value length) as transaction return data via
+# set_return_data -- not a log event of its own, though
+# the runtime logs a "Program return:" line carrying the
+# same base64. A range the value does not contain
+# (reversed, or either bound past the end) is not an
+# error: the slice lookup comes back empty-handed, no
+# return data is set, and the instruction still succeeds.
+# An empty in-range slice is likewise indistinguishable
+# from no return data in the transaction evidence (no
+# meta returnData, no "Program return:" log line), so
+# both read as absent here.
+# Extra accounts after the metadata account are not read,
+# and listing it writable is accepted.
+#
+# Initialize is the trap, mirroring the update-authority
+# one the earlier leg pinned: the processor reads exactly
+# metadata, update authority, mint, and mint authority,
+# requires the mint-authority account itself to sign, and
+# requires its key to equal the mint's stored mint
+# authority; signer accounts listed after it are not
+# read. So with the multisig as mint authority, one
+# member, a duplicate, a member plus a nonmember, two
+# distinct members, and even all three members signing
+# beside the unsigned multisig account are all refused
+# MissingRequiredSignature -- the threshold form does not
+# initialize the metadata, and a member signing in the
+# mint-authority slot itself is refused as the wrong
+# authority. The metadata is not stuck forever, though:
+# SetAuthority type 0 does validate the multisig way, so
+# two distinct members rotate the mint authority to a
+# single key, which then initializes the metadata under
+# itself as update authority. The update authority stays
+# that single key here; rotating it to the multisig and
+# its refusal battery are the earlier leg's, not repeated.
+# Every refusal leaves every watched account's bytes and
+# lamports unchanged, exact modeled bytes after every
+# case, and every Emit case's observed return data is
+# compared byte for byte with the modeled slice (None
+# where no return data is set, empty bytes where an
+# empty slice is set).
+
+
+def emit_token_metadata_instruction(
+        metadata, start=None, end=None, writable=False,
+        extra_accounts=()):
+    """Emit tuple. Pure. The emitter discriminator plus
+    start and end as borsh Option<u64>; the metadata
+    account alone, readonly (writable lists it writable,
+    which the pinned processor accepts), then any extra
+    accounts, which it does not read. An empty
+    extra_accounts with metadata None builds the
+    missing-account shape."""
+    def option_u64(value):
+        if value is None:
+            return b"\x00"
+        return b"\x01" + struct.pack("<Q", value)
+
+    accounts = []
+    if metadata is not None:
+        accounts.append((metadata, False, writable))
+    accounts += [(pubkey, signer, False)
+                 for pubkey, signer in extra_accounts]
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            accounts,
+            token_metadata_discriminator("emitter")
+            + option_u64(start) + option_u64(end))
+
+
+def observed_return_data(evidence):
+    """Transaction return data bytes from tx evidence, or
+    None where none was set. Pure. The getTransaction
+    meta returnData is authoritative where the backend
+    provides it (an empty base64 string is empty return
+    data, distinct from absent); the runtime's
+    "Program return:" log line, already parsed into the
+    evidence cpi shape, is the fallback. A program that
+    set no return data reads as None either way."""
+    evidence = evidence or {}
+    meta = evidence.get("return_data")
+    if meta is not None:
+        return base64.b64decode(meta.get("data_base64")
+                                 or "")
+    logged = (evidence.get("cpi") or {}).get(
+        "return_data") or []
+    if logged:
+        return base64.b64decode(
+            logged[0].get("data_base64") or "")
+    return None
+
+
+def multisig_metadata_emit_cases(addresses):
+    """(label, instruction, expect_ok, reason, signers,
+    model, expected_return) rows. Pure. addresses carries
+    member_a..c, mallory, holder, multisig, mint,
+    plain_mint, external, and payer. The multisig is
+    already initialized 2-of-3 and is both the pointer
+    authority (aiming at the mint itself) and the mint
+    authority; no TokenMetadata exists yet. Model is the
+    exact state after the case: which role holds the mint
+    authority and the metadata (None before
+    initialization, else its update-authority role, name,
+    symbol, uri, and additional pairs). expected_return
+    is the exact return-data bytes the case sets, or
+    None where the case sets none that the transaction
+    evidence records (an empty Emit slice included). Each refusal differs from
+    a succeeding instruction in one respect -- signer
+    set, repetition, the authority account, the metadata
+    account, or the instruction data."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig, mint = addresses["multisig"], addresses["mint"]
+    plain_mint = addresses["plain_mint"]
+    external = addresses["external"]
+    holder, mallory = addresses["holder"], addresses["mallory"]
+
+    def metadata(name=MP_NAME_BEFORE):
+        return {"update_authority": "holder", "name": name,
+                "symbol": MP_SYMBOL_BEFORE,
+                "uri": MP_URI_BEFORE, "additional": []}
+
+    def state(mint_authority, meta):
+        return {"mint_authority": mint_authority,
+                "metadata": meta}
+
+    before = state("multisig", None)
+    rotated = state("holder", None)
+    live = state("holder", metadata())
+    named = state("holder", metadata(MP_NAME_AFTER))
+    value = token_metadata_value_bytes(
+        holder, mint,
+        {**metadata(), "update_authority": holder})
+    value_after = token_metadata_value_bytes(
+        holder, mint,
+        {**metadata(MP_NAME_AFTER),
+         "update_authority": holder})
+    size = len(value)
+
+    def initialize(mint_authority, signer, signers=()):
+        return initialize_token_metadata_instruction(
+            mint, holder, mint_authority, signer,
+            MP_NAME_BEFORE, MP_SYMBOL_BEFORE, MP_URI_BEFORE,
+            signer_accounts=signers)
+
+    def rotate(signer_accounts):
+        return multisig_set_authority_instruction(
+            mint, multisig, signer_accounts, 0, holder,
+            behavior.TOKEN_2022_PROGRAM_ID)
+
+    def emit(account=mint, start=None, end=None, **kw):
+        return emit_token_metadata_instruction(
+            account, start, end, **kw)
+
+    unsigned = ("the mint authority account itself must "
+                "sign; members beside the unsigned "
+                "multisig do not count")
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    return [
+        ("emit-before-metadata", emit(), False,
+         "the mint carries no TokenMetadata TLV yet", (),
+         before, None),
+        ("initialize-metadata-one-member",
+         initialize(multisig, False, [(a, True)]), False,
+         unsigned, ("member_a",), before, None),
+        ("initialize-metadata-duplicate-member",
+         initialize(multisig, False, [(a, True), (a, True)]),
+         False, duplicate + "; " + unsigned,
+         ("member_a",), before, None),
+        ("initialize-metadata-member-and-nonmember",
+         initialize(multisig, False,
+                    [(a, True), (mallory, True)]), False,
+         nonmember + "; " + unsigned,
+         ("member_a", "mallory"), before, None),
+        ("initialize-metadata-two-members-unsigned-multisig",
+         initialize(multisig, False, [(a, True), (b, True)]),
+         False,
+         "two distinct members meet the threshold, but "
+         + unsigned, ("member_a", "member_b"), before,
+         None),
+        ("initialize-metadata-three-members-unsigned-multisig",
+         initialize(multisig, False,
+                    [(a, True), (b, True), (c, True)]), False,
+         "all three members signing still does not "
+         "substitute: " + unsigned,
+         ("member_a", "member_b", "member_c"), before, None),
+        ("initialize-metadata-member-as-mint-authority",
+         initialize(a, True), False,
+         "a member is not the mint authority account",
+         ("member_a",), before, None),
+        ("initialize-metadata-wrong-mint-authority",
+         initialize(mallory, True), False,
+         "the signer is not the mint authority",
+         ("mallory",), before, None),
+        ("rotate-mint-authority-one-member",
+         rotate([(c, True)]), False, threshold,
+         ("member_c",), before, None),
+        ("rotate-mint-authority-duplicate-member",
+         rotate([(c, True), (c, True)]), False, duplicate,
+         ("member_c",), before, None),
+        ("rotate-mint-authority-member-and-nonmember",
+         rotate([(c, True), (mallory, True)]), False,
+         nonmember, ("member_c", "mallory"), before, None),
+        ("rotate-mint-authority-two-members",
+         rotate([(b, True), (c, True)]), True, None,
+         ("member_b", "member_c"), rotated, None),
+        ("initialize-metadata-by-former-multisig-two-members",
+         initialize(multisig, False, [(a, True), (b, True)]),
+         False,
+         "the multisig is no longer the mint authority, "
+         "and " + unsigned, ("member_a", "member_b"),
+         rotated, None),
+        ("initialize-token-metadata-by-holder",
+         initialize(holder, True), True, None, ("holder",),
+         live, None),
+        ("emit-full", emit(), True, None, (), live, value),
+        ("emit-explicit-full-range", emit(start=0, end=size),
+         True, None, (), live, value),
+        ("emit-end-only", emit(end=64), True, None, (),
+         live, value[:64]),
+        ("emit-start-only", emit(start=64), True, None, (),
+         live, value[64:]),
+        ("emit-name-subrange", emit(start=64, end=83), True,
+         None, (), live, value[64:83]),
+        ("emit-empty-range", emit(start=10, end=10), True,
+         None, (), live, None),
+        ("emit-start-at-end", emit(start=size), True, None,
+         (), live, None),
+        ("emit-reversed-range", emit(start=83, end=64), True,
+         None, (), live, None),
+        ("emit-end-beyond-length", emit(end=size + 1), True,
+         None, (), live, None),
+        ("emit-start-beyond-length", emit(start=size + 1),
+         True, None, (), live, None),
+        ("emit-extra-account-ignored",
+         emit(extra_accounts=[(mallory, False)]), True,
+         None, (), live, value),
+        ("emit-writable-metadata", emit(writable=True), True,
+         None, (), live, value),
+        ("emit-external-account", emit(account=external),
+         False,
+         "the account is not owned by Token-2022", (),
+         live, None),
+        ("emit-plain-mint-no-metadata",
+         emit(account=plain_mint), False,
+         "a Token-2022 mint without TokenMetadata has "
+         "nothing to emit", (), live, None),
+        ("emit-multisig-account", emit(account=multisig),
+         False,
+         "the multisig account is not a mint with "
+         "TokenMetadata", (), live, None),
+        ("emit-missing-account", emit(account=None), False,
+         "Emit expects the metadata account", (), live,
+         None),
+        ("emit-malformed-option-tag",
+         (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+          [(mint, False, False)],
+          token_metadata_discriminator("emitter")
+          + bytes([2, 0])),
+         False,
+         "the start Option tag is neither 0 nor 1", (),
+         live, None),
+        ("update-field-name-by-holder",
+         update_token_metadata_field_instruction(
+             mint, holder, "name", MP_NAME_AFTER,
+             authority_signer=True),
+         True, None, ("holder",), named, None),
+        ("emit-full-after-update", emit(), True, None, (),
+         named, value_after),
+    ]
+
+
+def _multisig_metadata_emit_leg(url, payer):
+    """Token-2022 Emit and a multisig mint authority
+    initializing TokenMetadata.
+
+    Setup creates and initializes the 2-of-3 multisig,
+    creates the 234-byte mint funded with the rent-exempt
+    lamports for the largest modeled metadata size,
+    initializes MetadataPointer naming the multisig as
+    authority and the mint itself as the metadata
+    address, and initializes the mint with the multisig
+    as mint authority and no freeze authority; a plain
+    82-byte Token-2022 mint (payer mint authority) stands
+    beside it as the non-metadata Emit target. The
+    multisig_metadata_emit_cases sequence then runs as
+    signed transactions with the validator payer as fee
+    payer; bytes and lamports of the multisig, the mint,
+    the plain mint, and the external address (never
+    created) are read back after every case and compared
+    to the exact modeled state, refusals included, and
+    each case's observed return data is compared byte
+    for byte with the modeled Emit slice. Genesis
+    preload of the pinned Token-2022 bytes, as in the
+    other legs; not an audit."""
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-metadata-emit-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    holder = throwaway("holder")
+    mallory = throwaway("mallory")
+    external = throwaway("external")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint", "plain_mint")}
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    plain_mint = account_kps["plain_mint"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    addresses = {
+        "multisig": multisig, "mint": mint,
+        "plain_mint": plain_mint,
+        "external": external.pubkey, "holder": holder.pubkey,
+        "mallory": mallory.pubkey, "payer": payer.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    role_pubkeys = {**addresses, None: None}
+
+    def modeled_mint(model):
+        meta = model["metadata"]
+        return metadata_pointer_mint_bytes(
+            role_pubkeys[model["mint_authority"]], mint,
+            multisig, mint,
+            None if meta is None else {
+                **meta,
+                "update_authority":
+                    role_pubkeys[meta["update_authority"]]})
+
+    cases = multisig_metadata_emit_cases(addresses)
+    pre_model = cases[0][5]
+    mint_len_max = max(
+        len(modeled_mint(model))
+        for _l, _i, _o, _r, _s, model, _e in cases)
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    multisig_rent = _rpc(
+        url, "getMinimumBalanceForRentExemption",
+        [MULTISIG_LEN])
+    mint_lamports = _rpc(
+        url, "getMinimumBalanceForRentExemption",
+        [mint_len_max])
+    plain_mint_lamports = _rpc(
+        url, "getMinimumBalanceForRentExemption",
+        [behavior.MINT_LEN])
+    for role, space, lamports in (
+            ("multisig", MULTISIG_LEN, multisig_rent),
+            ("mint", MP_MINT_LEN_BEFORE_METADATA,
+             mint_lamports),
+            ("plain_mint", behavior.MINT_LEN,
+             plain_mint_lamports)):
+        kp = account_kps[role]
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, lamports, space)
+            + token_key)])
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-metadata-pointer", [payer], [
+        initialize_metadata_pointer_instruction(
+            mint, multisig, mint)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, multisig, None,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-plain-mint", [payer], [
+        initialize_mint2_instruction(
+            plain_mint, behavior.DECIMALS, payer.pubkey,
+            None, behavior.TOKEN_2022_PROGRAM_ID)])
+
+    plain_mint_bytes = behavior.encode_mint({
+        "initialized": True, "decimals": behavior.DECIMALS,
+        "supply": 0, "mint_authority": payer.pubkey,
+        "freeze_authority": None})
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": modeled_mint(model),
+            "plain_mint": plain_mint_bytes,
+            "external": None,
+        }
+
+    def modeled_lamports(model):
+        return {"multisig": multisig_rent,
+                "mint": mint_lamports,
+                "plain_mint": plain_mint_lamports,
+                "external": 0}
+
+    watched = {"multisig": multisig, "mint": mint,
+               "plain_mint": plain_mint,
+               "external": external.pubkey}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    signer_kps = {**member_kps, "holder": holder,
+                  "mallory": mallory}
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model, expected_return in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        evidence = _tx_evidence(url, sig)
+        observed = observed_return_data(evidence)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "mint_len": len(expected["mint"]),
+            "model": model,
+            "expected_return_len": (
+                None if expected_return is None
+                else len(expected_return)),
+            "expected_return_data_base64": (
+                None if expected_return is None else
+                base64.b64encode(
+                    expected_return).decode()),
+            "return_len": (
+                None if observed is None
+                else len(observed)),
+            "return_data_base64": (
+                None if observed is None else
+                base64.b64encode(observed).decode()),
+            "return_match": observed == expected_return,
+            "evidence": evidence,
+        })
+        previous = after
+        final_model = model
+    final = previous
+    decoded = metadata_pointer_decode(final["mint"][1]) or {}
+    meta = decoded.get("metadata") or {}
+
+    def b58_or_none(pubkey):
+        return (None if pubkey is None
+                else chain.b58encode(pubkey))
+
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at its "
+                "canonical id, as in the token legs; one "
+                "mint carries MetadataPointer (2-of-3 "
+                "multisig authority, pointing at the mint "
+                "itself) and starts with the multisig as "
+                "mint authority. Initializing TokenMetadata "
+                "requires the mint-authority account itself "
+                "to sign, so one member, a duplicate, a "
+                "member plus a nonmember, two distinct "
+                "members, and all three members beside the "
+                "unsigned multisig are all refused; "
+                "SetAuthority type 0 does validate the "
+                "multisig way, so two members rotate the "
+                "mint authority to a single key, which "
+                "initializes the metadata. Emit (the "
+                "emitter discriminator plus borsh "
+                "Option<u64> start/end, the metadata "
+                "account alone readonly) writes the "
+                "requested slice of the TokenMetadata TLV "
+                "value as transaction return data; an "
+                "out-of-range or reversed range succeeds "
+                "with no return data set, and an empty "
+                "in-range slice likewise records none, "
+                "extra accounts are unread, and a writable "
+                "metadata account is accepted. Emit on a "
+                "mint without TokenMetadata, a plain mint, "
+                "the multisig account, a never-created "
+                "external address, and with no account are "
+                "refused, as is a malformed Option tag. "
+                "The metadata update authority stays the "
+                "single key; its multisig trap is the "
+                "metadata-pointer leg's, not repeated; "
+                "not an audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "plain_mint": chain.b58encode(plain_mint),
+        "mint_len_before_metadata":
+            MP_MINT_LEN_BEFORE_METADATA,
+        "mint_len_max": mint_len_max,
+        "mint_len_after": len(final["mint"][1] or b""),
+        "mint_lamports": mint_lamports,
+        "plain_mint_lamports": plain_mint_lamports,
+        "external_address": external.address,
+        "mint_authority_after":
+            (behavior.decode_mint(final["mint"][1]) or {})
+            .get("mint_authority"),
+        "holder_address": holder.address,
+        "pointer_authority_after": b58_or_none(
+            decoded.get("pointer_authority")),
+        "metadata_address_after": b58_or_none(
+            decoded.get("metadata_address")),
+        "metadata_update_authority_after": b58_or_none(
+            meta.get("update_authority")),
+        "name_after": meta.get("name"),
+        "symbol_after": meta.get("symbol"),
+        "uri_after": meta.get("uri"),
+        "additional_after": meta.get("additional"),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1]),
+        "metadata_decoded": {
+            "pointer_authority": b58_or_none(
+                decoded.get("pointer_authority")),
+            "metadata_address": b58_or_none(
+                decoded.get("metadata_address")),
+            "update_authority": b58_or_none(
+                meta.get("update_authority")),
+            "mint": b58_or_none(meta.get("mint")),
+            "name": meta.get("name"),
+            "symbol": meta.get("symbol"),
+            "uri": meta.get("uri"),
+            "additional": meta.get("additional")},
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"]
+                and r["return_match"] for r in rows)
         and all(r["unchanged"] for r in rows
                 if not r["actual_ok"])
         and all(leg["bytes_match"].values()))
@@ -21533,6 +22207,11 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 multisig_metadata_pointer = \
                     _multisig_metadata_pointer_leg(url, payer)
                 multisig_metadata_pointer["preload"] = preload
+            if "token_2022_multisig_metadata_emit" \
+                    in selected:
+                multisig_metadata_emit = \
+                    _multisig_metadata_emit_leg(url, payer)
+                multisig_metadata_emit["preload"] = preload
             if "token_2022_multisig_memo_cpi_guard" \
                     in selected:
                 multisig_memo_cpi_guard = \
@@ -24478,6 +25157,156 @@ def _multisig_metadata_pointer_leg_ok(leg):
         and meta.get("additional") == [])
 
 
+def _multisig_metadata_emit_leg_ok(leg):
+    """Main-gate shape for the Token-2022 metadata Emit /
+    multisig mint-authority leg. Pure. The mint starts
+    at 234 bytes with the 2-of-3 multisig as mint and
+    pointer authority; initializing TokenMetadata under
+    the multisig is refused at every member signer set,
+    SetAuthority type 0 rotates the mint authority to
+    the holder at two distinct members, the holder
+    initializes the metadata (364 bytes, 370 after the
+    name update), and Emit writes the modeled
+    TokenMetadata value slice as return data -- absent
+    for an empty in-range slice and for a reversed or
+    out-of-range one alike."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    mint = leg.get("mint_decoded") or {}
+    meta = leg.get("metadata_decoded") or {}
+    missing = "MissingRequiredSignature"
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len_before_metadata")
+            == MP_MINT_LEN_BEFORE_METADATA
+        and leg.get("mint_len_max") == 370
+        and leg.get("mint_len_after") == 370
+        and isinstance(leg.get("mint_lamports"), int)
+        and leg.get("mint_lamports") > 0
+        and isinstance(leg.get("plain_mint_lamports"), int)
+        and leg.get("plain_mint_lamports") > 0
+        and leg.get("mint_authority_after")
+            == leg.get("holder_address")
+        and leg.get("pointer_authority_after")
+            == leg.get("multisig_account")
+        and leg.get("metadata_address_after")
+            == leg.get("mint")
+        and leg.get("metadata_update_authority_after")
+            == leg.get("holder_address")
+        and leg.get("name_after") == MP_NAME_AFTER
+        and leg.get("symbol_after") == MP_SYMBOL_BEFORE
+        and leg.get("uri_after") == MP_URI_BEFORE
+        and leg.get("additional_after") == []
+        and leg.get("external_address")
+            not in (None, leg.get("mint"),
+                    leg.get("plain_mint"),
+                    leg.get("multisig_account"))
+        and leg.get("plain_mint")
+            not in (None, leg.get("mint"),
+                    leg.get("multisig_account"))
+        and [c.get("label") for c in cases] == [
+            "emit-before-metadata",
+            "initialize-metadata-one-member",
+            "initialize-metadata-duplicate-member",
+            "initialize-metadata-member-and-nonmember",
+            "initialize-metadata-two-members-unsigned-multisig",
+            "initialize-metadata-three-members-unsigned-multisig",
+            "initialize-metadata-member-as-mint-authority",
+            "initialize-metadata-wrong-mint-authority",
+            "rotate-mint-authority-one-member",
+            "rotate-mint-authority-duplicate-member",
+            "rotate-mint-authority-member-and-nonmember",
+            "rotate-mint-authority-two-members",
+            "initialize-metadata-by-former-multisig-two-members",
+            "initialize-token-metadata-by-holder",
+            "emit-full",
+            "emit-explicit-full-range",
+            "emit-end-only",
+            "emit-start-only",
+            "emit-name-subrange",
+            "emit-empty-range",
+            "emit-start-at-end",
+            "emit-reversed-range",
+            "emit-end-beyond-length",
+            "emit-start-beyond-length",
+            "emit-extra-account-ignored",
+            "emit-writable-metadata",
+            "emit-external-account",
+            "emit-plain-mint-no-metadata",
+            "emit-multisig-account",
+            "emit-missing-account",
+            "emit-malformed-option-tag",
+            "update-field-name-by-holder",
+            "emit-full-after-update"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, False, False, False, False,
+            False, False, False, False, True, False, True,
+            True, True, True, True, True, True, True, True,
+            True, True, True, True, False, False, False,
+            False, False, True, True]
+        and [c.get("error_kind") for c in cases] == [
+            "InvalidAccountData", missing, missing, missing,
+            missing, missing, "Custom", "Custom", missing,
+            missing, missing, None, missing, None, None,
+            None, None, None, None, None, None, None, None,
+            None, None, None, "IncorrectProgramId",
+            "InvalidAccountData", "InvalidAccountData",
+            "NotEnoughAccountKeys", "Custom", None, None]
+        and [c.get("signers") for c in cases] == [
+            [], ["member_a"], ["member_a"],
+            ["member_a", "mallory"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b", "member_c"],
+            ["member_a"], ["mallory"], ["member_c"],
+            ["member_c"], ["member_c", "mallory"],
+            ["member_b", "member_c"],
+            ["member_a", "member_b"], ["holder"], [], [],
+            [], [], [], [], [], [], [], [], [], [], [], [],
+            [], [], [], ["holder"], []]
+        and [c.get("mint_len") for c in cases] == (
+            [234] * 13 + [364] * 18 + [370] * 2)
+        and [c.get("return_len") for c in cases] == [
+            None, None, None, None, None, None, None, None,
+            None, None, None, None, None, None, 126, 126,
+            64, 62, 19, None, None, None, None, None, 126,
+            126,
+            None, None, None, None, None, None, 132]
+        and [c.get("expected_return_len") for c in cases]
+            == [c.get("return_len") for c in cases]
+        and all(c.get("state_match")
+                and c.get("lamports_match")
+                and c.get("return_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 4
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and mint.get("mint_authority")
+            == leg.get("holder_address")
+        and mint.get("supply") == 0
+        and mint.get("decimals") == behavior.DECIMALS
+        and mint.get("freeze_authority") is None
+        and meta.get("pointer_authority")
+            == leg.get("multisig_account")
+        and meta.get("metadata_address") == leg.get("mint")
+        and meta.get("update_authority")
+            == leg.get("holder_address")
+        and meta.get("mint") == leg.get("mint")
+        and meta.get("name") == MP_NAME_AFTER
+        and meta.get("symbol") == MP_SYMBOL_BEFORE
+        and meta.get("uri") == MP_URI_BEFORE
+        and meta.get("additional") == [])
+
+
 def _multisig_group_member_leg_ok(leg):
     """Main-gate shape for the Token-2022 group/member
     multisig leg. Pure. The group mint grows 234 to 318
@@ -26205,6 +27034,11 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_metadata_pointer") or {}),
+        "token_2022_multisig_metadata_emit":
+            lambda: _multisig_metadata_emit_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_metadata_emit") or {}),
         "token_2022_multisig_memo_cpi_guard":
             lambda: _multisig_memo_cpi_guard_leg_ok(
                 out.get(
