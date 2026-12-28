@@ -92,6 +92,8 @@ RECEIPTS = {
         "proof/receipts/metaplex-bubblegum-2026-12-27.json",
     "switchboard-on-demand":
         "proof/receipts/switchboard-on-demand-2026-12-27.json",
+    "jupiter-perps":
+        "proof/receipts/jupiter-perps-2026-12-27.json",
 }
 
 COLORS = {
