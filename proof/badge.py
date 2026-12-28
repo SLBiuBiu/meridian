@@ -124,6 +124,9 @@ RECEIPTS = {
     "metaplex-auction-house":
         "proof/receipts/"
         "metaplex-auction-house-2026-12-28.json",
+    "metaplex-token-auth-rules":
+        "proof/receipts/"
+        "metaplex-token-auth-rules-2026-12-28.json",
 }
 
 COLORS = {
