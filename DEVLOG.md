@@ -1121,3 +1121,18 @@ proved; receipt gen 10m52s under parallel-lane contention. Receipt:
 Sanctum Infinity twenty-ninth, off-curve PDA authority, no verified
 build record, verified fresh. Outreach unchanged (0 stars, 1 fork).
 682 tests.
+
+## 2026-12-27 iteration 27
+Validator: Token-2022 default-state leg under multisig, 37 cases,
+accounts/ATA start frozen, thaw and extension-authority rotations
+(fee config, withdraw, permanent delegate) threshold-gated and
+independent, UpdateDefaultAccountState at threshold, refusals
+unchanged; filtered local run ~122s. Bridge: arbitrary checkpoint
+induction proved in Lean (trace-length/outcome/packed corollaries,
+chains compose over append), three further abort Memo executions
+kernel decided (56 inputs), equivalence not proved; receipt gen
+11m31s under parallel-lane contention. Receipt: Metaplex Bubblegum
+thirtieth, ID verified official, off-curve PDA authority, verified
+build record predates deployment, verified fresh. Outreach unchanged
+(0 stars, 1 fork).
+695 tests.
