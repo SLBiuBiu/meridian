@@ -8454,6 +8454,267 @@ theorem serEntry_of_deserialize_slice {fp : FProg}
     (serEntry_slice_execution P hbound hWF hcount hix
       hprog hentry hagree hpres).2⟩
 
+/- Outcome classification: every execution outcome, in
+   both layers, is exactly one of running at the fuel
+   boundary (fuel exhausted before halt or fault, not
+   success), halted, or fault -- exhaustive and
+   pairwise exclusive. The class is preserved where
+   the earlier legs compose executions: across a
+   fuel split (a terminal first segment decides the
+   whole run, a running first segment hands the
+   class to its continuation), across an arbitrary
+   fast checkpoint chain (the chain boundary is
+   running and every continuation's class is the
+   whole run's class), across the abstract/fast
+   simulation, and across the serialized-entry /
+   entrypoint-slice correspondence under its
+   slice-agreement invariant. Classification is a
+   statement about this model: it does not show any
+   concrete input halts, faults or runs, unvisited
+   does not mean unreachable, and whole-program
+   equivalence is not proved.
+   proof/sbpf_outcome_class.py kernel-decides the
+   census over eighty-three executions. -/
+
+/-- The three outcome classes of a fuel-bounded
+    execution. `running` at a fuel boundary means
+    the fuel ran out before halt or fault, not
+    success; `halted` and `fault` are terminal. -/
+inductive OutcomeClass where
+  | running
+  | halted
+  | fault
+deriving DecidableEq
+
+/-- Class of a semantics outcome. -/
+def outcomeClass : Outcome → OutcomeClass
+  | .running _ => .running
+  | .halted _ _ => .halted
+  | .fault _ _ => .fault
+
+/-- Class of a fast outcome, same three classes. -/
+def fOutcomeClass : FOutcome → OutcomeClass
+  | .running _ => .running
+  | .halted _ _ => .halted
+  | .fault _ _ => .fault
+
+/-- Trichotomy for semantics outcomes: the class is
+    `running` iff the outcome is a running state,
+    `halted` iff it is a halt with some value, and
+    `fault` iff it is a fault -- so every outcome
+    has exactly one of the three forms, the class
+    being a single value. -/
+theorem outcome_classification (o : Outcome) :
+    (outcomeClass o = .running
+        ↔ ∃ s, o = .running s)
+      ∧ (outcomeClass o = .halted
+          ↔ ∃ r s, o = .halted r s)
+      ∧ (outcomeClass o = .fault
+          ↔ ∃ f s, o = .fault f s) := by
+  cases o <;> simp [outcomeClass]
+
+/-- Trichotomy for fast outcomes, same three forms. -/
+theorem fOutcome_classification (o : FOutcome) :
+    (fOutcomeClass o = .running
+        ↔ ∃ s, o = .running s)
+      ∧ (fOutcomeClass o = .halted
+          ↔ ∃ r s, o = .halted r s)
+      ∧ (fOutcomeClass o = .fault
+          ↔ ∃ f s, o = .fault f s) := by
+  cases o <;> simp [fOutcomeClass]
+
+/-- Exclusivity, stated directly: no semantics
+    outcome is both running and halted, both running
+    and fault, or both halted and fault. With
+    `outcome_classification` this is exactly one of
+    the three, not at most one. -/
+theorem outcomeClass_exclusive (o : Outcome) :
+    ¬ ((∃ s, o = .running s)
+        ∧ (∃ r s, o = .halted r s))
+      ∧ ¬ ((∃ s, o = .running s)
+        ∧ (∃ f s, o = .fault f s))
+      ∧ ¬ ((∃ r s, o = .halted r s)
+        ∧ (∃ f s, o = .fault f s)) := by
+  cases o <;> simp
+
+/-- Classification across a fuel split, composing
+    `runFuel_append`: if the first `m` fuel ends
+    running in `s'`, the class of the whole `m + n`
+    run is the class of the `n`-fuel continuation
+    from `s'`; if the first segment is already
+    terminal (class not `running`), the whole run
+    is that same outcome, so its class -- halted or
+    fault, with the same value, fault and state --
+    is final no matter how much fuel follows. -/
+theorem runFuel_append_classification (prog : Prog)
+    (m n : Nat) (s : State) :
+    (∀ s', runFuel prog m s = .running s' →
+        outcomeClass (runFuel prog (m + n) s)
+          = outcomeClass (runFuel prog n s'))
+      ∧ (outcomeClass (runFuel prog m s) ≠ .running →
+          runFuel prog (m + n) s
+            = runFuel prog m s) := by
+  constructor
+  · intro s' hrun
+    rw [runFuel_append prog m n s, hrun]
+  · intro hterm
+    rw [runFuel_append prog m n s]
+    cases hfirst : runFuel prog m s with
+    | running s' =>
+        exact absurd (by rw [hfirst]; rfl) hterm
+    | halted r s' => rfl
+    | fault f s' => rfl
+
+/-- Classification across a fast fuel split,
+    composing `runFastTraceFuel_append_cases`:
+    either the first `m` fuel ends running and the
+    class of the whole `m + n` run is the class of
+    the `n`-fuel continuation from the boundary
+    state, or the whole run is the first segment
+    itself, outcome and trace, so a terminal class
+    reached inside the first segment is final. -/
+theorem runFastTraceFuel_append_classification
+    (fp : FProg) (m n : Nat) (s : FState) :
+    (∃ s', (runFastTraceFuel fp m s).1 = .running s'
+        ∧ fOutcomeClass
+            (runFastTraceFuel fp (m + n) s).1
+          = fOutcomeClass
+              (runFastTraceFuel fp n s').1)
+      ∨ runFastTraceFuel fp (m + n) s
+          = runFastTraceFuel fp m s := by
+  cases runFastTraceFuel_append_cases fp m n s with
+  | inl h =>
+      obtain ⟨s', hrun, hwhole⟩ := h
+      exact Or.inl ⟨s', hrun, by rw [hwhole]⟩
+  | inr h => exact Or.inr h
+
+/-- Classification across an arbitrary fast
+    checkpoint chain, composing
+    `runFastTraceFuel_runningCheckpoints_outcome`:
+    the run over the chain's total fuel ends in the
+    running class (the chain boundary `send`), and
+    for every continuation fuel `k` the class of
+    the whole `ms.sum + k` run is exactly the class
+    of the `k`-fuel continuation from `send` -- the
+    running segments decide nothing about the final
+    class beyond reaching the boundary. -/
+theorem runningCheckpoints_classification
+    {fp : FProg} {s send : FState} {ms : List Nat}
+    (hchain : RunningCheckpoints fp s ms send) :
+    fOutcomeClass (runFastTraceFuel fp ms.sum s).1
+        = .running
+      ∧ ∀ k : Nat,
+          fOutcomeClass
+              (runFastTraceFuel fp (ms.sum + k) s).1
+            = fOutcomeClass
+                (runFastTraceFuel fp k send).1 := by
+  constructor
+  · have h := runFastTraceFuel_runningCheckpoints_outcome
+      hchain 0
+    rw [Nat.add_zero] at h
+    rw [h]
+    rfl
+  · intro k
+    rw [runFastTraceFuel_runningCheckpoints_outcome
+      hchain k]
+
+/-- Abstraction preserves the class: a fast outcome
+    and its abstracted semantics outcome are running,
+    halted or fault together. -/
+theorem absOutcome_class (o : FOutcome) :
+    outcomeClass (absOutcome o) = fOutcomeClass o := by
+  cases o <;> rfl
+
+/-- Related outcomes have the same class: the
+    simulation relation never relates a running
+    outcome to a halted or fault one. Composes
+    `absOutcomeSim_iff` with `absOutcome_class`. -/
+theorem absOutcomeSim_class {o : FOutcome}
+    {a : Outcome} (h : AbsOutcomeSim o a) :
+    fOutcomeClass o = outcomeClass a := by
+  obtain ⟨rfl, -⟩ := absOutcomeSim_iff.mp h
+  exact (absOutcome_class o).symm
+
+/-- Classification is preserved by the abstract/fast
+    simulation at every fuel: under the destination
+    bound, related entry states give fast and
+    semantics executions of the same class --
+    running at the fuel boundary together, halted
+    together, fault together. Composes
+    `runFastTraceFuel_absSim_of_dstBoundOk` with
+    `absOutcomeSim_class`. -/
+theorem absSim_outcome_class {fp : FProg}
+    (hbound : fDstBoundOk fp = true)
+    (n : Nat) (s : FState) (a : State)
+    (hsim : AbsSim s a) :
+    fOutcomeClass (runFastTraceFuel fp n s).1
+      = outcomeClass (runFuel (absProg fp) n a) :=
+  absOutcomeSim_class
+    (runFastTraceFuel_absSim_of_dstBoundOk hbound n s a
+      hsim).1
+
+/-- Classification across the serialized-entry /
+    entrypoint-slice correspondence: under the same
+    slice-agreement invariant `P` as
+    `serEntry_slice_execution` (a hypothesis, not
+    proved for a concrete slice), at every fuel the
+    fast execution from the fast serialized entry
+    state, the slice execution from the serialized
+    entry state, and the whole-program semantics
+    execution all have the same outcome class. A
+    halt or fault seen in any one of the three is
+    a halt or fault in the other two, and running
+    at the fuel boundary is running in all three;
+    the invariant itself is not discharged here. -/
+theorem serEntry_slice_outcome_class {fp : FProg}
+    {imageLen entryPc basePc : Nat}
+    {slots : List (List Nat)}
+    {syscalls : List (Nat × Syscall)}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (P : State → Prop)
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hentry : P (serAbsEntry imageLen entryPc entries
+      ix prog))
+    (hagree : ∀ s, P s →
+      (absProg fp).insnAt s.pc
+        = (progOfSlice basePc slots syscalls
+            fp.textOffset fp.imageLen fp.textLen).insnAt
+            s.pc
+        ∧ (absProg fp).syscallAt s.pc
+          = (progOfSlice basePc slots syscalls
+              fp.textOffset fp.imageLen
+              fp.textLen).syscallAt s.pc)
+    (hpres : ∀ s, P s → ∀ s',
+      step (absProg fp) s = .running s' → P s') :
+    ∀ n : Nat,
+      fOutcomeClass
+          (runFastTraceFuel fp n
+            (serFastEntry imageLen entryPc entries ix
+              prog)).1
+        = outcomeClass
+            (runFuel (progOfSlice basePc slots syscalls
+                fp.textOffset fp.imageLen fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+        ∧ outcomeClass
+            (runFuel (progOfSlice basePc slots syscalls
+                fp.textOffset fp.imageLen fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+          = outcomeClass
+              (runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)) := by
+  intro n
+  obtain ⟨hslice, -, hsim, -⟩ :=
+    (serEntry_slice_execution P hbound hWF hcount hix
+      hprog hentry hagree hpres).2 n
+  exact ⟨absOutcomeSim_class hsim, by rw [hslice]⟩
+
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
 -- decide it; they pin the semantics to the interpreter's

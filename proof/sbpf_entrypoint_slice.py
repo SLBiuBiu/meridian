@@ -467,7 +467,8 @@ def prior_cases(receipts_dir=sc.RECEIPTS):
     serialized-entry receipts included), each trace
     tied to its decided chunks."""
     return sc.prior_cases(receipts_dir,
-                          exclude={OWN_RECEIPT})
+                          exclude={OWN_RECEIPT,
+                          "memo-outcome-class-2026-12-28.json"})
 
 
 def census_data(elf, cases):
