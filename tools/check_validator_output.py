@@ -3926,6 +3926,292 @@ def check_token_2022_multisig_group_member(out):
         assert case["evidence"]["available"], case
         assert case["evidence"]["compute_units"] > 0, case
 
+def check_token_2022_multisig_group_member_init(out):
+    gm = out["token_2022_multisig_group_member_init"]
+    assert (
+        gm["preload"] == "agave genesis --bpf-program"
+        ), gm
+    assert gm["all_agree"] and gm["pre_state_match"], gm
+    assert (
+        gm["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        ), gm
+    assert (
+        gm["multisig_len"] == 355 and
+        len(set(gm["members"])) == 3
+        ), gm
+    assert (
+        gm["mint_len_before_group"] == 234 and
+        gm["group_mint_len_after"] == 318 and
+        gm["member_mint_len_after"] == 310 and
+        gm["group_mint_lamports"] > 0 and
+        gm["member_mint_lamports"] > 0
+        ), gm
+    assert (
+        gm["external_owner"] ==
+        "11111111111111111111111111111111" and
+        gm["external_lamports"] > 0 and
+        gm["external_address"] not in (
+            gm["group_mint"], gm["member_mint"],
+            gm["multisig_account"], gm["holder_address"])
+        ), gm
+    assert (
+        gm["group_mint_authority_after"] ==
+        gm["multisig_account"] and
+        gm["member_mint_authority_after"] ==
+        gm["multisig_account"] and
+        gm["group_pointer_authority_after"] ==
+        gm["holder_address"] and
+        gm["group_address_after"] == gm["group_mint"] and
+        gm["group_update_authority_after"] ==
+        gm["holder_address"] and
+        gm["group_size_after"] == 1 and
+        gm["group_max_size_after"] == 3
+        ), gm
+    assert (
+        gm["member_pointer_authority_after"] ==
+        gm["holder_address"] and
+        gm["member_address_after"] == gm["member_mint"] and
+        gm["member_number_after"] == 1
+        ), gm
+    assert (
+        [c["label"] for c in gm["cases"]] ==
+        ['initialize-group-one-member',
+        'initialize-group-duplicate-member',
+        'initialize-group-member-and-nonmember',
+        'initialize-group-two-members-unsigned-multisig',
+        'initialize-group-three-members-unsigned-multisig',
+        'initialize-group-member-as-mint-authority',
+        'initialize-group-wrong-mint-authority',
+        'rotate-group-mint-authority-one-member',
+        'rotate-group-mint-authority-duplicate-member',
+        'rotate-group-mint-authority-member-and-nonmember',
+        'rotate-group-mint-authority-two-members',
+        'initialize-group-by-former-multisig-two-members',
+        'update-group-pointer-to-foreign-owned',
+        'initialize-group-pointer-foreign-owned',
+        'update-group-pointer-back',
+        'reinitialize-group-by-holder',
+        'rotate-group-mint-authority-back-to-multisig',
+        'initialize-member-one-member',
+        'initialize-member-duplicate-member',
+        'initialize-member-member-and-nonmember',
+        'initialize-member-two-members-unsigned-multisig',
+        'initialize-member-three-members-unsigned-multisig',
+        'initialize-member-member-as-mint-authority',
+        'initialize-member-wrong-mint-authority',
+        'rotate-member-mint-authority-one-member',
+        'rotate-member-mint-authority-duplicate-member',
+        'rotate-member-mint-authority-member-and-nonmember',
+        'rotate-member-mint-authority-two-members',
+        'initialize-member-by-former-multisig-two-members',
+        'update-member-pointer-to-foreign-owned',
+        'initialize-member-pointer-foreign-owned',
+        'update-member-pointer-back',
+        'reinitialize-member-by-holder',
+        'rotate-member-mint-authority-back-to-multisig',
+        'update-group-max-size-by-holder']
+        ), gm
+    assert (
+        [c["actual_ok"] for c in gm["cases"]] ==
+        [False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        True,
+        False,
+        True,
+        True,
+        True,
+        False,
+        True,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        True,
+        False,
+        True,
+        True,
+        True,
+        False,
+        True,
+        True]
+        ), gm
+    assert (
+        [c["error_kind"] for c in gm["cases"]] ==
+        ['MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'Custom',
+        'Custom',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        None,
+        'MissingRequiredSignature',
+        None,
+        None,
+        None,
+        'Custom',
+        None,
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'Custom',
+        'Custom',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        None,
+        'MissingRequiredSignature',
+        None,
+        None,
+        None,
+        'Custom',
+        None,
+        None]
+        ), gm
+    assert (
+        [c["signers"] for c in gm["cases"]] ==
+        [['member_a'],
+        ['member_a'],
+        ['member_a', 'mallory'],
+        ['member_a', 'member_b'],
+        ['member_a', 'member_b', 'member_c'],
+        ['member_a'],
+        ['mallory'],
+        ['member_c'],
+        ['member_c'],
+        ['member_c', 'mallory'],
+        ['member_b', 'member_c'],
+        ['member_a', 'member_b'],
+        ['holder'],
+        ['holder'],
+        ['holder'],
+        ['holder'],
+        ['holder'],
+        ['holder', 'member_a'],
+        ['holder', 'member_a'],
+        ['holder', 'member_a', 'mallory'],
+        ['holder', 'member_a', 'member_b'],
+        ['holder', 'member_a', 'member_b', 'member_c'],
+        ['holder', 'member_a'],
+        ['holder', 'mallory'],
+        ['member_c'],
+        ['member_c'],
+        ['member_c', 'mallory'],
+        ['member_a', 'member_c'],
+        ['holder', 'member_a', 'member_b'],
+        ['holder'],
+        ['holder'],
+        ['holder'],
+        ['holder'],
+        ['holder'],
+        ['holder']]
+        ), gm
+    assert (
+        [c["group_mint_len"] for c in gm["cases"]] ==
+        [234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318]
+        ), gm
+    assert (
+        [c["member_mint_len"] for c in gm["cases"]] ==
+        [234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        310,
+        310,
+        310,
+        310,
+        310]
+        ), gm
+    assert (
+        all(c["state_match"] and c["lamports_match"]
+            for c in gm["cases"]) and
+        all(c["unchanged"] for c in gm["cases"]
+            if not c["actual_ok"]) and
+        len(gm["bytes_match"]) == 4 and
+        all(gm["bytes_match"].values())
+        ), gm
+
+
 def check_token_2022_multisig_memo_cpi_guard(out):
     mc = out["token_2022_multisig_memo_cpi_guard"]
     assert (
@@ -5100,6 +5386,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_cpi_guard_freeze_close,
     "token_2022_multisig_group_member":
         check_token_2022_multisig_group_member,
+    "token_2022_multisig_group_member_init":
+        check_token_2022_multisig_group_member_init,
     "token_2022_multisig_transfer_fee_lifecycle":
         check_token_2022_multisig_transfer_fee_lifecycle,
     "token_2022_multisig_extension_authority_rotation":

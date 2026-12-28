@@ -7358,6 +7358,250 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertFalse(gate(
             {**leg, "group_size_after": 3}))
 
+    def _multisig_group_member_init_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "multisig",
+                 "group_mint", "member_mint", "external")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=161)}
+
+    def test_multisig_group_member_init_case_shapes(self):
+        addresses = \
+            self._multisig_group_member_init_addresses()
+        cases = test_validator \
+            .multisig_group_member_init_cases(addresses)
+        self.assertEqual(len(cases), 35)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, False, False, False, False, False,
+             False, False, False, False, True, False,
+             True, True, True, False, True, False,
+             False, False, False, False, False, False,
+             False, False, False, True, False, True,
+             True, True, False, True, True])
+        # InitializeGroup account order is group, mint,
+        # mint authority, then the member signer accounts
+        # beside the unsigned multisig; data is the
+        # initialize_token_group discriminator, the holder
+        # update authority, and max_size as u64.
+        self.assertEqual(
+            [(account, signer)
+             for account, signer, _w in cases[3][1][1]],
+            [(addresses["group_mint"], False),
+             (addresses["group_mint"], False),
+             (addresses["multisig"], False),
+             (addresses["member_a"], True),
+             (addresses["member_b"], True)])
+        self.assertEqual(
+            cases[3][1][2][:8],
+            hashlib.sha256(
+                b"spl_token_group_interface:"
+                b"initialize_token_group").digest()[:8])
+        self.assertEqual(
+            cases[3][1][2][8:],
+            addresses["holder"] + struct.pack("<Q", 2))
+        # InitializeMember account order is member, member
+        # mint, member mint authority, group, group update
+        # authority (the holder, signing), then the member
+        # signer accounts; data is the initialize_member
+        # discriminator alone.
+        self.assertEqual(
+            [(account, signer)
+             for account, signer, _w in cases[20][1][1]],
+            [(addresses["member_mint"], False),
+             (addresses["member_mint"], False),
+             (addresses["multisig"], False),
+             (addresses["group_mint"], False),
+             (addresses["holder"], True),
+             (addresses["member_a"], True),
+             (addresses["member_b"], True)])
+        self.assertEqual(
+            cases[20][1][2],
+            hashlib.sha256(
+                b"spl_token_group_interface:"
+                b"initialize_member").digest()[:8])
+        # The escape hatch is SetAuthority type 0 on each
+        # mint, the multisig authority with two member
+        # signers rotating to the holder, and the holder
+        # signing alone rotating back.
+        self.assertEqual(cases[10][1][2][:2],
+                         bytes([6, 0]))
+        self.assertEqual(cases[10][1][2][2], 1)
+        self.assertEqual(cases[10][1][2][3:],
+                         addresses["holder"])
+        self.assertEqual(
+            [(account, signer)
+             for account, signer, _w in cases[16][1][1]],
+            [(addresses["group_mint"], False),
+             (addresses["holder"], True)])
+        self.assertEqual(cases[16][1][2][3:],
+                         addresses["multisig"])
+        self.assertEqual(cases[27][1][2][:2],
+                         bytes([6, 0]))
+        self.assertEqual(cases[33][1][2][3:],
+                         addresses["multisig"])
+        # Pointer updates aim at the foreign-owned
+        # external account and back, holder signing.
+        self.assertEqual(
+            cases[12][1][2],
+            bytes([40, 1]) + addresses["external"])
+        self.assertEqual(
+            cases[29][1][2],
+            bytes([41, 1]) + addresses["external"])
+        # Refusals leave the model untouched; the
+        # sequence ends with both mint authorities back
+        # on the multisig, each pointer back on its own
+        # mint, and the group size 1 of max_size 3 with
+        # member number 1. The foreign-owned detour is in
+        # the model: each initialization lands while its
+        # pointer aims at the external account.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        self.assertEqual(cases[13][5]["group_address"],
+                         "external")
+        self.assertIsNotNone(cases[13][5]["group"])
+        self.assertEqual(cases[30][5]["member_address"],
+                         "external")
+        self.assertEqual(cases[30][5]["member"],
+                         {"member_number": 1})
+        final = cases[-1][5]
+        self.assertEqual(final["group_mint_authority"],
+                         "multisig")
+        self.assertEqual(final["member_mint_authority"],
+                         "multisig")
+        self.assertEqual(final["group_address"],
+                         "group_mint")
+        self.assertEqual(final["member_address"],
+                         "member_mint")
+        self.assertEqual(
+            final["group"],
+            {"update_authority": "holder", "size": 1,
+             "max_size": 3})
+        self.assertEqual(final["member"],
+                         {"member_number": 1})
+
+    def _multisig_group_member_init_leg(self):
+        cases = test_validator \
+            .multisig_group_member_init_cases(
+                self._multisig_group_member_init_addresses())
+        missing = "MissingRequiredSignature"
+        kinds = [missing] * 5 + ["Custom"] * 2 \
+            + [missing] * 3 \
+            + [None, missing, None, None, None, "Custom",
+               None] \
+            + [missing] * 5 + ["Custom"] * 2 \
+            + [missing] * 3 \
+            + [None, missing, None, None, None, "Custom",
+               None, None]
+        group_lens = [234] * 13 + [318] * 22
+        member_lens = [234] * 30 + [310] * 5
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "multisig_account": "multisig",
+            "group_mint": "group-mint",
+            "member_mint": "member-mint",
+            "holder_address": "holder",
+            "mint_len_before_group": 234,
+            "group_mint_len_after": 318,
+            "member_mint_len_after": 310,
+            "group_mint_lamports": 1148450,
+            "member_mint_lamports": 1127850,
+            "external_address": "external",
+            "external_owner":
+                "11111111111111111111111111111111",
+            "external_lamports": 890880,
+            "group_mint_authority_after": "multisig",
+            "member_mint_authority_after": "multisig",
+            "group_pointer_authority_after": "holder",
+            "group_address_after": "group-mint",
+            "group_update_authority_after": "holder",
+            "group_size_after": 1,
+            "group_max_size_after": 3,
+            "member_pointer_authority_after": "holder",
+            "member_address_after": "member-mint",
+            "member_number_after": 1,
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": list(signers),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "group_mint_len": group_len,
+                 "member_mint_len": member_len}
+                for (label, _ix, ok, _r, signers, _m),
+                kind, group_len, member_len
+                in zip(cases, kinds, group_lens,
+                       member_lens, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(4)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "group_mint_decoded": {
+                "mint_authority": "multisig", "supply": 0,
+                "decimals": 6, "freeze_authority": None},
+            "member_mint_decoded": {
+                "mint_authority": "multisig", "supply": 0,
+                "decimals": 6, "freeze_authority": None},
+            "group_decoded": {
+                "pointer_authority": "holder",
+                "group_address": "group-mint",
+                "update_authority": "holder",
+                "mint": "group-mint", "size": 1,
+                "max_size": 3},
+            "member_decoded": {
+                "pointer_authority": "holder",
+                "member_address": "member-mint",
+                "mint": "member-mint",
+                "group": "group-mint",
+                "member_number": 1}}
+
+    def test_multisig_group_member_init_leg_gate(self):
+        leg = self._multisig_group_member_init_leg()
+        gate = test_validator \
+            ._multisig_group_member_init_leg_ok
+        self.assertTrue(gate(leg))
+        # Token-2022 only, both mint authorities must end
+        # back on the multisig, the external account must
+        # stay system-owned, and a threshold-form
+        # initialization succeeding fails the gate.
+        self.assertFalse(gate(
+            {**leg, "token_program_id":
+             behavior.TOKEN_PROGRAM_ID}))
+        self.assertFalse(gate(
+            {**leg,
+             "group_mint_authority_after": "holder"}))
+        self.assertFalse(gate(
+            {**leg,
+             "member_mint_authority_after": "holder"}))
+        self.assertFalse(gate(
+            {**leg, "external_owner": "group-mint"}))
+        for index in (3, 4, 20, 21):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None}
+                    if i == index else case
+                    for i, case in
+                    enumerate(leg["cases"])]}))
+        # A refusal that moved state or a final field
+        # drift fails.
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 0 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg, "member_number_after": 2}))
+
     def _multisig_transfer_fee_lifecycle_addresses(self):
         roles = ("member_a", "member_b", "member_c",
                  "mallory", "holder", "dst_owner",
