@@ -2654,6 +2654,298 @@ def check_token_2022_multisig_nontransferable_interest(out):
         assert case["evidence"]["available"], case
         assert case["evidence"]["compute_units"] > 0, case
 
+
+def check_token_2022_multisig_metadata_pointer(out):
+    mp = out["token_2022_multisig_metadata_pointer"]
+    assert (
+        mp["preload"] == "agave genesis --bpf-program"
+    ), mp
+    assert mp["all_agree"] and mp["pre_state_match"], mp
+    assert (
+        mp["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    ), mp
+    assert (
+        mp["multisig_len"] == 355 and
+        len(set(mp["members"])) == 3
+    ), mp
+    assert (
+        mp["mint_len_before_metadata"] == 234 and
+        mp["mint_len_max"] == 402 and
+        mp["mint_len_after"] == 369 and
+        mp["mint_lamports"] > 0
+    ), mp
+    assert (
+        mp["pointer_authority_after"] is None and
+        mp["metadata_address_after"] == mp["mint"] and
+        mp["metadata_update_authority_after"] ==
+        mp["multisig_account"]
+    ), mp
+    assert (
+        mp["name_after"] == "Meridian Sample Token" and
+        mp["symbol_after"] == "MRDZ" and
+        mp["uri_after"] == "https://example.com/m.json" and
+        mp["additional_after"] == []
+    ), mp
+    assert (
+        [c["label"] for c in mp["cases"]] ==
+        ['reinitialize-metadata-pointer',
+         'initialize-token-metadata-unsigned-mint-authority',
+         'initialize-token-metadata-wrong-mint-authority',
+         'initialize-token-metadata',
+         'reinitialize-token-metadata',
+         'update-field-name-unsigned-authority',
+         'update-field-name-wrong-authority',
+         'update-field-name',
+         'update-field-symbol',
+         'update-field-uri',
+         'update-field-custom-key',
+         'update-field-custom-key-again',
+         'remove-key-missing',
+         'remove-key',
+         'remove-key-idempotent',
+         'update-pointer-one-member',
+         'update-pointer-duplicate-member',
+         'update-pointer-member-and-nonmember',
+         'update-pointer-wrong-authority',
+         'update-pointer-two-members',
+         'update-pointer-clear-address-two-members',
+         'update-pointer-restore-mint-two-members',
+         'rotate-pointer-authority-one-member',
+         'rotate-pointer-authority-duplicate-member',
+         'rotate-pointer-authority-member-and-nonmember',
+         'rotate-pointer-authority-wrong-authority',
+         'rotate-pointer-authority-two-members',
+         'update-pointer-by-former-multisig',
+         'update-pointer-by-new-authority',
+         'update-pointer-back-by-new-authority',
+         'clear-pointer-authority',
+         'update-pointer-after-clear',
+         'rotate-pointer-authority-after-clear',
+         'update-metadata-authority-unsigned',
+         'update-metadata-authority-wrong-authority',
+         'update-metadata-authority-to-new-key',
+         'update-field-by-former-authority',
+         'update-field-symbol-by-new-authority',
+         'update-metadata-authority-to-multisig',
+         'update-field-by-multisig-two-members',
+         'update-metadata-authority-by-multisig-two-members',
+         'update-field-by-former-new-authority']
+    ), mp
+    assert (
+        [c["actual_ok"] for c in mp["cases"]] ==
+        [False,
+         False,
+         False,
+         True,
+         False,
+         False,
+         False,
+         True,
+         True,
+         True,
+         True,
+         True,
+         False,
+         True,
+         True,
+         False,
+         False,
+         False,
+         False,
+         True,
+         True,
+         True,
+         False,
+         False,
+         False,
+         False,
+         True,
+         False,
+         True,
+         True,
+         True,
+         False,
+         False,
+         False,
+         False,
+         True,
+         False,
+         True,
+         True,
+         False,
+         False,
+         False]
+    ), mp
+    assert (
+        [c["error_kind"] for c in mp["cases"]] ==
+        ['Custom',
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         'Custom',
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         None,
+         None,
+         None,
+         None,
+         'Custom',
+         None,
+         None,
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         None,
+         None,
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         'Custom',
+         None,
+         None,
+         None,
+         'Custom',
+         'Custom',
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         'Custom',
+         None,
+         None,
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'Custom']
+    ), mp
+    assert (
+        [c["signers"] for c in mp["cases"]] ==
+        [[],
+         [],
+         ['mallory'],
+         [],
+         [],
+         [],
+         ['mallory'],
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['member_a'],
+         ['member_a'],
+         ['member_a', 'mallory'],
+         ['mallory'],
+         ['member_a', 'member_b'],
+         ['member_b', 'member_c'],
+         ['member_a', 'member_c'],
+         ['member_c'],
+         ['member_c'],
+         ['member_c', 'mallory'],
+         ['mallory'],
+         ['member_b', 'member_c'],
+         ['member_a', 'member_b'],
+         ['new_pointer_authority'],
+         ['new_pointer_authority'],
+         ['new_pointer_authority'],
+         ['new_pointer_authority'],
+         ['new_pointer_authority'],
+         [],
+         ['mallory'],
+         ['holder'],
+         ['holder'],
+         ['new_metadata_authority'],
+         ['new_metadata_authority'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_b'],
+         ['new_metadata_authority']]
+    ), mp
+    assert (
+        [c["mint_len"] for c in mp["cases"]] ==
+        [234,
+         234,
+         234,
+         364,
+         364,
+         364,
+         364,
+         370,
+         371,
+         369,
+         402,
+         395,
+         395,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369,
+         369]
+    ), mp
+    assert (
+        all(c["state_match"] and c["lamports_match"]
+            for c in mp["cases"])
+    ), mp
+    assert (
+        all(c["unchanged"] for c in mp["cases"] if not
+        c["actual_ok"])
+    ), mp
+    assert (
+        all(mp["bytes_match"].values()) and
+        len(mp["bytes_match"]) == 3
+    ), mp
+    assert (
+        mp["mint_decoded"]["supply"] == 0 and
+        mp["mint_decoded"]["freeze_authority"] is None
+    ), mp
+    assert (
+        mp["metadata_decoded"]["pointer_authority"] is None
+        and mp["metadata_decoded"]["metadata_address"] ==
+        mp["mint"] and
+        mp["metadata_decoded"]["update_authority"] ==
+        mp["multisig_account"] and
+        mp["metadata_decoded"]["mint"] == mp["mint"] and
+        mp["metadata_decoded"]["name"] ==
+        "Meridian Sample Token" and
+        mp["metadata_decoded"]["symbol"] == "MRDZ" and
+        mp["metadata_decoded"]["uri"] ==
+        "https://example.com/m.json" and
+        mp["metadata_decoded"]["additional"] == []
+    ), mp
+    for case in mp["cases"]:
+        assert case["evidence"]["available"], case
+        assert case["evidence"]["compute_units"] > 0, case
+
 def check_address_lookup_table(out):
     lookup = out["address_lookup_table"]
     assert lookup["fixture_matches_pin"], lookup
@@ -2845,6 +3137,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_default_state,
     "token_2022_multisig_nontransferable_interest":
         check_token_2022_multisig_nontransferable_interest,
+    "token_2022_multisig_metadata_pointer":
+        check_token_2022_multisig_metadata_pointer,
     "address_lookup_table": check_address_lookup_table,
     "address_lookup_table_close_cap": check_address_lookup_table_close_cap,
     "v0_lookup_table": check_v0_lookup_table,

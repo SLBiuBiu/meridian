@@ -607,6 +607,36 @@ refusals included. AmountToUiAmount display amounts,
 a negative rate, and other extensions are not
 exercised.
 
+Then the Token-2022 metadata-pointer multisig leg: one
+mint carries a MetadataPointer extension (initialized
+before the mint, re-initializing refused) with one
+2-of-3 multisig as pointer authority aiming at the
+mint itself, and TokenMetadata initialized after the
+mint under a single-key update authority (unsigned and
+wrong mint authority refused, re-initializing refused).
+Name, symbol, uri, and a custom key update and remove
+under that authority, the mint growing and shrinking
+with the strings while its lamports never move.
+Updating the pointer (to an external address, to none,
+and back to the mint) and rotating its authority
+(SetAuthority type 12) move only at two distinct
+members (one member, a duplicate, a member plus a
+nonmember, and a wrong authority refused); the former
+multisig is then refused, the new key updates the
+pointer and clears its authority, and updating after
+the clear is refused. The metadata update authority
+rotates between single keys, and once it is rotated
+to the multisig, two members signing beside the
+unsigned multisig account are refused on both update
+field and update authority: the pinned processor
+requires that authority account itself to sign, so a
+multisig cannot fill the TokenMetadata
+update-authority role. Every refusal leaves every
+watched account's bytes and lamports unchanged, exact
+modeled bytes after every case. Emit, a multisig mint
+authority initializing the metadata, and other
+extensions are not exercised.
+
 Then the lookup-table close/cap leg, against the same
 pinned Address Lookup Table bytes: a second table is
 extended in 30-address batches (the largest batch a
@@ -1474,6 +1504,7 @@ LEG_NAMES = (
     "token_2022_multisig_extensions",
     "token_2022_multisig_default_state",
     "token_2022_multisig_nontransferable_interest",
+    "token_2022_multisig_metadata_pointer",
     "address_lookup_table",
     "address_lookup_table_close_cap",
     "v0_lookup_table",
@@ -1544,6 +1575,8 @@ LEG_RESULT_VARS = {
         "multisig_default_state",
     "token_2022_multisig_nontransferable_interest":
         "multisig_nontransferable_interest",
+    "token_2022_multisig_metadata_pointer":
+        "multisig_metadata_pointer",
     "address_lookup_table": "lookup_table",
     "address_lookup_table_close_cap":
         "lookup_table_close_cap",
@@ -12617,6 +12650,909 @@ def _multisig_nontransferable_interest_leg(url, payer):
     return leg
 
 
+# --- pinned Token-2022 metadata-pointer multisig leg -----------
+# The extension legs above left the MetadataPointer and
+# TokenMetadata extensions unexercised; this leg puts both
+# on one mint, with one 2-of-3 multisig as the pointer
+# authority. Layouts and instruction shapes are the SPL
+# Token-2022 and token-metadata interfaces' (checked
+# against their docs and source, not guessed):
+# MetadataPointer is extension type 18 with a 64-byte
+# value (authority and metadata address, both
+# OptionalNonZeroPubkey, zero for none), TokenMetadata is
+# type 19 with a variable-length borsh value (update
+# authority OptionalNonZeroPubkey, mint, name, symbol,
+# and uri as u32-length-prefixed strings, then the
+# additional-metadata vector of string pairs). The
+# pointer extension instruction is data [39, 0] plus the
+# two OptionalNonZeroPubkeys to initialize (the mint
+# alone writable, before InitializeMint2) and [39, 1]
+# plus the new metadata address to update (accounts mint
+# writable, the pointer authority, then the multisig
+# signer accounts); SetAuthority type 12 rotates the
+# pointer authority. The token-metadata instructions
+# carry 8-byte discriminators, the first eight bytes of
+# sha256("spl_token_metadata_interface:<name>") for
+# initialize_account, updating_field, remove_key_ix, and
+# update_the_authority, followed by borsh data: three
+# strings to initialize (accounts metadata writable,
+# update authority, mint, mint authority signer), a
+# Field enum (0 name, 1 symbol, 2 uri, 3 plus a key
+# string) and a value string to update a field, an
+# idempotent bool and a key string to remove a key, and
+# the new authority as a plain 32-byte
+# OptionalNonZeroPubkey to rotate it. The mint starts at
+# 234 bytes (base and padding to 165, account type 1,
+# the pointer TLV) and is funded at creation with the
+# rent-exempt lamports for the largest modeled size,
+# because initializing or updating TokenMetadata
+# reallocates the mint but moves no lamports; the
+# account then grows and shrinks with the modeled
+# strings while its lamports never move. The pointer
+# update and the type-12 rotation validate the authority
+# the multisig way, so both move only at two distinct
+# members. The token-metadata update-field, remove-key,
+# and update-authority instructions instead require the
+# stored update authority account itself to sign, so
+# once that authority is rotated to the multisig, two
+# members signing beside the unsigned multisig account
+# are refused: a multisig cannot fill the TokenMetadata
+# update-authority role in the pinned bytes, and the
+# metadata is then stuck with that authority. Emit, a
+# multisig mint authority initializing the metadata, a
+# pointer to a metadata account another program owns,
+# and other extensions are not exercised.
+MP_MINT_LEN_BEFORE_METADATA = 234
+MP_NAME_BEFORE = "Meridian Sample"
+MP_NAME_AFTER = "Meridian Sample Token"
+MP_SYMBOL_BEFORE = "MRD"
+MP_SYMBOL_AFTER = "MRDX"
+MP_SYMBOL_FINAL = "MRDZ"
+MP_URI_BEFORE = "https://example.com/mrd.json"
+MP_URI_AFTER = "https://example.com/m.json"
+MP_CUSTOM_KEY = "description"
+MP_CUSTOM_BEFORE = "pointer sample"
+MP_CUSTOM_AFTER = "updated"
+
+
+def _borsh_string(value):
+    """Borsh string: u32 little-endian length, then the
+    UTF-8 bytes. Pure."""
+    raw = value.encode()
+    return struct.pack("<I", len(raw)) + raw
+
+
+def token_metadata_discriminator(name):
+    """8-byte SPL discriminator of a token-metadata
+    instruction: the first eight bytes of
+    sha256("spl_token_metadata_interface:<name>").
+    Pure."""
+    return hashlib.sha256(
+        f"spl_token_metadata_interface:{name}"
+        .encode()).digest()[:8]
+
+
+def initialize_metadata_pointer_instruction(
+        mint, authority, metadata_address):
+    """Initialize MetadataPointer tuple. Pure. Data
+    [39, 0] plus the authority and metadata address as
+    plain OptionalNonZeroPubkeys (32 bytes each, zero
+    for none -- no COption tag); the mint alone,
+    writable."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True)],
+            bytes([39, 0])
+            + (authority or bytes(32))
+            + (metadata_address or bytes(32)))
+
+
+def update_metadata_pointer_instruction(
+        mint, authority, signer_accounts, metadata_address,
+        authority_signer=False):
+    """Update MetadataPointer tuple. Pure. Data [39, 1]
+    plus the new metadata address as a plain
+    OptionalNonZeroPubkey; accounts are the mint
+    writable, the pointer authority, then the multisig
+    signer accounts. authority_signer is the
+    single-key form."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([39, 1])
+            + (metadata_address or bytes(32)))
+
+
+def initialize_token_metadata_instruction(
+        mint, update_authority, mint_authority,
+        mint_authority_signer, name, symbol, uri):
+    """Initialize TokenMetadata tuple. Pure. The
+    initialize_account discriminator plus the name,
+    symbol, and uri as borsh strings; accounts are the
+    metadata account writable (the mint itself here),
+    the update authority, the mint, and the mint
+    authority. The pinned processor requires the mint
+    authority account itself to sign."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True),
+             (update_authority, False, False),
+             (mint, False, False),
+             (mint_authority, mint_authority_signer, False)],
+            token_metadata_discriminator("initialize_account")
+            + _borsh_string(name) + _borsh_string(symbol)
+            + _borsh_string(uri))
+
+
+def update_token_metadata_field_instruction(
+        mint, authority, field, value,
+        authority_signer=False, signer_accounts=()):
+    """UpdateField tuple. Pure. The updating_field
+    discriminator plus the Field enum (0 name, 1
+    symbol, 2 uri, or 3 plus a borsh key string) and
+    the value as a borsh string; accounts are the
+    metadata account writable and the update authority,
+    then any extra signer accounts. The pinned
+    processor reads only the first two accounts and
+    requires the authority itself to sign, so extra
+    multisig signer accounts cannot substitute."""
+    tags = {"name": 0, "symbol": 1, "uri": 2}
+    if isinstance(field, tuple):
+        field_data = bytes([3]) + _borsh_string(field[1])
+    else:
+        field_data = bytes([tags[field]])
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            token_metadata_discriminator("updating_field")
+            + field_data + _borsh_string(value))
+
+
+def remove_token_metadata_key_instruction(
+        mint, authority, key, idempotent,
+        authority_signer=False):
+    """RemoveKey tuple. Pure. The remove_key_ix
+    discriminator plus the idempotent bool byte and
+    the key as a borsh string; accounts are the
+    metadata account writable and the update
+    authority."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True),
+             (authority, authority_signer, False)],
+            token_metadata_discriminator("remove_key_ix")
+            + bytes([1 if idempotent else 0])
+            + _borsh_string(key))
+
+
+def update_token_metadata_authority_instruction(
+        mint, authority, new_authority,
+        authority_signer=False, signer_accounts=()):
+    """UpdateAuthority (token-metadata) tuple. Pure.
+    The update_the_authority discriminator plus the
+    new authority as a plain OptionalNonZeroPubkey
+    (32 bytes, zero for none); accounts are the
+    metadata account writable and the current update
+    authority, then any extra signer accounts, which
+    the pinned processor does not read."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            token_metadata_discriminator(
+                "update_the_authority")
+            + (new_authority or bytes(32)))
+
+
+def metadata_pointer_mint_bytes(mint_authority, mint,
+                                pointer_authority,
+                                metadata_address, metadata):
+    """Exact modeled bytes of the metadata-pointer
+    mint. Pure. The 82-byte base mint (the payer mint
+    authority, no freeze authority, zero supply),
+    padding to 165, account type 1, the MetadataPointer
+    TLV, and, once initialized, the TokenMetadata TLV
+    with its variable-length borsh value. Cleared
+    authorities and addresses are the zero pubkey
+    slot. metadata is None before initialization, else
+    a dict of update_authority, name, symbol, uri, and
+    additional (a list of [key, value] pairs)."""
+    out = (behavior.encode_mint({
+               "initialized": True,
+               "decimals": behavior.DECIMALS,
+               "supply": 0,
+               "mint_authority": mint_authority,
+               "freeze_authority": None})
+           + bytes(behavior.ACCOUNT_LEN - behavior.MINT_LEN)
+           + bytes([1])
+           + struct.pack("<HH", 18, 64)
+           + (pointer_authority or bytes(32))
+           + (metadata_address or bytes(32)))
+    if metadata is None:
+        return out
+    value = ((metadata["update_authority"] or bytes(32))
+             + mint
+             + _borsh_string(metadata["name"])
+             + _borsh_string(metadata["symbol"])
+             + _borsh_string(metadata["uri"])
+             + struct.pack("<I",
+                           len(metadata["additional"]))
+             + b"".join(_borsh_string(key)
+                        + _borsh_string(val)
+                        for key, val
+                        in metadata["additional"]))
+    return out + struct.pack("<HH", 19, len(value)) + value
+
+
+def metadata_pointer_decode(data):
+    """Decoded MetadataPointer and TokenMetadata fields
+    of the leg's mint bytes, or None if the tail is not
+    the modeled pointer TLV with an optional metadata
+    TLV after it. Pure. Zero pubkey slots decode as
+    None; metadata is None before initialization."""
+    if not data or len(data) < MP_MINT_LEN_BEFORE_METADATA:
+        return None
+    if data[165] != 1:
+        return None
+    if struct.unpack_from("<HH", data, 166) != (18, 64):
+        return None
+    pointer_authority = data[170:202]
+    metadata_address = data[202:234]
+    decoded = {
+        "pointer_authority": (
+            None if pointer_authority == bytes(32)
+            else pointer_authority),
+        "metadata_address": (
+            None if metadata_address == bytes(32)
+            else metadata_address),
+        "metadata": None}
+    if len(data) == MP_MINT_LEN_BEFORE_METADATA:
+        return decoded
+    if struct.unpack_from("<HH", data, 234)[0] != 19:
+        return None
+    value_len = struct.unpack_from("<H", data, 236)[0]
+    value = data[238:]
+    if len(value) != value_len or len(value) < 64:
+        return None
+    pos = 64
+    strings = []
+    for _ in range(3):
+        if pos + 4 > len(value):
+            return None
+        size = struct.unpack_from("<I", value, pos)[0]
+        pos += 4
+        if pos + size > len(value):
+            return None
+        strings.append(value[pos:pos + size].decode())
+        pos += size
+    if pos + 4 > len(value):
+        return None
+    count = struct.unpack_from("<I", value, pos)[0]
+    pos += 4
+    additional = []
+    for _ in range(count):
+        pair = []
+        for _ in range(2):
+            if pos + 4 > len(value):
+                return None
+            size = struct.unpack_from(
+                "<I", value, pos)[0]
+            pos += 4
+            if pos + size > len(value):
+                return None
+            pair.append(value[pos:pos + size].decode())
+            pos += size
+        additional.append(pair)
+    if pos != len(value):
+        return None
+    update_authority = value[:32]
+    decoded["metadata"] = {
+        "update_authority": (
+            None if update_authority == bytes(32)
+            else update_authority),
+        "mint": value[32:64],
+        "name": strings[0], "symbol": strings[1],
+        "uri": strings[2], "additional": additional}
+    return decoded
+
+
+def multisig_metadata_pointer_cases(addresses):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries member_a..c,
+    mallory, holder, new_pointer_authority,
+    new_metadata_authority, multisig, mint, external,
+    and payer. The multisig is already initialized
+    2-of-3 and is the pointer authority, the pointer
+    already aims at the mint itself, the payer is mint
+    authority, and no TokenMetadata exists yet. Model
+    is the exact state after the case: which role holds
+    the pointer authority (None once cleared), which
+    role the pointer aims at (None once cleared), and
+    the metadata (None before initialization, else its
+    update-authority role, name, symbol, uri, and
+    additional pairs). Each refusal differs from a
+    succeeding instruction in one respect -- threshold,
+    repetition, signer set, authority account, the
+    authority not signing itself, or the extension
+    already being initialized. The payer-signed
+    initialize case names no extra signers: the fee
+    payer is the mint authority."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig, mint = addresses["multisig"], addresses["mint"]
+    external, payer = addresses["external"], addresses["payer"]
+    holder, mallory = addresses["holder"], addresses["mallory"]
+    new_pointer = addresses["new_pointer_authority"]
+    new_metadata = addresses["new_metadata_authority"]
+
+    def metadata(authority, name=MP_NAME_BEFORE,
+                 symbol=MP_SYMBOL_BEFORE, uri=MP_URI_BEFORE,
+                 additional=()):
+        return {"update_authority": authority, "name": name,
+                "symbol": symbol, "uri": uri,
+                "additional": [list(pair)
+                               for pair in additional]}
+
+    def state(pointer_authority, metadata_address, meta):
+        return {"pointer_authority": pointer_authority,
+                "metadata_address": metadata_address,
+                "metadata": meta}
+
+    before = state("multisig", "mint", None)
+    live = state("multisig", "mint", metadata("holder"))
+    named = state("multisig", "mint", metadata(
+        "holder", name=MP_NAME_AFTER))
+    symboled = state("multisig", "mint", metadata(
+        "holder", name=MP_NAME_AFTER,
+        symbol=MP_SYMBOL_AFTER))
+    uried = state("multisig", "mint", metadata(
+        "holder", name=MP_NAME_AFTER,
+        symbol=MP_SYMBOL_AFTER, uri=MP_URI_AFTER))
+    custom = state("multisig", "mint", metadata(
+        "holder", name=MP_NAME_AFTER,
+        symbol=MP_SYMBOL_AFTER, uri=MP_URI_AFTER,
+        additional=[(MP_CUSTOM_KEY, MP_CUSTOM_BEFORE)]))
+    custom_again = state("multisig", "mint", metadata(
+        "holder", name=MP_NAME_AFTER,
+        symbol=MP_SYMBOL_AFTER, uri=MP_URI_AFTER,
+        additional=[(MP_CUSTOM_KEY, MP_CUSTOM_AFTER)]))
+    removed = state("multisig", "mint", metadata(
+        "holder", name=MP_NAME_AFTER,
+        symbol=MP_SYMBOL_AFTER, uri=MP_URI_AFTER))
+    pointed_out = {**removed, "metadata_address": "external"}
+    pointed_none = {**removed, "metadata_address": None}
+    rotated_pointer = {**removed,
+                       "pointer_authority":
+                           "new_pointer_authority"}
+    new_pointed_out = {**rotated_pointer,
+                       "metadata_address": "external"}
+    cleared_pointer = {**rotated_pointer,
+                       "pointer_authority": None}
+    metadata_rotated = state(None, "mint", metadata(
+        "new_metadata_authority", name=MP_NAME_AFTER,
+        symbol=MP_SYMBOL_AFTER, uri=MP_URI_AFTER))
+    symbol_final = state(None, "mint", metadata(
+        "new_metadata_authority", name=MP_NAME_AFTER,
+        symbol=MP_SYMBOL_FINAL, uri=MP_URI_AFTER))
+    metadata_multisig = state(None, "mint", metadata(
+        "multisig", name=MP_NAME_AFTER,
+        symbol=MP_SYMBOL_FINAL, uri=MP_URI_AFTER))
+
+    def pointer_update(authority, signer_accounts, address,
+                       authority_signer=False):
+        return update_metadata_pointer_instruction(
+            mint, authority, signer_accounts, address,
+            authority_signer)
+
+    def pointer_rotate(authority, signer_accounts,
+                       new_authority, authority_signer=False):
+        return multisig_set_authority_instruction(
+            mint, authority, signer_accounts, 12,
+            new_authority, behavior.TOKEN_2022_PROGRAM_ID,
+            authority_signer=authority_signer)
+
+    def field(authority, field_name, value,
+              authority_signer=False, signer_accounts=()):
+        return update_token_metadata_field_instruction(
+            mint, authority, field_name, value,
+            authority_signer, signer_accounts)
+
+    def metadata_rotate(authority, new_authority,
+                        authority_signer=False,
+                        signer_accounts=()):
+        return update_token_metadata_authority_instruction(
+            mint, authority, new_authority,
+            authority_signer, signer_accounts)
+
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    return [
+        ("reinitialize-metadata-pointer",
+         initialize_metadata_pointer_instruction(
+             mint, mallory, external),
+         False, "the metadata pointer cannot be "
+                "initialized after the mint", (), before),
+        ("initialize-token-metadata-unsigned-mint-authority",
+         initialize_token_metadata_instruction(
+             mint, holder, mallory, False,
+             MP_NAME_BEFORE, MP_SYMBOL_BEFORE,
+             MP_URI_BEFORE),
+         False, "the mint authority account does not "
+                "sign", (), before),
+        ("initialize-token-metadata-wrong-mint-authority",
+         initialize_token_metadata_instruction(
+             mint, holder, mallory, True,
+             MP_NAME_BEFORE, MP_SYMBOL_BEFORE,
+             MP_URI_BEFORE),
+         False, "the signer is not the mint authority",
+         ("mallory",), before),
+        ("initialize-token-metadata",
+         initialize_token_metadata_instruction(
+             mint, holder, payer, True,
+             MP_NAME_BEFORE, MP_SYMBOL_BEFORE,
+             MP_URI_BEFORE),
+         True, None, (), live),
+        ("reinitialize-token-metadata",
+         initialize_token_metadata_instruction(
+             mint, mallory, payer, True,
+             MP_NAME_BEFORE, MP_SYMBOL_BEFORE,
+             MP_URI_BEFORE),
+         False, "the token metadata is already "
+                "initialized", (), live),
+        ("update-field-name-unsigned-authority",
+         field(holder, "name", MP_NAME_AFTER),
+         False, "the update authority account does not "
+                "sign", (), live),
+        ("update-field-name-wrong-authority",
+         field(mallory, "name", MP_NAME_AFTER,
+               authority_signer=True),
+         False, "the signer is not the metadata update "
+                "authority", ("mallory",), live),
+        ("update-field-name",
+         field(holder, "name", MP_NAME_AFTER,
+               authority_signer=True),
+         True, None, ("holder",), named),
+        ("update-field-symbol",
+         field(holder, "symbol", MP_SYMBOL_AFTER,
+               authority_signer=True),
+         True, None, ("holder",), symboled),
+        ("update-field-uri",
+         field(holder, "uri", MP_URI_AFTER,
+               authority_signer=True),
+         True, None, ("holder",), uried),
+        ("update-field-custom-key",
+         field(holder, ("key", MP_CUSTOM_KEY),
+               MP_CUSTOM_BEFORE, authority_signer=True),
+         True, None, ("holder",), custom),
+        ("update-field-custom-key-again",
+         field(holder, ("key", MP_CUSTOM_KEY),
+               MP_CUSTOM_AFTER, authority_signer=True),
+         True, None, ("holder",), custom_again),
+        ("remove-key-missing",
+         remove_token_metadata_key_instruction(
+             mint, holder, "missing", False,
+             authority_signer=True),
+         False, "the key is not in the additional "
+                "metadata", ("holder",), custom_again),
+        ("remove-key",
+         remove_token_metadata_key_instruction(
+             mint, holder, MP_CUSTOM_KEY, False,
+             authority_signer=True),
+         True, None, ("holder",), removed),
+        ("remove-key-idempotent",
+         remove_token_metadata_key_instruction(
+             mint, holder, MP_CUSTOM_KEY, True,
+             authority_signer=True),
+         True, None, ("holder",), removed),
+        ("update-pointer-one-member",
+         pointer_update(multisig, [(a, True)], external),
+         False, threshold, ("member_a",), removed),
+        ("update-pointer-duplicate-member",
+         pointer_update(multisig, [(a, True), (a, True)],
+                        external),
+         False, duplicate, ("member_a",), removed),
+        ("update-pointer-member-and-nonmember",
+         pointer_update(multisig,
+                        [(a, True), (mallory, True)],
+                        external),
+         False, nonmember, ("member_a", "mallory"),
+         removed),
+        ("update-pointer-wrong-authority",
+         pointer_update(mallory, [], external,
+                        authority_signer=True),
+         False, "the signer is not the pointer "
+                "authority", ("mallory",), removed),
+        ("update-pointer-two-members",
+         pointer_update(multisig, [(a, True), (b, True)],
+                        external),
+         True, None, ("member_a", "member_b"),
+         pointed_out),
+        ("update-pointer-clear-address-two-members",
+         pointer_update(multisig, [(b, True), (c, True)],
+                        None),
+         True, None, ("member_b", "member_c"),
+         pointed_none),
+        ("update-pointer-restore-mint-two-members",
+         pointer_update(multisig, [(a, True), (c, True)],
+                        mint),
+         True, None, ("member_a", "member_c"), removed),
+        ("rotate-pointer-authority-one-member",
+         pointer_rotate(multisig, [(c, True)], new_pointer),
+         False, threshold, ("member_c",), removed),
+        ("rotate-pointer-authority-duplicate-member",
+         pointer_rotate(multisig, [(c, True), (c, True)],
+                        new_pointer),
+         False, duplicate, ("member_c",), removed),
+        ("rotate-pointer-authority-member-and-nonmember",
+         pointer_rotate(multisig,
+                        [(c, True), (mallory, True)],
+                        new_pointer),
+         False, nonmember, ("member_c", "mallory"),
+         removed),
+        ("rotate-pointer-authority-wrong-authority",
+         pointer_rotate(mallory, [], new_pointer,
+                        authority_signer=True),
+         False, "the signer is not the pointer "
+                "authority", ("mallory",), removed),
+        ("rotate-pointer-authority-two-members",
+         pointer_rotate(multisig, [(b, True), (c, True)],
+                        new_pointer),
+         True, None, ("member_b", "member_c"),
+         rotated_pointer),
+        ("update-pointer-by-former-multisig",
+         pointer_update(multisig, [(a, True), (b, True)],
+                        external),
+         False, "the multisig is no longer the pointer "
+                "authority", ("member_a", "member_b"),
+         rotated_pointer),
+        ("update-pointer-by-new-authority",
+         pointer_update(new_pointer, [], external,
+                        authority_signer=True),
+         True, None, ("new_pointer_authority",),
+         new_pointed_out),
+        ("update-pointer-back-by-new-authority",
+         pointer_update(new_pointer, [], mint,
+                        authority_signer=True),
+         True, None, ("new_pointer_authority",),
+         rotated_pointer),
+        ("clear-pointer-authority",
+         pointer_rotate(new_pointer, [], None,
+                        authority_signer=True),
+         True, None, ("new_pointer_authority",),
+         cleared_pointer),
+        ("update-pointer-after-clear",
+         pointer_update(new_pointer, [], external,
+                        authority_signer=True),
+         False, "the pointer authority is cleared, so "
+                "the pointer is locked",
+         ("new_pointer_authority",), cleared_pointer),
+        ("rotate-pointer-authority-after-clear",
+         pointer_rotate(new_pointer, [], mallory,
+                        authority_signer=True),
+         False, "the pointer authority is cleared, so "
+                "it cannot be rotated back",
+         ("new_pointer_authority",), cleared_pointer),
+        ("update-metadata-authority-unsigned",
+         metadata_rotate(holder, new_metadata),
+         False, "the update authority account does not "
+                "sign", (), cleared_pointer),
+        ("update-metadata-authority-wrong-authority",
+         metadata_rotate(mallory, new_metadata,
+                         authority_signer=True),
+         False, "the signer is not the metadata update "
+                "authority", ("mallory",),
+         cleared_pointer),
+        ("update-metadata-authority-to-new-key",
+         metadata_rotate(holder, new_metadata,
+                         authority_signer=True),
+         True, None, ("holder",), metadata_rotated),
+        ("update-field-by-former-authority",
+         field(holder, "symbol", MP_SYMBOL_FINAL,
+               authority_signer=True),
+         False, "the former update authority cannot "
+                "update fields", ("holder",),
+         metadata_rotated),
+        ("update-field-symbol-by-new-authority",
+         field(new_metadata, "symbol", MP_SYMBOL_FINAL,
+               authority_signer=True),
+         True, None, ("new_metadata_authority",),
+         symbol_final),
+        ("update-metadata-authority-to-multisig",
+         metadata_rotate(new_metadata, multisig,
+                         authority_signer=True),
+         True, None, ("new_metadata_authority",),
+         metadata_multisig),
+        ("update-field-by-multisig-two-members",
+         field(multisig, "name", MP_NAME_BEFORE,
+               signer_accounts=[(a, True), (b, True)]),
+         False, "the metadata update authority must "
+                "sign itself; two members beside the "
+                "unsigned multisig do not count",
+         ("member_a", "member_b"), metadata_multisig),
+        ("update-metadata-authority-by-multisig-two-members",
+         metadata_rotate(
+             multisig, holder,
+             signer_accounts=[(a, True), (b, True)]),
+         False, "the metadata update authority must "
+                "sign itself, so the multisig cannot "
+                "rotate it back either",
+         ("member_a", "member_b"), metadata_multisig),
+        ("update-field-by-former-new-authority",
+         field(new_metadata, "name", MP_NAME_BEFORE,
+               authority_signer=True),
+         False, "the former update authority cannot "
+                "update fields",
+         ("new_metadata_authority",),
+         metadata_multisig),
+    ]
+
+
+def _multisig_metadata_pointer_leg(url, payer):
+    """Token-2022 MetadataPointer and TokenMetadata
+    under a 2-of-3 multisig pointer authority.
+
+    Setup creates and initializes the multisig, creates
+    the 234-byte mint funded with the rent-exempt
+    lamports for the largest modeled metadata size,
+    initializes MetadataPointer naming the multisig as
+    authority and the mint itself as the metadata
+    address before InitializeMint2 (the validator payer
+    is mint authority, no freeze authority). The
+    multisig_metadata_pointer_cases sequence then runs
+    as signed transactions with the validator payer as
+    fee payer; bytes and lamports of the multisig, the
+    mint, and the external pointer target (never
+    created) are read back after every case and
+    compared to the exact modeled state, refusals
+    included, so the mint's growth and shrinkage with
+    the metadata strings and its unmoving lamports are
+    checked case by case. Genesis preload of the
+    pinned Token-2022 bytes, as in the other legs; not
+    an audit."""
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-metadata-pointer-"
+            f"{name}".encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    holder = throwaway("holder")
+    mallory = throwaway("mallory")
+    new_pointer = throwaway("new-pointer-authority")
+    new_metadata = throwaway("new-metadata-authority")
+    external = throwaway("external")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint")}
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    addresses = {
+        "multisig": multisig, "mint": mint,
+        "external": external.pubkey, "holder": holder.pubkey,
+        "mallory": mallory.pubkey, "payer": payer.pubkey,
+        "new_pointer_authority": new_pointer.pubkey,
+        "new_metadata_authority": new_metadata.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    role_pubkeys = {**addresses, None: None}
+
+    def modeled_mint(model):
+        meta = model["metadata"]
+        return metadata_pointer_mint_bytes(
+            payer.pubkey, mint,
+            role_pubkeys[model["pointer_authority"]],
+            role_pubkeys[model["metadata_address"]],
+            None if meta is None else {
+                **meta,
+                "update_authority":
+                    role_pubkeys[meta["update_authority"]]})
+
+    cases = multisig_metadata_pointer_cases(addresses)
+    pre_model = cases[0][5]
+    mint_len_max = max(
+        len(modeled_mint(model))
+        for _l, _i, _o, _r, _s, model in cases)
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    multisig_rent = _rpc(
+        url, "getMinimumBalanceForRentExemption",
+        [MULTISIG_LEN])
+    mint_lamports = _rpc(
+        url, "getMinimumBalanceForRentExemption",
+        [mint_len_max])
+    for role, space, lamports in (
+            ("multisig", MULTISIG_LEN, multisig_rent),
+            ("mint", MP_MINT_LEN_BEFORE_METADATA,
+             mint_lamports)):
+        kp = account_kps[role]
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, lamports, space)
+            + token_key)])
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-metadata-pointer", [payer], [
+        initialize_metadata_pointer_instruction(
+            mint, multisig, mint)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, payer.pubkey, None,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": modeled_mint(model),
+            "external": None,
+        }
+
+    def modeled_lamports(model):
+        return {"multisig": multisig_rent,
+                "mint": mint_lamports, "external": 0}
+
+    watched = {"multisig": multisig, "mint": mint,
+               "external": external.pubkey}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    signer_kps = {**member_kps, "holder": holder,
+                  "mallory": mallory,
+                  "new_pointer_authority": new_pointer,
+                  "new_metadata_authority": new_metadata}
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "mint_len": len(expected["mint"]),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    decoded = metadata_pointer_decode(final["mint"][1]) or {}
+    meta = decoded.get("metadata") or {}
+
+    def b58_or_none(pubkey):
+        return (None if pubkey is None
+                else chain.b58encode(pubkey))
+
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at its "
+                "canonical id, as in the token legs; one "
+                "mint carries MetadataPointer (2-of-3 "
+                "multisig authority, pointing at the "
+                "mint itself) and, after initialization, "
+                "TokenMetadata. Updating the pointer and "
+                "rotating its authority (SetAuthority "
+                "type 12) move only at two distinct "
+                "members; the former multisig is then "
+                "refused, the new key updates the "
+                "pointer and clears its authority, and "
+                "updating after the clear is refused. "
+                "Metadata name, symbol, uri, and a "
+                "custom key update and remove under a "
+                "single-key update authority, the mint "
+                "growing and shrinking with the strings "
+                "while its lamports never move. Once "
+                "the metadata update authority is "
+                "rotated to the multisig, two members "
+                "signing beside the unsigned multisig "
+                "account are refused on both update "
+                "field and update authority: the "
+                "pinned processor requires that "
+                "authority account itself to sign, so "
+                "a multisig cannot fill the role. Emit, "
+                "a multisig mint authority initializing "
+                "the metadata, and other extensions "
+                "are not exercised; not an audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "mint_len_before_metadata":
+            MP_MINT_LEN_BEFORE_METADATA,
+        "mint_len_max": mint_len_max,
+        "mint_len_after": len(final["mint"][1] or b""),
+        "mint_lamports": mint_lamports,
+        "external_address": external.address,
+        "pointer_authority_after": b58_or_none(
+            decoded.get("pointer_authority")),
+        "metadata_address_after": b58_or_none(
+            decoded.get("metadata_address")),
+        "metadata_update_authority_after": b58_or_none(
+            meta.get("update_authority")),
+        "name_after": meta.get("name"),
+        "symbol_after": meta.get("symbol"),
+        "uri_after": meta.get("uri"),
+        "additional_after": meta.get("additional"),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1]),
+        "metadata_decoded": {
+            "pointer_authority": b58_or_none(
+                decoded.get("pointer_authority")),
+            "metadata_address": b58_or_none(
+                decoded.get("metadata_address")),
+            "update_authority": b58_or_none(
+                meta.get("update_authority")),
+            "mint": b58_or_none(meta.get("mint")),
+            "name": meta.get("name"),
+            "symbol": meta.get("symbol"),
+            "uri": meta.get("uri"),
+            "additional": meta.get("additional")},
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
 # --- pinned RecoverNested extension-mint leg ----------------------
 # The RecoverNested legs above run extension-free mints; this
 # leg carries the interaction they cannot express: both mints
@@ -15899,6 +16835,11 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                         url, payer)
                 multisig_nontransferable_interest["preload"] \
                     = preload
+            if "token_2022_multisig_metadata_pointer" \
+                    in selected:
+                multisig_metadata_pointer = \
+                    _multisig_metadata_pointer_leg(url, payer)
+                multisig_metadata_pointer["preload"] = preload
             if "address_lookup_table" in selected:
                 lookup_table = _lookup_table_leg(url, payer)
                 lookup_table["preload"] = preload
@@ -18659,6 +19600,161 @@ def _multisig_nontransferable_interest_leg_ok(leg):
         and ata.get("mint") == leg.get("mint"))
 
 
+def _multisig_metadata_pointer_leg_ok(leg):
+    """Main-gate shape for the Token-2022
+    metadata-pointer multisig leg. Pure. The mint
+    starts at 234 bytes with the 2-of-3 multisig as
+    pointer authority aiming at itself, grows to the
+    modeled maximum as TokenMetadata fields lengthen,
+    and ends at 369 bytes with the pointer authority
+    cleared, the pointer back on the mint, and the
+    metadata update authority the multisig -- which
+    two members beside the unsigned multisig account
+    cannot exercise, on either update field or update
+    authority."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    mint = leg.get("mint_decoded") or {}
+    meta = leg.get("metadata_decoded") or {}
+    missing = "MissingRequiredSignature"
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len_before_metadata")
+            == MP_MINT_LEN_BEFORE_METADATA
+        and leg.get("mint_len_max") == 402
+        and leg.get("mint_len_after") == 369
+        and isinstance(leg.get("mint_lamports"), int)
+        and leg.get("mint_lamports") > 0
+        and leg.get("pointer_authority_after") is None
+        and leg.get("metadata_address_after")
+            == leg.get("mint")
+        and leg.get("metadata_update_authority_after")
+            == leg.get("multisig_account")
+        and leg.get("name_after") == MP_NAME_AFTER
+        and leg.get("symbol_after") == MP_SYMBOL_FINAL
+        and leg.get("uri_after") == MP_URI_AFTER
+        and leg.get("additional_after") == []
+        and leg.get("external_address")
+            not in (None, leg.get("mint"),
+                    leg.get("multisig_account"))
+        and [c.get("label") for c in cases] == [
+            "reinitialize-metadata-pointer",
+            "initialize-token-metadata-unsigned-mint-authority",
+            "initialize-token-metadata-wrong-mint-authority",
+            "initialize-token-metadata",
+            "reinitialize-token-metadata",
+            "update-field-name-unsigned-authority",
+            "update-field-name-wrong-authority",
+            "update-field-name",
+            "update-field-symbol",
+            "update-field-uri",
+            "update-field-custom-key",
+            "update-field-custom-key-again",
+            "remove-key-missing",
+            "remove-key",
+            "remove-key-idempotent",
+            "update-pointer-one-member",
+            "update-pointer-duplicate-member",
+            "update-pointer-member-and-nonmember",
+            "update-pointer-wrong-authority",
+            "update-pointer-two-members",
+            "update-pointer-clear-address-two-members",
+            "update-pointer-restore-mint-two-members",
+            "rotate-pointer-authority-one-member",
+            "rotate-pointer-authority-duplicate-member",
+            "rotate-pointer-authority-member-and-nonmember",
+            "rotate-pointer-authority-wrong-authority",
+            "rotate-pointer-authority-two-members",
+            "update-pointer-by-former-multisig",
+            "update-pointer-by-new-authority",
+            "update-pointer-back-by-new-authority",
+            "clear-pointer-authority",
+            "update-pointer-after-clear",
+            "rotate-pointer-authority-after-clear",
+            "update-metadata-authority-unsigned",
+            "update-metadata-authority-wrong-authority",
+            "update-metadata-authority-to-new-key",
+            "update-field-by-former-authority",
+            "update-field-symbol-by-new-authority",
+            "update-metadata-authority-to-multisig",
+            "update-field-by-multisig-two-members",
+            "update-metadata-authority-by-multisig-two-members",
+            "update-field-by-former-new-authority"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, True, False, False, False,
+            True, True, True, True, True, False, True, True,
+            False, False, False, False, True, True, True,
+            False, False, False, False, True, False, True,
+            True, True, False, False, False, False, True,
+            False, True, True, False, False, False]
+        and [c.get("error_kind") for c in cases] == [
+            "Custom", missing, "Custom", None, "Custom",
+            missing, "Custom", None, None, None, None, None,
+            "Custom", None, None, missing, missing, missing,
+            "Custom", None, None, None, missing, missing,
+            missing, "Custom", None, "Custom", None, None,
+            None, "Custom", "Custom", missing, "Custom",
+            None, "Custom", None, None, missing, missing,
+            "Custom"]
+        and [c.get("signers") for c in cases] == [
+            [], [], ["mallory"], [], [], [], ["mallory"],
+            ["holder"], ["holder"], ["holder"], ["holder"],
+            ["holder"], ["holder"], ["holder"], ["holder"],
+            ["member_a"], ["member_a"],
+            ["member_a", "mallory"], ["mallory"],
+            ["member_a", "member_b"],
+            ["member_b", "member_c"],
+            ["member_a", "member_c"], ["member_c"],
+            ["member_c"], ["member_c", "mallory"],
+            ["mallory"], ["member_b", "member_c"],
+            ["member_a", "member_b"],
+            ["new_pointer_authority"],
+            ["new_pointer_authority"],
+            ["new_pointer_authority"],
+            ["new_pointer_authority"],
+            ["new_pointer_authority"], [], ["mallory"],
+            ["holder"], ["holder"],
+            ["new_metadata_authority"],
+            ["new_metadata_authority"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["new_metadata_authority"]]
+        and [c.get("mint_len") for c in cases] == [
+            234, 234, 234, 364, 364, 364, 364, 370, 371,
+            369, 402, 395, 395, 369, 369, 369, 369, 369,
+            369, 369, 369, 369, 369, 369, 369, 369, 369,
+            369, 369, 369, 369, 369, 369, 369, 369, 369,
+            369, 369, 369, 369, 369, 369]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 3
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and mint.get("supply") == 0
+        and mint.get("decimals") == behavior.DECIMALS
+        and mint.get("freeze_authority") is None
+        and meta.get("pointer_authority") is None
+        and meta.get("metadata_address") == leg.get("mint")
+        and meta.get("update_authority")
+            == leg.get("multisig_account")
+        and meta.get("mint") == leg.get("mint")
+        and meta.get("name") == MP_NAME_AFTER
+        and meta.get("symbol") == MP_SYMBOL_FINAL
+        and meta.get("uri") == MP_URI_AFTER
+        and meta.get("additional") == [])
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -19036,6 +20132,11 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_nontransferable_interest") or {}),
+        "token_2022_multisig_metadata_pointer":
+            lambda: _multisig_metadata_pointer_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_metadata_pointer") or {}),
         "address_lookup_table": lambda: _lookup_table_leg_ok(
             out.get("address_lookup_table") or {}),
         "address_lookup_table_close_cap": lambda:
