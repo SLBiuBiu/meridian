@@ -1281,3 +1281,36 @@ awesome PRs open, quantum-escrow trial no reply, georgijecerovic45
 fork clean (v0 lookup doc only, no releases, no token/coin
 signals, no upstream PR yet).
 792 tests.
+
+## 2026-12-28 iteration 35
+Validator: Token-2022 extension-authority rotation/clearing
+multisig leg, 85 cases, one 511-byte mint with six extensions and
+one 2-of-3 multisig holding all seven authorities (fee config,
+withdraw, permanent delegate, freeze, interest rate, metadata
+pointer, group pointer), five-shape rotation refusal battery per
+authority, each rotates at threshold (withdraw to a second
+multisig), rotated-in authority acts, then clears to none and
+acting/rotating back are refused, refusals byte/lamport unchanged;
+all seven authorities clearable in the pinned bytes, permanent
+delegate included, unsigned multisig beside one member does not
+count toward threshold, clearing freeze strands the frozen default
+state; filtered local Surfpool run passed, Agave shard CI is the
+ship gate. Bridge: entrypoint-slice correspondence proved in Lean
+under a stated slice-agreement hypothesis (slice execution from the
+serialized entry equals whole-program semantics in outcome and
+trace at every fuel, checkpoint chains transfer), census to
+3,358/7,024 instruction starts (47.8%) over 80 kernel-decided Memo
+executions, conditional jumps 142 both-successors of 629, three
+new executions kernel decided including two compact alloc-abort
+shapes, opcode 0xaf and 65 of 67 abort sites still unvisited,
+equivalence not proved, unvisited is not unreachable. Receipt:
+Kamino Vaults thirty-eighth, ID verified official Kamino docs/SDK,
+off-curve PDA authority, verified build record predates deployment
+so it does not cover current bytes, canonical IDL/security
+metadata absent, behavior unchecked, verified fresh, not an audit.
+Outreach: 0 stars, 2 forks, starter issues unclaimed, Up For Grabs
+PR merged, awesome-formal-verification PR closed by maintainer,
+other awesome PRs open, quantum-escrow trial no reply,
+georgijecerovic45 fork clean (v0 lookup doc only, no releases, no
+token/coin signals, no upstream PR yet).
+807 tests.
