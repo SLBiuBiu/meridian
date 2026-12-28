@@ -131,6 +131,26 @@
   unvisited sites are unreachable or that the model
   matches the ELF on other inputs, so equivalence is
   not proved.
+  The serialized-input deserialization correspondence at
+  the end of this file (serializeInput / deserializeInput,
+  SerEntriesWF) models the runtime input buffer layout the
+  bridge feeds the ELF: deserialize after serialize is the
+  identity on well-formed entries, a successful parse of a
+  byte buffer is sound in the stated ways (entry count,
+  consumed length, duplicate indices in range, field
+  widths, exact total length), truncation and
+  out-of-range duplicate markers parse to none, and the
+  entry state's input memory reads back the serialized
+  buffer and its account count. proof/sbpf_deserialize.py
+  kernel-decides that model against the exact bytes
+  validator.serialize_input writes for three further
+  executions (one-byte and seven-byte account data, a
+  duplicate slot after a signer) and kernel-decides those
+  executions. The correspondence is between the Lean
+  serializer/deserializer pair, the Python serializer's
+  concrete bytes, and the model's input memory; it does
+  not prove the ELF's own deserializer agrees with the
+  model on any input, so equivalence is not proved.
   No CPI, no CU metering, stack-gap
   accesses are not faulted (matching the interpreter's stated
   limits).
@@ -6343,6 +6363,906 @@ theorem siteCensus_kind_totals (packed slotCount : Nat) :
         Prod.snd)
       = (packedCensus packed slotCount).2.2 := by
   rw [decodePackedSites_map_snd, packedCensus_kinds]
+
+/- Serialized-input deserialization correspondence.
+
+   The byte layout is the runtime input serialization the
+   bridge feeds the pinned ELF (proof/validator.py
+   serialize_input / deserialize_input): u64 account count,
+   then per account either an 8-byte duplicate slot (marker
+   byte = index of the earlier copy, 7 pad bytes) or a unique
+   slot (0xFF marker, signer / writable / executable flag
+   bytes, 4 pad bytes, key[32], owner[32], u64 lamports,
+   u64 data length, data, 10,240 zero bytes of realloc
+   headroom, pad to 8-byte alignment, u64 rent epoch), then
+   u64 instruction-data length, instruction data, and
+   program_id[32]. Every account slot starts at an offset
+   that is a multiple of 8 (the count is 8 bytes, a duplicate
+   slot is 8, a unique slot is 10,336 + data + alignment
+   pad), so the alignment pad after the realloc headroom is
+   a function of the data length alone: serPadLen below. The
+   Python serializer pads by absolute offset and the Python
+   deserializer aligns by absolute offset; on buffers whose
+   slots start 8-aligned the two readings coincide, and the
+   theorems below state the correspondence for the
+   data-length form. The concrete kernel decides in
+   proof/sbpf_deserialize.py tie this model to the exact
+   bytes validator.serialize_input writes for the decided
+   cases, in both directions.
+
+   Scope, exactly: serializeInput / deserializeInput are
+   inverse on well-formed entries (SerEntriesWF: 32-byte
+   key/owner, lamports / rent epoch / data length below
+   2^64, duplicate index below the entries already seen and
+   below 255 so it cannot be confused with the 0xFF unique
+   marker), with account count and instruction length below
+   2^64 and a 32-byte program id. A successful parse of a
+   byte buffer is sound in the stated ways (entry count,
+   consumed length a multiple of 8, duplicate indices in
+   range, 32-byte key/owner/program id, fields below 2^64,
+   exact total length). Truncation and out-of-range
+   duplicate markers parse to none. The parser does not
+   check the pad or realloc bytes and reads flag bytes as
+   nonzero-is-true, matching deserialize_input; it does
+   require the buffer to end exactly after the program id,
+   where deserialize_input ignores trailing bytes. So
+   serialize-after-deserialize is not the identity on
+   arbitrary buffers and is not claimed. Nothing here proves
+   the ELF's own deserializer agrees with this model on any
+   input: that agreement is exercised by the kernel-decided
+   executions, and model-to-ELF equivalence is not proved. -/
+
+/-- One unique (non-duplicate) serialized account. Byte
+    fields are byte lists; lengths are constrained by
+    SerEntriesWF, not by the type. -/
+structure SerAccount where
+  key : List Nat
+  owner : List Nat
+  lamports : Nat
+  data : List Nat
+  signer : Bool
+  writable : Bool
+  executable : Bool
+  rentEpoch : Nat
+deriving DecidableEq
+
+/-- One serialized account slot: a unique account, or a
+    duplicate of the entry at the given earlier index. -/
+inductive SerEntry where
+  | unique (a : SerAccount)
+  | duplicate (i : Nat)
+deriving DecidableEq
+
+/-- Realloc headroom after account data
+    (MAX_PERMITTED_DATA_INCREASE). -/
+def serRealloc : Nat := 10240
+
+/-- Alignment pad after data + realloc headroom, as a
+    function of the data length alone (slot starts are
+    8-aligned; see the section comment). -/
+def serPadLen (dataLen : Nat) : Nat := (8 - dataLen % 8) % 8
+
+theorem serPadLen_lt (n : Nat) : serPadLen n < 8 := by
+  unfold serPadLen; omega
+
+theorem serPadLen_align (n : Nat) :
+    (n + serPadLen n) % 8 = 0 := by
+  unfold serPadLen; omega
+
+def serFlag (b : Bool) : Nat := if b then 1 else 0
+
+theorem serFlag_ne_zero (b : Bool) :
+    (serFlag b != 0) = b := by cases b <;> rfl
+
+/-- Little-endian value of a byte list (bytes read mod 256,
+    matching readBytes). -/
+def leValue : List Nat → Nat
+  | [] => 0
+  | b :: rest => b % 256 + 256 * leValue rest
+
+theorem leValue_toBytes8 (v : Nat) :
+    leValue (toBytes 8 v) = v % 2 ^ 64 := by
+  simp only [toBytes, leValue]
+  omega
+
+theorem leValue_lt (bs : List Nat) :
+    leValue bs < 256 ^ bs.length := by
+  induction bs with
+  | nil => simp [leValue]
+  | cons b rest ih =>
+      simp only [leValue, List.length_cons, Nat.pow_succ]
+      have h : b % 256 < 256 := Nat.mod_lt _ (by omega)
+      omega
+
+theorem mem_toBytes_lt {n v b : Nat}
+    (h : b ∈ toBytes n v) : b < 256 := by
+  induction n generalizing v with
+  | zero => simp [toBytes] at h
+  | succ n ih =>
+      simp only [toBytes, List.mem_cons] at h
+      rcases h with rfl | h
+      · exact Nat.mod_lt _ (by omega)
+      · exact ih h
+
+/-- Take exactly n bytes, or fail. The deserializer's only
+    truncation check, matching deserialize_input's need. -/
+def takeExact (n : Nat) (bs : List Nat) :
+    Option (List Nat × List Nat) :=
+  if n ≤ bs.length then some (bs.take n, bs.drop n)
+  else none
+
+theorem takeExact_append {n : Nat} {xs rest : List Nat}
+    (h : xs.length = n) :
+    takeExact n (xs ++ rest) = some (xs, rest) := by
+  simp [takeExact, List.length_append, h,
+    List.take_left' h, List.drop_left' h]
+
+theorem takeExact_none {n : Nat} {bs : List Nat}
+    (h : bs.length < n) : takeExact n bs = none := by
+  simp [takeExact, Nat.not_le.mpr h]
+
+theorem takeExact_spec {n : Nat} {bs xs rest : List Nat}
+    (h : takeExact n bs = some (xs, rest)) :
+    xs.length = n ∧ bs = xs ++ rest := by
+  unfold takeExact at h
+  split at h
+  · injection h with h
+    injection h with h1 h2
+    subst h1; subst h2
+    exact ⟨List.length_take_of_le (by assumption),
+      (List.take_append_drop n bs).symm⟩
+  · simp at h
+
+def parseU64 (bs : List Nat) :
+    Option (Nat × List Nat) :=
+  (takeExact 8 bs).bind fun (b, rest) =>
+    some (leValue b, rest)
+
+theorem parseU64_toBytes (v : Nat) (rest : List Nat) :
+    parseU64 (toBytes 8 v ++ rest)
+      = some (v % 2 ^ 64, rest) := by
+  unfold parseU64
+  rw [takeExact_append (toBytes_length 8 v)]
+  simp [leValue_toBytes8]
+
+theorem parseU64_spec {bs : List Nat} {v : Nat}
+    {rest : List Nat} (h : parseU64 bs = some (v, rest)) :
+    v < 2 ^ 64 ∧ bs.length = 8 + rest.length
+      ∧ ∃ b, b.length = 8 ∧ bs = b ++ rest := by
+  unfold parseU64 at h
+  cases hb : takeExact 8 bs with
+  | none => simp [hb] at h
+  | some p =>
+      obtain ⟨b, rest'⟩ := p
+      simp only [hb] at h
+      rcases h with ⟨rfl, rfl⟩
+      show leValue b < 2 ^ 64
+        ∧ bs.length = 8 + rest'.length
+        ∧ ∃ b₁, b₁.length = 8 ∧ bs = b₁ ++ rest'
+      obtain ⟨hlen, hbs⟩ := takeExact_spec hb
+      refine ⟨?_, ?_, b, hlen, hbs⟩
+      · have := leValue_lt b
+        rw [hlen] at this
+        omega
+      · rw [hbs, List.length_append, hlen]
+
+/-- Serialize one account slot. -/
+def serEntry : SerEntry → List Nat
+  | .duplicate i => i :: List.replicate 7 0
+  | .unique a =>
+      [255, serFlag a.signer, serFlag a.writable,
+        serFlag a.executable, 0, 0, 0, 0]
+      ++ a.key ++ a.owner
+      ++ toBytes 8 a.lamports
+      ++ toBytes 8 a.data.length
+      ++ a.data
+      ++ List.replicate serRealloc 0
+      ++ List.replicate (serPadLen a.data.length) 0
+      ++ toBytes 8 a.rentEpoch
+
+def serEntries : List SerEntry → List Nat
+  | [] => []
+  | e :: rest => serEntry e ++ serEntries rest
+
+theorem serEntries_append (xs ys : List SerEntry) :
+    serEntries (xs ++ ys)
+      = serEntries xs ++ serEntries ys := by
+  induction xs with
+  | nil => rfl
+  | cons e rest ih =>
+      simp [serEntries, ih, List.append_assoc]
+
+/-- Serialize a whole runtime input buffer. -/
+def serializeInput (entries : List SerEntry)
+    (ix prog : List Nat) : List Nat :=
+  toBytes 8 entries.length ++ serEntries entries
+    ++ toBytes 8 ix.length ++ ix ++ prog
+
+theorem serializeInput_length (entries : List SerEntry)
+    (ix prog : List Nat) :
+    (serializeInput entries ix prog).length
+      = 8 + (serEntries entries).length + 8
+        + ix.length + prog.length := by
+  simp [serializeInput, List.length_append,
+    toBytes_length]
+  omega
+
+/-- Well-formed unique account: the field widths the
+    deserializer reads back exactly. -/
+def SerAccountWF (a : SerAccount) : Prop :=
+  a.key.length = 32 ∧ a.owner.length = 32
+    ∧ a.lamports < 2 ^ 64 ∧ a.data.length < 2 ^ 64
+    ∧ a.rentEpoch < 2 ^ 64
+
+/-- Well-formed entry list given `seen` entries already
+    serialized before it: duplicate indices point at an
+    earlier entry and stay below the 0xFF unique marker. -/
+def SerEntriesWF : Nat → List SerEntry → Prop
+  | _, [] => True
+  | seen, .unique a :: rest =>
+      SerAccountWF a ∧ SerEntriesWF (seen + 1) rest
+  | seen, .duplicate i :: rest =>
+      i < seen ∧ i < 255 ∧ SerEntriesWF (seen + 1) rest
+
+theorem serEntry_length_mod8 {seen : Nat} {e : SerEntry}
+    (h : SerEntriesWF seen [e]) :
+    (serEntry e).length % 8 = 0 := by
+  cases e with
+  | duplicate i => simp [serEntry]
+  | unique a =>
+      obtain ⟨⟨hkey, howner, -, -, -⟩, -⟩ := h
+      have hpad := serPadLen_align a.data.length
+      show ([255, serFlag a.signer, serFlag a.writable,
+          serFlag a.executable, 0, 0, 0, 0]
+        ++ a.key ++ a.owner
+        ++ toBytes 8 a.lamports
+        ++ toBytes 8 a.data.length
+        ++ a.data
+        ++ List.replicate serRealloc 0
+        ++ List.replicate (serPadLen a.data.length) 0
+        ++ toBytes 8 a.rentEpoch).length % 8 = 0
+      simp only [List.length_append, List.length_cons,
+        List.length_nil, hkey, howner, toBytes_length,
+        List.length_replicate]
+      show (8 + 32 + 32 + 8 + 8 + a.data.length
+        + serRealloc + serPadLen a.data.length + 8) % 8 = 0
+      unfold serRealloc
+      omega
+
+theorem serEntries_length_mod8 {seen : Nat}
+    {entries : List SerEntry}
+    (h : SerEntriesWF seen entries) :
+    (serEntries entries).length % 8 = 0 := by
+  induction entries generalizing seen with
+  | nil => rfl
+  | cons e rest ih =>
+      have he : SerEntriesWF seen [e] := by
+        cases e with
+        | unique a =>
+            obtain ⟨ha, -⟩ := h
+            exact ⟨ha, trivial⟩
+        | duplicate i =>
+            obtain ⟨h1, h2, -⟩ := h
+            exact ⟨h1, h2, trivial⟩
+      have hrest : SerEntriesWF (seen + 1) rest := by
+        cases e with
+        | unique a => exact h.2
+        | duplicate i => exact h.2.2
+      have h1 := serEntry_length_mod8 he
+      have h2 := ih hrest
+      simp only [serEntries, List.length_append]
+      omega
+
+theorem serializeInput_length_mod8
+    {entries : List SerEntry} {ix prog : List Nat}
+    (h : SerEntriesWF 0 entries) (hprog : prog.length = 32) :
+    (serializeInput entries ix prog).length % 8
+      = ix.length % 8 := by
+  rw [serializeInput_length, hprog]
+  have := serEntries_length_mod8 h
+  omega
+
+/-- Parse the fields after a unique marker. Flag bytes read
+    as nonzero-is-true; pad and realloc bytes are skipped
+    unchecked, matching deserialize_input. -/
+def parseUnique (bs : List Nat) :
+    Option (SerAccount × List Nat) :=
+  (takeExact 7 bs).bind fun (flags, bs) =>
+  (takeExact 32 bs).bind fun (key, bs) =>
+  (takeExact 32 bs).bind fun (owner, bs) =>
+  (parseU64 bs).bind fun (lamports, bs) =>
+  (parseU64 bs).bind fun (dataLen, bs) =>
+  (takeExact dataLen bs).bind fun (data, bs) =>
+  (takeExact serRealloc bs).bind fun (_, bs) =>
+  (takeExact (serPadLen dataLen) bs).bind fun (_, bs) =>
+  (parseU64 bs).bind fun (rentEpoch, bs) =>
+  match flags with
+  | s :: w :: e :: _ =>
+      some (⟨key, owner, lamports, data, (s != 0),
+        (w != 0), (e != 0), rentEpoch⟩, bs)
+  | _ => none
+
+/-- Parse `n` account slots with `seen` entries already
+    parsed (the duplicate-index bound). -/
+def parseEntries : Nat → Nat → List Nat →
+    Option (List SerEntry × List Nat)
+  | _, 0, bs => some ([], bs)
+  | _, _ + 1, [] => none
+  | seen, n + 1, d :: bs =>
+      if d = 255 then
+        (parseUnique bs).bind fun (a, bs) =>
+        (parseEntries (seen + 1) n bs).bind
+          fun (entries, bs) =>
+            some (.unique a :: entries, bs)
+      else if d < seen then
+        (takeExact 7 bs).bind fun (_, bs) =>
+        (parseEntries (seen + 1) n bs).bind
+          fun (entries, bs) =>
+            some (.duplicate d :: entries, bs)
+      else none
+
+/-- Parse a whole runtime input buffer. Unlike
+    deserialize_input, trailing bytes after the program id
+    are rejected. -/
+def deserializeInput (bs : List Nat) :
+    Option (List SerEntry × List Nat × List Nat) :=
+  (parseU64 bs).bind fun (count, bs) =>
+  (parseEntries 0 count bs).bind fun (entries, bs) =>
+  (parseU64 bs).bind fun (ixLen, bs) =>
+  (takeExact ixLen bs).bind fun (ix, bs) =>
+  (takeExact 32 bs).bind fun (prog, bs) =>
+  if bs = [] then some (entries, ix, prog) else none
+
+theorem parseUnique_ser {a : SerAccount}
+    (h : SerAccountWF a) (rest : List Nat) :
+    parseUnique
+        ([serFlag a.signer, serFlag a.writable,
+          serFlag a.executable, 0, 0, 0, 0]
+        ++ a.key ++ a.owner
+        ++ toBytes 8 a.lamports
+        ++ toBytes 8 a.data.length
+        ++ a.data
+        ++ List.replicate serRealloc 0
+        ++ List.replicate (serPadLen a.data.length) 0
+        ++ toBytes 8 a.rentEpoch ++ rest)
+      = some (a, rest) := by
+  obtain ⟨hkey, howner, hlam, hdata, hrent⟩ := h
+  unfold parseUnique
+  simp only [List.append_assoc]
+  rw [takeExact_append (n := 7) (xs :=
+    [serFlag a.signer, serFlag a.writable,
+      serFlag a.executable, 0, 0, 0, 0]) rfl]
+  simp only [Option.bind_some]
+  rw [takeExact_append hkey]
+  simp only [Option.bind_some]
+  rw [takeExact_append howner]
+  simp only [Option.bind_some]
+  rw [parseU64_toBytes, Nat.mod_eq_of_lt hlam]
+  simp only [Option.bind_some]
+  rw [parseU64_toBytes, Nat.mod_eq_of_lt hdata]
+  simp only [Option.bind_some]
+  rw [takeExact_append (n := a.data.length) (xs := a.data) rfl]
+  simp only [Option.bind_some]
+  rw [takeExact_append (n := serRealloc) (xs :=
+    List.replicate serRealloc 0)
+    List.length_replicate]
+  simp only [Option.bind_some]
+  rw [takeExact_append
+    (n := serPadLen a.data.length) (xs :=
+    List.replicate (serPadLen a.data.length) 0)
+    List.length_replicate]
+  simp only [Option.bind_some]
+  rw [parseU64_toBytes, Nat.mod_eq_of_lt hrent]
+  simp [serFlag_ne_zero]
+
+theorem parseEntries_serEntries {seen : Nat}
+    {entries : List SerEntry}
+    (h : SerEntriesWF seen entries) (rest : List Nat) :
+    parseEntries seen entries.length
+        (serEntries entries ++ rest)
+      = some (entries, rest) := by
+  induction entries generalizing seen rest with
+  | nil => rfl
+  | cons e entries ih =>
+      cases e with
+      | unique a =>
+          obtain ⟨ha, hrest⟩ := h
+          have ih' := ih hrest rest
+          have hbuf : serEntries (.unique a :: entries)
+                ++ rest
+              = 255 :: ([serFlag a.signer,
+                  serFlag a.writable,
+                  serFlag a.executable, 0, 0, 0, 0]
+                ++ a.key ++ a.owner
+                ++ toBytes 8 a.lamports
+                ++ toBytes 8 a.data.length
+                ++ a.data
+                ++ List.replicate serRealloc 0
+                ++ List.replicate
+                    (serPadLen a.data.length) 0
+                ++ toBytes 8 a.rentEpoch
+                ++ (serEntries entries ++ rest)) := by
+            simp [serEntries, serEntry, List.append_assoc]
+          simp only [List.length_cons]
+          rw [hbuf]
+          simp only [parseEntries, ↓reduceIte]
+          rw [parseUnique_ser ha]
+          simp [ih']
+      | duplicate i =>
+          obtain ⟨hi, hi255, hrest⟩ := h
+          have ih' := ih hrest rest
+          have hbuf : serEntries (.duplicate i :: entries)
+                ++ rest
+              = i :: (List.replicate 7 0
+                ++ (serEntries entries ++ rest)) := by
+            simp [serEntries, serEntry]
+          simp only [List.length_cons]
+          rw [hbuf]
+          simp only [parseEntries,
+            show ¬ i = 255 by omega, hi, ↓reduceIte]
+          rw [takeExact_append (n := 7)
+            (xs := List.replicate 7 0)
+            List.length_replicate]
+          simp [ih']
+
+theorem deserialize_serialize {entries : List SerEntry}
+    {ix prog : List Nat}
+    (h : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32) :
+    deserializeInput (serializeInput entries ix prog)
+      = some (entries, ix, prog) := by
+  unfold deserializeInput serializeInput
+  simp only [List.append_assoc]
+  rw [parseU64_toBytes, Nat.mod_eq_of_lt hcount]
+  simp only [Option.bind_some]
+  rw [parseEntries_serEntries h]
+  simp only [Option.bind_some]
+  rw [parseU64_toBytes, Nat.mod_eq_of_lt hix]
+  simp only [Option.bind_some]
+  rw [takeExact_append (n := ix.length) (xs := ix) rfl]
+  simp only [Option.bind_some]
+  have htake : takeExact 32 prog = some (prog, []) := by
+    simp [takeExact, hprog, List.take_of_length_le (show prog.length ≤ 32 by omega)]
+  rw [htake]
+  rfl
+
+theorem serEntry_length_unique {a : SerAccount}
+    (h : SerAccountWF a) :
+    (serEntry (.unique a)).length
+      = 10336 + a.data.length
+        + serPadLen a.data.length := by
+  obtain ⟨hkey, howner, -, -, -⟩ := h
+  show ([255, serFlag a.signer, serFlag a.writable,
+      serFlag a.executable, 0, 0, 0, 0]
+    ++ a.key ++ a.owner
+    ++ toBytes 8 a.lamports
+    ++ toBytes 8 a.data.length
+    ++ a.data
+    ++ List.replicate serRealloc 0
+    ++ List.replicate (serPadLen a.data.length) 0
+    ++ toBytes 8 a.rentEpoch).length = _
+  simp only [List.length_append, List.length_cons,
+    List.length_nil, hkey, howner, toBytes_length,
+    List.length_replicate]
+  unfold serRealloc
+  omega
+
+theorem parseUnique_spec {bs : List Nat}
+    {a : SerAccount} {rest : List Nat}
+    (h : parseUnique bs = some (a, rest)) :
+    SerAccountWF a ∧ ∃ consumed,
+      bs = consumed ++ rest
+      ∧ consumed.length = 10335 + a.data.length
+          + serPadLen a.data.length := by
+  unfold parseUnique at h
+  simp only [Option.bind_eq_some_iff] at h
+  rcases h with ⟨⟨flags, bs1⟩, hflags,
+    ⟨⟨key, bs2⟩, hkey,
+    ⟨⟨owner, bs3⟩, howner,
+    ⟨⟨lamports, bs4⟩, hlam,
+    ⟨⟨dataLen, bs5⟩, hlen,
+    ⟨⟨data, bs6⟩, hdata,
+    ⟨⟨realloc, bs7⟩, hrealloc,
+    ⟨⟨pad, bs8⟩, hpad,
+    ⟨⟨rentEpoch, bs9⟩, hrent, h⟩⟩⟩⟩⟩⟩⟩⟩⟩
+  simp only [] at hflags hkey howner hlam hlen hdata hrealloc hpad hrent h
+  obtain ⟨hflags_len, hbs⟩ := takeExact_spec hflags
+  obtain ⟨hkey_len, hbs1⟩ := takeExact_spec hkey
+  obtain ⟨howner_len, hbs2⟩ := takeExact_spec howner
+  obtain ⟨hlam_lt, -, blam, hblam_len, hbs3⟩ :=
+    parseU64_spec hlam
+  obtain ⟨hlen_lt, -, blen, hblen_len, hbs4⟩ :=
+    parseU64_spec hlen
+  obtain ⟨hdata_len, hbs5⟩ := takeExact_spec hdata
+  obtain ⟨hrealloc_len, hbs6⟩ := takeExact_spec hrealloc
+  obtain ⟨hpad_len, hbs7⟩ := takeExact_spec hpad
+  obtain ⟨hrent_lt, -, brent, hbrent_len, hbs8⟩ :=
+    parseU64_spec hrent
+  obtain ⟨s, w, e, flags, rfl⟩ :
+      ∃ s w e tail, flags = s :: w :: e :: tail := by
+    cases flags with
+    | nil => simp at hflags_len
+    | cons s flags =>
+        cases flags with
+        | nil => simp at hflags_len
+        | cons w flags =>
+            cases flags with
+            | nil => simp at hflags_len
+            | cons e flags => exact ⟨s, w, e, flags, rfl⟩
+  simp only [Option.some.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl⟩ := h
+  refine ⟨⟨hkey_len, howner_len, hlam_lt,
+    by rw [hdata_len]; exact hlen_lt, hrent_lt⟩,
+    (s :: w :: e :: flags) ++ key ++ owner ++ blam
+      ++ blen ++ data ++ realloc ++ pad ++ brent,
+    ?_, ?_⟩
+  · rw [hbs, hbs1, hbs2, hbs3, hbs4, hbs5, hbs6, hbs7,
+      hbs8]
+    simp [List.append_assoc]
+  · simp only [List.length_append, hflags_len, hkey_len,
+      howner_len, hblam_len, hblen_len, hdata_len,
+      hrealloc_len, hpad_len, hbrent_len]
+    unfold serRealloc
+    omega
+
+theorem parseEntries_sound {seen n : Nat}
+    {bs : List Nat} {entries : List SerEntry}
+    {rest : List Nat}
+    (hbytes : ∀ b ∈ bs, b < 256)
+    (h : parseEntries seen n bs = some (entries, rest)) :
+    entries.length = n ∧ SerEntriesWF seen entries
+      ∧ ∃ consumed, bs = consumed ++ rest
+        ∧ consumed.length
+            = (serEntries entries).length := by
+  induction n generalizing seen bs entries rest with
+  | zero =>
+      simp only [parseEntries, Option.some.injEq,
+        Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨rfl, trivial, [], rfl, rfl⟩
+  | succ n ih =>
+      cases bs with
+      | nil => simp [parseEntries] at h
+      | cons d bs =>
+          simp only [parseEntries] at h
+          by_cases hd : d = 255
+          · subst hd
+            simp only [↓reduceIte,
+              Option.bind_eq_some_iff] at h
+            rcases h with ⟨⟨a, bs1⟩, ha,
+              ⟨⟨entries, rest'⟩, hentries, h⟩⟩
+            simp only [] at ha hentries h
+            simp only [Option.some.injEq,
+              Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h
+            obtain ⟨ha_wf, consumedU, hbsU, hlenU⟩ :=
+              parseUnique_spec ha
+            have hbytes1 : ∀ b ∈ bs1, b < 256 := by
+              intro b hb
+              apply hbytes
+              simp [hbsU, hb]
+            obtain ⟨hlen, hwf, consumedR, hbsR, hlenR⟩ :=
+              ih hbytes1 hentries
+            refine ⟨by simp [hlen], ⟨ha_wf, hwf⟩,
+              255 :: (consumedU ++ consumedR), ?_, ?_⟩
+            · simp [hbsU, hbsR, List.append_assoc]
+            · have hpad := serPadLen_align a.data.length
+              simp only [List.length_cons,
+                List.length_append, hlenU, hlenR,
+                serEntries, serEntry_length_unique ha_wf]
+              omega
+          · by_cases hlt : d < seen
+            · simp only [hd, hlt, ↓reduceIte,
+                Option.bind_eq_some_iff] at h
+              rcases h with ⟨⟨pad, bs1⟩, hpad,
+                ⟨⟨entries, rest'⟩, hentries, h⟩⟩
+              simp only [] at hpad hentries h
+              simp only [Option.some.injEq,
+                Prod.mk.injEq] at h
+              obtain ⟨rfl, rfl⟩ := h
+              obtain ⟨hpad_len, hbs1⟩ :=
+                takeExact_spec hpad
+              have hbytes1 : ∀ b ∈ bs1, b < 256 := by
+                intro b hb
+                apply hbytes
+                simp [hbs1, hb]
+              obtain ⟨hlen, hwf, consumedR, hbsR,
+                hlenR⟩ := ih hbytes1 hentries
+              have hd256 : d < 256 :=
+                hbytes d (by simp)
+              refine ⟨by simp [hlen],
+                ⟨hlt, by omega, hwf⟩,
+                d :: (pad ++ consumedR), ?_, ?_⟩
+              · simp [hbs1, hbsR, List.append_assoc]
+              · simp only [List.length_cons,
+                  List.length_append, hpad_len, hlenR,
+                  serEntries, serEntry, List.length_replicate]
+                omega
+            · simp [hd, hlt] at h
+
+theorem deserialize_sound {bs : List Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbytes : ∀ b ∈ bs, b < 256)
+    (h : deserializeInput bs = some (entries, ix, prog)) :
+    SerEntriesWF 0 entries ∧ prog.length = 32
+      ∧ ix.length < 2 ^ 64
+      ∧ bs.length = 48 + (serEntries entries).length
+          + ix.length := by
+  unfold deserializeInput at h
+  simp only [Option.bind_eq_some_iff] at h
+  rcases h with ⟨⟨count, bs1⟩, hcount,
+    ⟨⟨entries', bs2⟩, hentries,
+    ⟨⟨ixLen, bs3⟩, hixLen,
+    ⟨⟨ix', bs4⟩, hix,
+    ⟨⟨prog', bs5⟩, hprog, h⟩⟩⟩⟩⟩
+  simp only [] at hcount hentries hixLen hix hprog h
+  obtain ⟨-, hbs1_len, bcount, -, hbs⟩ :=
+    parseU64_spec hcount
+  have hbytes1 : ∀ b ∈ bs1, b < 256 := by
+    intro b hb
+    apply hbytes
+    rw [hbs]
+    simp [hb]
+  obtain ⟨hlen_entries, hwf, consumed, hbs1,
+    hconsumed_len⟩ := parseEntries_sound hbytes1 hentries
+  obtain ⟨hixLen_lt, hbs2_len, bixLen, -, hbs2⟩ :=
+    parseU64_spec hixLen
+  obtain ⟨hix_len, hbs3⟩ := takeExact_spec hix
+  obtain ⟨hprog_len, hbs4⟩ := takeExact_spec hprog
+  by_cases hbs5 : bs5 = []
+  · simp only [hbs5, ↓reduceIte, Option.some.injEq,
+      Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, rfl⟩ := h
+    refine ⟨hwf, hprog_len,
+      by rw [hix_len]; exact hixLen_lt, ?_⟩
+    have e1 : bs.length = 8 + bs1.length := hbs1_len
+    have e2 : bs1.length
+        = (serEntries entries').length + bs2.length := by
+      rw [hbs1, List.length_append, hconsumed_len]
+    have e3 : bs2.length = 8 + bs3.length := hbs2_len
+    have e4 : bs3.length = ix'.length + bs4.length := by
+      rw [hbs3, List.length_append, hix_len]
+    have e5 : bs4.length = 32 := by
+      rw [hbs4, hbs5]
+      simp [hprog_len]
+    omega
+  · simp [hbs5] at h
+
+theorem deserializeInput_none_of_short {bs : List Nat}
+    (h : bs.length < 8) : deserializeInput bs = none := by
+  unfold deserializeInput parseU64
+  rw [takeExact_none h]
+  rfl
+
+theorem parseEntries_dup_out_of_range {seen n d : Nat}
+    {bs : List Nat} (h1 : ¬ d = 255) (h2 : ¬ d < seen) :
+    parseEntries seen (n + 1) (d :: bs) = none := by
+  simp [parseEntries, h1, h2]
+
+theorem parseUnique_none_of_short {bs : List Nat}
+    (h : bs.length < 87) : parseUnique bs = none := by
+  cases hparse : parseUnique bs with
+  | none => rfl
+  | some p =>
+      obtain ⟨a, rest⟩ := p
+      obtain ⟨-, consumed, hbs, hlen⟩ :=
+        parseUnique_spec hparse
+      rw [hbs, List.length_append, hlen] at h
+      omega
+
+theorem parseEntries_truncated_unique {seen n : Nat}
+    {bs : List Nat} (h : bs.length < 87) :
+    parseEntries seen (n + 1) (255 :: bs) = none := by
+  simp [parseEntries, parseUnique_none_of_short h]
+
+theorem deserializeInput_count_no_account :
+    deserializeInput (toBytes 8 1) = none := by
+  have hbuf : toBytes 8 1 = toBytes 8 1 ++ [] := by simp
+  unfold deserializeInput
+  rw [hbuf, parseU64_toBytes]
+  simp [parseEntries]
+
+theorem serFlag_lt (b : Bool) : serFlag b < 256 := by
+  cases b <;> simp [serFlag]
+
+theorem serEntry_bytes_lt {e : SerEntry}
+    (h : ∀ a, e = .unique a →
+      (∀ b ∈ a.key, b < 256)
+      ∧ (∀ b ∈ a.owner, b < 256)
+      ∧ ∀ b ∈ a.data, b < 256)
+    (hdup : ∀ i, e = .duplicate i → i < 256) :
+    ∀ b ∈ serEntry e, b < 256 := by
+  intro b hb
+  cases e with
+  | duplicate i =>
+      simp only [serEntry, List.mem_cons,
+        List.mem_replicate] at hb
+      rcases hb with rfl | ⟨-, rfl⟩
+      · exact hdup _ rfl
+      · omega
+  | unique a =>
+      obtain ⟨hkey, howner, hdata⟩ := h a rfl
+      simp only [serEntry, List.mem_append,
+        List.mem_cons, List.mem_nil_iff,
+        List.mem_replicate, or_false] at hb
+      rcases hb with
+        (((((((hb | hb) | hb) | hb) | hb) | hb) | hb)
+          | hb) | hb
+      · rcases hb with
+          rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+        · omega
+        · exact serFlag_lt _
+        · exact serFlag_lt _
+        · exact serFlag_lt _
+        · omega
+        · omega
+        · omega
+        · omega
+      · exact hkey b hb
+      · exact howner b hb
+      · exact mem_toBytes_lt hb
+      · exact mem_toBytes_lt hb
+      · exact hdata b hb
+      · obtain ⟨-, rfl⟩ := hb
+        omega
+      · obtain ⟨-, rfl⟩ := hb
+        omega
+      · exact mem_toBytes_lt hb
+
+theorem serEntries_bytes_lt {seen : Nat}
+    {entries : List SerEntry}
+    (hWF : SerEntriesWF seen entries)
+    (h : ∀ a, SerEntry.unique a ∈ entries →
+      (∀ b ∈ a.key, b < 256)
+      ∧ (∀ b ∈ a.owner, b < 256)
+      ∧ ∀ b ∈ a.data, b < 256) :
+    ∀ b ∈ serEntries entries, b < 256 := by
+  induction entries generalizing seen with
+  | nil => simp [serEntries]
+  | cons e entries ih =>
+      intro b hb
+      simp only [serEntries, List.mem_append] at hb
+      rcases hb with hb | hb
+      · refine serEntry_bytes_lt ?_ ?_ b hb
+        · intro a ha
+          subst ha
+          exact h a (by simp)
+        · intro i hi
+          subst hi
+          obtain ⟨-, hi255, -⟩ := hWF
+          omega
+      · have hrest : SerEntriesWF (seen + 1) entries := by
+          cases e with
+          | unique a => exact hWF.2
+          | duplicate i => exact hWF.2.2
+        exact ih hrest
+          (fun a ha => h a (List.mem_cons_of_mem e ha))
+          b hb
+
+theorem serializeInput_bytes_lt
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hWF : SerEntriesWF 0 entries)
+    (h : ∀ a, SerEntry.unique a ∈ entries →
+      (∀ b ∈ a.key, b < 256)
+      ∧ (∀ b ∈ a.owner, b < 256)
+      ∧ ∀ b ∈ a.data, b < 256)
+    (hix : ∀ b ∈ ix, b < 256)
+    (hprog : ∀ b ∈ prog, b < 256) :
+    ∀ b ∈ serializeInput entries ix prog, b < 256 := by
+  intro b hb
+  simp only [serializeInput, List.mem_append] at hb
+  rcases hb with ((((hb | hb) | hb) | hb) | hb)
+  · exact mem_toBytes_lt hb
+  · exact serEntries_bytes_lt hWF h b hb
+  · exact mem_toBytes_lt hb
+  · exact hix b hb
+  · exact hprog b hb
+
+/-- Byte-list memory at a base address, zero elsewhere:
+    the input region of the entry state. -/
+def listMem : Nat → List Nat → Nat → Nat
+  | _, [], _ => 0
+  | base, b :: rest, a =>
+      if a = base then b else listMem (base + 1) rest a
+
+theorem readList_congr {mem1 mem2 : Nat → Nat}
+    {addr n : Nat}
+    (h : ∀ a, addr ≤ a → a < addr + n →
+      mem1 a = mem2 a) :
+    readList mem1 addr n = readList mem2 addr n := by
+  induction n generalizing addr with
+  | zero => rfl
+  | succ n ih =>
+      simp only [readList]
+      rw [h addr (by omega) (by omega),
+        ih (addr := addr + 1)
+          (fun a ha1 ha2 => h a (by omega) (by omega))]
+
+theorem readList_listMem (base : Nat) (bytes : List Nat)
+    (hbytes : ∀ b ∈ bytes, b < 256) (n : Nat)
+    (hn : n ≤ bytes.length) :
+    readList (listMem base bytes) base n
+      = bytes.take n := by
+  induction bytes generalizing base n with
+  | nil =>
+      have : n = 0 := by simp at hn; omega
+      subst this
+      rfl
+  | cons b rest ih =>
+      cases n with
+      | zero => rfl
+      | succ n =>
+          have hb : b < 256 := hbytes b (by simp)
+          have hrest : ∀ x ∈ rest, x < 256 :=
+            fun x hx => hbytes x (List.mem_cons_of_mem b hx)
+          simp only [readList, List.take_succ_cons]
+          have hhead : listMem base (b :: rest) base = b := by
+            simp [listMem]
+          rw [hhead, Nat.mod_eq_of_lt hb]
+          congr 1
+          rw [readList_congr (mem2 :=
+            listMem (base + 1) rest) ?_]
+          · exact ih (base + 1) hrest n (by
+              simp only [List.length_cons] at hn
+              omega)
+          · intro a ha1 ha2
+            simp only [listMem]
+            rw [ite_eq_right (by omega : ¬ a = base)]
+
+theorem readBytes_eq_leValue (mem : Nat → Nat)
+    (addr n : Nat) :
+    readBytes mem addr n
+      = leValue (readList mem addr n) := by
+  induction n generalizing addr with
+  | zero => rfl
+  | succ n ih =>
+      simp only [readBytes, readList, leValue, ih, Nat.mod_mod]
+
+theorem serInput_readList_full {bytes : List Nat}
+    (hbytes : ∀ b ∈ bytes, b < 256) :
+    readList (listMem inputBase bytes) inputBase
+        bytes.length = bytes := by
+  rw [readList_listMem inputBase bytes hbytes
+    bytes.length (by omega),
+    List.take_of_length_le (by omega)]
+
+theorem serInput_count_read {entries : List SerEntry}
+    {ix prog : List Nat}
+    (hbytes : ∀ b ∈ serializeInput entries ix prog,
+      b < 256)
+    (hcount : entries.length < 2 ^ 64) :
+    readBytes (listMem inputBase
+        (serializeInput entries ix prog)) inputBase 8
+      = entries.length := by
+  rw [readBytes_eq_leValue,
+    readList_listMem inputBase _ hbytes 8 (by
+      rw [serializeInput_length]; omega)]
+  have htake : (serializeInput entries ix prog).take 8
+      = toBytes 8 entries.length := by
+    unfold serializeInput
+    rw [List.append_assoc, List.append_assoc,
+      List.append_assoc,
+      List.take_left' (toBytes_length 8 entries.length)]
+  rw [htake, leValue_toBytes8, Nat.mod_eq_of_lt hcount]
+
+theorem serInput_initState {imageLen : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbytes : ∀ b ∈ serializeInput entries ix prog,
+      b < 256)
+    (hcount : entries.length < 2 ^ 64) :
+    (initState imageLen
+        (serializeInput entries ix prog).length
+        (listMem inputBase
+          (serializeInput entries ix prog))).regs 1
+        = inputBase
+      ∧ readBytes (initState imageLen
+          (serializeInput entries ix prog).length
+          (listMem inputBase
+            (serializeInput entries ix prog))).mem
+          inputBase 8 = entries.length :=
+  ⟨rfl, serInput_count_read hbytes hcount⟩
 
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
