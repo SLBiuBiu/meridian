@@ -5602,6 +5602,276 @@ class TransactionShapeTest(unittest.TestCase):
             test_validator._multisig_extension_leg_ok(
                 {**leg, "ata_tail_hex": "02020008"}))
 
+    def _multisig_default_state_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "payer", "ata_owner",
+                 "late_ata_owner", "multisig", "mint", "src",
+                 "dst", "ata", "late_ata",
+                 "new_config_authority",
+                 "new_withdraw_authority",
+                 "new_permanent_delegate")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=221)}
+
+    def test_multisig_default_state_case_shapes(self):
+        addresses = self._multisig_default_state_addresses()
+        cases = test_validator.multisig_default_state_cases(
+            addresses)
+        self.assertEqual(len(cases), 37)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False, False, False, False, False,
+             False, True, True, False, True,
+             True, True, False, True, True,
+             False, False, False, False, True,
+             False, False, True, False, False,
+             False, False, True, False, True,
+             False, False, False, False, True,
+             True, True])
+        # Discriminants: [28, 0, 2] initialize default
+        # state frozen, [11] thaw, [6, 4/5/8] SetAuthority
+        # for the fee config, withdraw, and permanent
+        # delegate authorities, [28, 1, 1] update default
+        # state to initialized.
+        self.assertEqual(cases[0][1][2], bytes([28, 0, 2]))
+        self.assertEqual(cases[6][1][2], bytes([11]))
+        self.assertEqual(cases[19][1][2][:2], bytes([6, 4]))
+        self.assertEqual(cases[22][1][2][:2], bytes([6, 5]))
+        self.assertEqual(cases[27][1][2][:2], bytes([6, 8]))
+        self.assertEqual(cases[34][1][2], bytes([28, 1, 1]))
+        # The rotated authorities ride in the SetAuthority
+        # data as COptions naming the three distinct
+        # targets, never the multisig.
+        for index, role in (
+                (19, "new_config_authority"),
+                (22, "new_withdraw_authority"),
+                (27, "new_permanent_delegate")):
+            self.assertEqual(cases[index][1][2][2], 1)
+            self.assertEqual(cases[index][1][2][3:],
+                             addresses[role])
+        # Update account order: mint writable, the freeze
+        # authority, then the multisig signer accounts.
+        self.assertEqual(
+            [account for account, _s, _w in cases[34][1][1]],
+            [addresses["mint"], addresses["multisig"],
+             addresses["member_b"], addresses["member_c"]])
+        # Thaw account order: account, mint, freeze
+        # authority, signer accounts.
+        self.assertEqual(
+            [account for account, _s, _w in cases[6][1][1]],
+            [addresses["src"], addresses["mint"],
+             addresses["multisig"], addresses["member_a"],
+             addresses["member_b"]])
+        # Refusals leave the model untouched; the
+        # sequence ends with all three authorities
+        # rotated, the default initialized, and the late
+        # ATA holding its transfer minus its fee.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        final = cases[-1][5]
+        self.assertEqual(final["supply"], 1000000)
+        self.assertEqual(final["src_amount"], 700000)
+        self.assertEqual(final["dst_amount"], 244750)
+        self.assertEqual(final["dst_withheld"], 5250)
+        self.assertEqual(final["ata_amount"], 39000)
+        self.assertEqual(final["late_ata_amount"], 9750)
+        self.assertEqual(final["config_authority"],
+                         "new_config_authority")
+        self.assertEqual(final["withdraw_authority"],
+                         "new_withdraw_authority")
+        self.assertEqual(final["permanent_delegate"],
+                         "new_permanent_delegate")
+        self.assertEqual(final["default_state"], 1)
+        # Every account starts frozen in the model and
+        # the late ATA, created after the update, is the
+        # only one modeled initialized from birth.
+        self.assertEqual(cases[0][5]["src_state"], 2)
+        self.assertEqual(cases[0][5]["dst_state"], 2)
+        self.assertEqual(cases[0][5]["ata_state"], 2)
+        self.assertEqual(final["late_ata_state"], 1)
+
+    def test_multisig_default_state_model_layout(self):
+        addresses = self._multisig_default_state_addresses()
+        mint = test_validator.default_state_mint_bytes(
+            addresses["payer"], addresses["multisig"],
+            addresses["new_config_authority"],
+            addresses["new_withdraw_authority"],
+            addresses["new_permanent_delegate"], 2, 1000000,
+            0)
+        self.assertEqual(
+            len(mint), test_validator.DEFAULT_STATE_MINT_LEN)
+        self.assertEqual(mint[82:165], bytes(83))
+        self.assertEqual(mint[165], 1)
+        # TransferFeeConfig TLV with the two authority
+        # slots modeled separately, so rotating one does
+        # not move the other.
+        self.assertEqual(
+            struct.unpack_from("<HH", mint, 166), (1, 108))
+        self.assertEqual(mint[170:202],
+                         addresses["new_config_authority"])
+        self.assertEqual(mint[202:234],
+                         addresses["new_withdraw_authority"])
+        # PermanentDelegate TLV, then DefaultAccountState
+        # TLV type 6 with the one-byte frozen state.
+        self.assertEqual(
+            struct.unpack_from("<HH", mint, 278), (12, 32))
+        self.assertEqual(mint[282:314],
+                         addresses["new_permanent_delegate"])
+        self.assertEqual(
+            struct.unpack_from("<HH", mint, 314), (6, 1))
+        self.assertEqual(mint[318], 2)
+        # Frozen is the base account state byte (offset
+        # 108), on plain accounts and ATAs alike; the
+        # tails are the extension leg's.
+        account = test_validator.extension_account_bytes(
+            addresses["mint"], addresses["holder"], 0, 0,
+            state=2)
+        self.assertEqual(account[108], 2)
+        ata = test_validator.extension_ata_bytes(
+            addresses["mint"], addresses["ata_owner"], 0, 0,
+            state=2)
+        self.assertEqual(ata[108], 2)
+        self.assertEqual(
+            struct.unpack_from("<HH", ata, 166), (7, 0))
+
+    def _multisig_default_state_leg(self):
+        cases = test_validator.multisig_default_state_cases(
+            self._multisig_default_state_addresses())
+        missing = "MissingRequiredSignature"
+        kinds = ["Custom", "Custom", missing, missing,
+                 missing, "Custom", None, None, "Custom",
+                 None, None, None, "Custom", None, None,
+                 missing, missing, missing, "Custom", None,
+                 "Custom", missing, None, missing, missing,
+                 missing, "Custom", None, "Custom", None,
+                 missing, missing, missing, "Custom", None,
+                 None, None]
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "multisig_account": "multisig",
+            "mint": "mint",
+            "mint_len":
+                test_validator.DEFAULT_STATE_MINT_LEN,
+            "account_len": test_validator.EXT_ACCOUNT_LEN,
+            "ata_len": test_validator.EXT_ATA_LEN,
+            "fee_basis_points":
+                test_validator.EXT_FEE_BASIS_POINTS,
+            "fee_maximum": test_validator.EXT_FEE_MAXIMUM,
+            "src_owner": "holder", "dst_owner": "dst-owner",
+            "ata_owner": "ata-owner",
+            "late_ata_owner": "late-ata-owner",
+            "freeze_authority": "multisig",
+            "config_authority_after": "new-config",
+            "withdraw_authority_after": "new-withdraw",
+            "permanent_delegate_after": "new-delegate",
+            "default_state_before": 2,
+            "default_state_after": 1,
+            "supply_after": 1000000,
+            "src_amount_after": 700000,
+            "src_state_after": 1,
+            "dst_amount_after": 244750,
+            "dst_withheld_after": 5250,
+            "dst_state_after": 1,
+            "ata_amount_after": 39000,
+            "ata_withheld_after": 1000,
+            "ata_state_after": 1,
+            "late_ata_amount_after": 9750,
+            "late_ata_withheld_after": 250,
+            "late_ata_state_after": 1,
+            "mint_tail_hex": "06010002",
+            "expected_mint_tail_hex": "06010002",
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": list(signers),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True}
+                for (label, _ix, ok, _r, signers, _m), kind
+                in zip(cases, kinds, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(6)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "mint_decoded": {
+                "supply": 1000000, "decimals": 6,
+                "freeze_authority": "multisig"},
+            "src_decoded": {"amount": 700000,
+                            "owner": "holder", "state": 1},
+            "dst_decoded": {"amount": 244750,
+                            "owner": "dst-owner",
+                            "state": 1},
+            "ata_decoded": {"amount": 39000,
+                            "owner": "ata-owner",
+                            "mint": "mint", "state": 1},
+            "late_ata_decoded": {"amount": 9750,
+                                 "owner": "late-ata-owner",
+                                 "mint": "mint", "state": 1}}
+
+    def test_multisig_default_state_leg_gate(self):
+        leg = self._multisig_default_state_leg()
+        self.assertTrue(
+            test_validator._multisig_default_state_leg_ok(leg))
+        # The leg is Token-2022 only and the default must
+        # actually move: claiming SPL Token or a default
+        # still frozen at the end fails.
+        self.assertFalse(
+            test_validator._multisig_default_state_leg_ok(
+                {**leg, "token_program_id":
+                 behavior.TOKEN_PROGRAM_ID}))
+        self.assertFalse(
+            test_validator._multisig_default_state_leg_ok(
+                {**leg, "default_state_after": 2}))
+
+    def test_multisig_default_state_leg_gate_mutations(self):
+        leg = self._multisig_default_state_leg()
+        # A below-threshold thaw, fee-config rotation, or
+        # default update succeeding, or the former
+        # multisig still moving funds as delegate, each
+        # fail.
+        for index in (2, 15, 28, 30):
+            self.assertFalse(
+                test_validator._multisig_default_state_leg_ok(
+                    {**leg, "cases": [
+                        {**case, "actual_ok": True,
+                         "error_kind": None}
+                        if i == index else case
+                        for i, case in
+                        enumerate(leg["cases"])]}))
+        # A refusal that moved state, a rotation landing
+        # back on the multisig or on a member, two
+        # rotations landing on one key, or a mint tail
+        # drift each fail.
+        self.assertFalse(
+            test_validator._multisig_default_state_leg_ok(
+                {**leg, "cases": [
+                    {**case, "unchanged": False}
+                    if i == 0 else case
+                    for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(
+            test_validator._multisig_default_state_leg_ok(
+                {**leg, "config_authority_after":
+                 "multisig"}))
+        self.assertFalse(
+            test_validator._multisig_default_state_leg_ok(
+                {**leg, "permanent_delegate_after":
+                 "member-a"}))
+        self.assertFalse(
+            test_validator._multisig_default_state_leg_ok(
+                {**leg, "withdraw_authority_after":
+                 "new-config"}))
+        self.assertFalse(
+            test_validator._multisig_default_state_leg_ok(
+                {**leg, "mint_tail_hex": "06010001"}))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32
