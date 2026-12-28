@@ -1182,3 +1182,19 @@ docs/repo, off-curve PDA authority, no verified build record,
 verified fresh. Outreach: GitHub API rate-limited, starter issues
 #14/#19 confirmed open unclaimed, rest not re-verified this run.
 735 tests.
+
+## 2026-12-27 iteration 31
+Validator: Token-2022 memo-transfer/CPI-guard multisig leg, 48 cases,
+only an immediately preceding memo satisfies required memos (empty and
+zero-account memos count), MintTo ungated, CPI-guard lock refuses owner
+rotation while direct operations pass, enables do not reallocate,
+refusals unchanged; filtered local run 66.8s. Bridge: serialized-input
+deserialization correspondence proved in Lean (deserialize after
+serialize identity on well-formed entries, parse soundness, rejection,
+alignment, memory readback), three further executions kernel decided
+(68 inputs), equivalence not proved. Receipt: Metaplex Core
+thirty-fourth, ID verified official, off-curve PDA authority, verified
+build record predates deployment, verified fresh. Outreach: starter
+issues and awesome/Up For Grabs PRs open unclaimed, quantum-escrow
+trial no reply, stars/forks rate-limited.
+750 tests.
