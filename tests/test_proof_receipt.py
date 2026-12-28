@@ -1091,6 +1091,41 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_jupiter_perps_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "jupiter-perps-2026-12-27.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "PERPHjGBqRHArX4DySjwM6UJHiR3sWAatqfdBS2qQJu")
+        self.assertEqual(r["program"]["bytecode_len"], 10485715)
+        self.assertEqual(r["elf"]["text_len"], 2349752)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         477642367)
+        # Live off-curve PDA upgrade authority; which program
+        # derives it, and any threshold, members or timelock
+        # behind it, are not read. No verified-build record
+        # under it; absence is pinned, so one appearing stales
+        # this receipt. No rebuild is run and source
+        # correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "5myNNmEmPm3UAnJ2ggLEpnTFb9t9Gk8369wKw6n3uAKx")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent
+        # (the ELF .security.txt section is not canonical
+        # security metadata).
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()
