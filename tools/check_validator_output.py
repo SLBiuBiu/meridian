@@ -2946,6 +2946,172 @@ def check_token_2022_multisig_metadata_pointer(out):
         assert case["evidence"]["available"], case
         assert case["evidence"]["compute_units"] > 0, case
 
+def check_token_2022_multisig_metadata_emit(out):
+    me = out["token_2022_multisig_metadata_emit"]
+    assert (
+        me["preload"] == "agave genesis --bpf-program"
+    ), me
+    assert me["all_agree"] and me["pre_state_match"], me
+    assert (
+        me["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    ), me
+    assert (
+        me["multisig_len"] == 355 and
+        len(set(me["members"])) == 3
+    ), me
+    assert (
+        me["mint_len_before_metadata"] == 234 and
+        me["mint_len_max"] == 370 and
+        me["mint_len_after"] == 370 and
+        me["mint_lamports"] > 0 and
+        me["plain_mint_lamports"] > 0
+    ), me
+    assert (
+        me["mint_authority_after"] == me["holder_address"] and
+        me["pointer_authority_after"] ==
+        me["multisig_account"] and
+        me["metadata_address_after"] == me["mint"] and
+        me["metadata_update_authority_after"] ==
+        me["holder_address"]
+    ), me
+    assert (
+        me["name_after"] == "Meridian Sample Token" and
+        me["symbol_after"] == "MRD" and
+        me["uri_after"] == "https://example.com/mrd.json" and
+        me["additional_after"] == []
+    ), me
+    assert (
+        me["plain_mint"] not in
+        (None, me["mint"], me["multisig_account"]) and
+        me["external_address"] not in
+        (None, me["mint"], me["plain_mint"],
+         me["multisig_account"])
+    ), me
+    cases = me["cases"]
+    assert (
+        [c["label"] for c in cases] ==
+        ['emit-before-metadata',
+         'initialize-metadata-one-member',
+         'initialize-metadata-duplicate-member',
+         'initialize-metadata-member-and-nonmember',
+         'initialize-metadata-two-members-unsigned-multisig',
+         'initialize-metadata-three-members-unsigned-multisig',
+         'initialize-metadata-member-as-mint-authority',
+         'initialize-metadata-wrong-mint-authority',
+         'rotate-mint-authority-one-member',
+         'rotate-mint-authority-duplicate-member',
+         'rotate-mint-authority-member-and-nonmember',
+         'rotate-mint-authority-two-members',
+         'initialize-metadata-by-former-multisig-two-members',
+         'initialize-token-metadata-by-holder',
+         'emit-full',
+         'emit-explicit-full-range',
+         'emit-end-only',
+         'emit-start-only',
+         'emit-name-subrange',
+         'emit-empty-range',
+         'emit-start-at-end',
+         'emit-reversed-range',
+         'emit-end-beyond-length',
+         'emit-start-beyond-length',
+         'emit-extra-account-ignored',
+         'emit-writable-metadata',
+         'emit-external-account',
+         'emit-plain-mint-no-metadata',
+         'emit-multisig-account',
+         'emit-missing-account',
+         'emit-malformed-option-tag',
+         'update-field-name-by-holder',
+         'emit-full-after-update']
+    ), me
+    assert (
+        [c["actual_ok"] for c in cases] ==
+        [False, False, False, False, False, False, False,
+         False, False, False, False, True, False, True,
+         True, True, True, True, True, True, True, True,
+         True, True, True, True, False, False, False,
+         False, False, True, True]
+    ), me
+    missing = "MissingRequiredSignature"
+    assert (
+        [c["error_kind"] for c in cases] ==
+        ["InvalidAccountData", missing, missing, missing,
+         missing, missing, "Custom", "Custom", missing,
+         missing, missing, None, missing, None, None,
+         None, None, None, None, None, None, None, None,
+         None, None, None, "IncorrectProgramId",
+         "InvalidAccountData", "InvalidAccountData",
+         "NotEnoughAccountKeys", "Custom", None, None]
+    ), me
+    assert (
+        [c["signers"] for c in cases] ==
+        [[], ['member_a'], ['member_a'],
+         ['member_a', 'mallory'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_b', 'member_c'],
+         ['member_a'], ['mallory'], ['member_c'],
+         ['member_c'], ['member_c', 'mallory'],
+         ['member_b', 'member_c'],
+         ['member_a', 'member_b'], ['holder'], [], [],
+         [], [], [], [], [], [], [], [], [], [], [], [],
+         [], [], [], ['holder'], []]
+    ), me
+    assert (
+        [c["mint_len"] for c in cases] ==
+        [234] * 13 + [364] * 18 + [370] * 2
+    ), me
+    # Emit return data: the modeled TokenMetadata value
+    # slice, byte for byte; empty and out-of-range
+    # slices record none.
+    assert (
+        [c["return_len"] for c in cases] ==
+        [None] * 14 +
+        [126, 126, 64, 62, 19, None, None, None, None,
+         None, 126, 126] +
+        [None] * 6 + [132]
+    ), me
+    for case in cases:
+        assert case["state_match"], case
+        assert case["lamports_match"], case
+        assert case["return_match"], case
+        assert case["return_data_base64"] == \
+            case["expected_return_data_base64"], case
+        if not case["actual_ok"]:
+            assert case["unchanged"], case
+        assert case["evidence"]["available"], case
+        assert case["evidence"]["compute_units"] > 0, case
+    assert (
+        all(me["bytes_match"].values()) and
+        len(me["bytes_match"]) == 4
+    ), me
+    assert (
+        me["multisig_decoded"]["m"] == 2 and
+        me["multisig_decoded"]["members"] == me["members"]
+    ), me
+    assert (
+        me["mint_decoded"]["mint_authority"] ==
+        me["holder_address"] and
+        me["mint_decoded"]["supply"] == 0 and
+        me["mint_decoded"]["freeze_authority"] is None
+    ), me
+    assert (
+        me["metadata_decoded"]["pointer_authority"] ==
+        me["multisig_account"] and
+        me["metadata_decoded"]["metadata_address"] ==
+        me["mint"] and
+        me["metadata_decoded"]["update_authority"] ==
+        me["holder_address"] and
+        me["metadata_decoded"]["mint"] == me["mint"] and
+        me["metadata_decoded"]["name"] ==
+        "Meridian Sample Token" and
+        me["metadata_decoded"]["symbol"] == "MRD" and
+        me["metadata_decoded"]["uri"] ==
+        "https://example.com/mrd.json" and
+        me["metadata_decoded"]["additional"] == []
+    ), me
+
+
 def check_token_2022_multisig_group_member(out):
     gm = out["token_2022_multisig_group_member"]
     assert (
@@ -4484,6 +4650,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_nontransferable_interest,
     "token_2022_multisig_metadata_pointer":
         check_token_2022_multisig_metadata_pointer,
+    "token_2022_multisig_metadata_emit":
+        check_token_2022_multisig_metadata_emit,
     "token_2022_multisig_memo_cpi_guard":
         check_token_2022_multisig_memo_cpi_guard,
     "token_2022_multisig_group_member":

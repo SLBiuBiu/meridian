@@ -6724,6 +6724,252 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertFalse(gate(
             {**leg, "symbol_after": "MRDX"}))
 
+
+    def _multisig_metadata_emit_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "multisig", "mint",
+                 "plain_mint", "external", "payer")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=101)}
+
+    def test_multisig_metadata_emit_case_shapes(self):
+        addresses = self._multisig_metadata_emit_addresses()
+        cases = test_validator \
+            .multisig_metadata_emit_cases(addresses)
+        self.assertEqual(len(cases), 33)
+        self.assertEqual(
+            [ok for _l, _i, ok, _r, _s, _m, _e in cases],
+            [False, False, False, False, False, False,
+             False, False, False, False, False, True,
+             False, True, True, True, True, True, True,
+             True, True, True, True, True, True, True,
+             False, False, False, False, False, True,
+             True])
+        # Emit data is the emitter discriminator plus
+        # borsh Option<u64> start and end; the metadata
+        # account alone, readonly.
+        self.assertEqual(
+            cases[14][1][2],
+            hashlib.sha256(
+                b"spl_token_metadata_interface:emitter")
+            .digest()[:8] + bytes([0, 0]))
+        self.assertEqual(
+            cases[18][1][2][8:],
+            bytes([1]) + struct.pack("<Q", 64)
+            + bytes([1]) + struct.pack("<Q", 83))
+        self.assertEqual(
+            cases[14][1][1],
+            [(addresses["mint"], False, False)])
+        self.assertEqual(cases[29][1][1], [])
+        self.assertEqual(
+            cases[30][1][2][8:], bytes([2, 0]))
+        # The threshold initialize lists the unsigned
+        # multisig as mint authority with two members
+        # after it; the model still refuses it, which is
+        # the finding the leg pins. SetAuthority type 0
+        # is the rotation that does move at threshold.
+        self.assertEqual(
+            [(account, signer)
+             for account, signer, _w in cases[4][1][1]],
+            [(addresses["mint"], False),
+             (addresses["holder"], False),
+             (addresses["mint"], False),
+             (addresses["multisig"], False),
+             (addresses["member_a"], True),
+             (addresses["member_b"], True)])
+        self.assertEqual(cases[11][1][2][:2], bytes([6, 0]))
+        self.assertEqual(
+            cases[11][1][2][3:], addresses["holder"])
+        # Modeled Emit return data is the TokenMetadata
+        # TLV value slice: full, prefix, suffix, and the
+        # name field; empty and out-of-range slices
+        # record none.
+        value = cases[14][6]
+        self.assertEqual(len(value), 126)
+        self.assertEqual(value[:32], addresses["holder"])
+        self.assertEqual(value[32:64], addresses["mint"])
+        self.assertEqual(cases[16][6], value[:64])
+        self.assertEqual(cases[17][6], value[64:])
+        self.assertEqual(
+            cases[18][6],
+            test_validator._borsh_string("Meridian Sample"))
+        for index in (19, 20, 21, 22, 23):
+            self.assertIsNone(cases[index][6])
+        self.assertEqual(len(cases[32][6]), 132)
+        # Refusals leave the model untouched; the
+        # sequence ends with the holder as mint and
+        # metadata update authority.
+        for (_l, _i, ok, _r, _s, model, _e), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        final = cases[-1][5]
+        self.assertEqual(final["mint_authority"], "holder")
+        self.assertEqual(
+            final["metadata"]["update_authority"], "holder")
+        self.assertEqual(
+            final["metadata"]["name"],
+            "Meridian Sample Token")
+
+    def test_observed_return_data_shapes(self):
+        # Meta returnData wins, empty base64 is empty
+        # return data, the "Program return:" log line is
+        # the fallback, and absent reads as None.
+        ev = test_validator.parse_tx_evidence({
+            "slot": 9,
+            "meta": {"fee": 5000, "computeUnitsConsumed": 1,
+                     "err": None, "logMessages": [],
+                     "returnData": {
+                         "programId": "Prog",
+                         "data": ["AAE=", "base64"]}}})
+        self.assertEqual(
+            ev["return_data"],
+            {"program_id": "Prog", "data_base64": "AAE=",
+             "data_len": 2})
+        self.assertEqual(
+            test_validator.observed_return_data(ev),
+            b"\x00\x01")
+        self.assertEqual(
+            test_validator.observed_return_data(
+                {"return_data": {"data_base64": ""}}), b"")
+        self.assertEqual(
+            test_validator.observed_return_data(
+                {"return_data": None,
+                 "cpi": {"return_data": [
+                     {"data_base64": "AAE="}]}}), b"\x00\x01")
+        self.assertIsNone(
+            test_validator.observed_return_data(
+                {"return_data": None,
+                 "cpi": {"return_data": []}}))
+        self.assertIsNone(
+            test_validator.parse_tx_evidence(None)
+            ["return_data"])
+
+    def _multisig_metadata_emit_leg(self):
+        cases = test_validator \
+            .multisig_metadata_emit_cases(
+                self._multisig_metadata_emit_addresses())
+        missing = "MissingRequiredSignature"
+        kinds = ["InvalidAccountData", missing, missing,
+                 missing, missing, missing, "Custom",
+                 "Custom", missing, missing, missing, None,
+                 missing, None, None, None, None, None,
+                 None, None, None, None, None, None, None,
+                 None, "IncorrectProgramId",
+                 "InvalidAccountData", "InvalidAccountData",
+                 "NotEnoughAccountKeys", "Custom", None,
+                 None]
+        lens = [234] * 13 + [364] * 18 + [370] * 2
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "multisig_account": "multisig",
+            "mint": "mint", "plain_mint": "plain-mint",
+            "mint_len_before_metadata": 234,
+            "mint_len_max": 370, "mint_len_after": 370,
+            "mint_lamports": 1364750,
+            "plain_mint_lamports": 1000000,
+            "external_address": "external",
+            "mint_authority_after": "holder",
+            "holder_address": "holder",
+            "pointer_authority_after": "multisig",
+            "metadata_address_after": "mint",
+            "metadata_update_authority_after": "holder",
+            "name_after": "Meridian Sample Token",
+            "symbol_after": "MRD",
+            "uri_after": "https://example.com/mrd.json",
+            "additional_after": [],
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": list(signers),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "return_match": True,
+                 "return_len": (None if expected is None
+                                else len(expected)),
+                 "expected_return_len": (
+                     None if expected is None
+                     else len(expected)),
+                 "mint_len": mint_len}
+                for (label, _ix, ok, _r, signers, _m,
+                     expected), kind, mint_len
+                in zip(cases, kinds, lens, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(4)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "mint_decoded": {
+                "mint_authority": "holder", "supply": 0,
+                "decimals": 6, "freeze_authority": None},
+            "metadata_decoded": {
+                "pointer_authority": "multisig",
+                "metadata_address": "mint",
+                "update_authority": "holder",
+                "mint": "mint",
+                "name": "Meridian Sample Token",
+                "symbol": "MRD",
+                "uri": "https://example.com/mrd.json",
+                "additional": []}}
+
+    def test_multisig_metadata_emit_leg_gate(self):
+        leg = self._multisig_metadata_emit_leg()
+        gate = test_validator._multisig_metadata_emit_leg_ok
+        self.assertTrue(gate(leg))
+        # Token-2022 only, the mint authority must end
+        # with the holder, and the pointer authority
+        # must stay the multisig.
+        self.assertFalse(gate(
+            {**leg, "token_program_id":
+             behavior.TOKEN_PROGRAM_ID}))
+        self.assertFalse(gate(
+            {**leg, "mint_authority_after": "multisig"}))
+        self.assertFalse(gate(
+            {**leg, "pointer_authority_after": None}))
+
+    def test_multisig_metadata_emit_gate_mutations(self):
+        leg = self._multisig_metadata_emit_leg()
+        gate = test_validator._multisig_metadata_emit_leg_ok
+        # A threshold initialize succeeding, a
+        # below-threshold rotation succeeding, or an
+        # Emit refusal succeeding each fail.
+        for index in (4, 5, 8, 26, 29):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None}
+                    if i == index else case
+                    for i, case in
+                    enumerate(leg["cases"])]}))
+        # A refusal that moved state, a return-data
+        # length drift, a silent range recording return
+        # data, or a final field drift each fail.
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 0 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "return_len": 125,
+                 "expected_return_len": 125}
+                if i == 14 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "return_len": 0,
+                 "expected_return_len": 0}
+                if i == 21 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg, "name_after": "Meridian Sample"}))
+
     def _multisig_group_member_addresses(self):
         roles = ("member_a", "member_b", "member_c",
                  "mallory", "holder",
