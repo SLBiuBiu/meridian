@@ -727,6 +727,46 @@ over cannot be crossed on either backend inside a leg
 is not exercised; rotating either authority and other
 extensions are not exercised.
 
+Then the Token-2022 extension-authority rotation leg:
+one 511-byte mint carries TransferFeeConfig,
+DefaultAccountState, InterestBearingConfig,
+MetadataPointer, GroupPointer, and PermanentDelegate,
+with one 2-of-3 multisig as fee config (type 4),
+withdraw-withheld (type 5), permanent delegate
+(type 8), freeze (type 1, the authority
+UpdateDefaultAccountState validates against -- the
+default-state extension has no SetAuthority type of
+its own), interest rate (type 7), metadata pointer
+(type 12), and group pointer (type 13) authority.
+Rotating each is refused for one member, a duplicate,
+a member plus a nonmember, a wrong authority, and
+the unsigned multisig account listed beside one
+member (the multisig account is not its own member
+and does not count toward the threshold); the
+unsigned multisig beside two distinct members is
+the working form for every SetAuthority type here,
+unlike the TokenMetadata and TokenGroup update
+authorities, which require the authority account
+itself to sign. Each authority then rotates at
+threshold -- withdraw to a second 2-of-3 multisig,
+the rest to new keypairs -- the former multisig is
+refused acting, the rotated-in authority acts
+(SetTransferFee, withdrawing harvested fees,
+a permanent-delegate transfer, updating each
+pointer, UpdateRate, UpdateDefaultAccountState and
+freezing), and each rotated authority clears itself
+to none: every one of the seven is clearable in the
+pinned bytes, permanent delegate included, and
+after each clear acting and rotating back are both
+refused. Clearing the freeze authority last, with
+the default state frozen and the destination frozen,
+strands both: neither can be thawed or updated
+again. Every refusal leaves every watched account's
+bytes and lamports unchanged, exact modeled bytes
+after every case, the interest timestamps read back
+and checked as in the interest leg. Other extensions
+and rotating the mint authority are not exercised.
+
 Then the lookup-table close/cap leg, against the same
 pinned Address Lookup Table bytes: a second table is
 extended in 30-address batches (the largest batch a
@@ -1605,6 +1645,7 @@ LEG_NAMES = (
     "token_2022_multisig_memo_cpi_guard",
     "token_2022_multisig_group_member",
     "token_2022_multisig_transfer_fee_lifecycle",
+    "token_2022_multisig_extension_authority_rotation",
     "address_lookup_table",
     "address_lookup_table_close_cap",
     "v0_lookup_table",
@@ -1684,6 +1725,8 @@ LEG_RESULT_VARS = {
         "multisig_group_member",
     "token_2022_multisig_transfer_fee_lifecycle":
         "multisig_transfer_fee_lifecycle",
+    "token_2022_multisig_extension_authority_rotation":
+        "multisig_extension_authority_rotation",
     "address_lookup_table": "lookup_table",
     "address_lookup_table_close_cap":
         "lookup_table_close_cap",
@@ -15715,6 +15758,1036 @@ def _multisig_transfer_fee_lifecycle_leg(url, payer):
     return leg
 
 
+# --- pinned Token-2022 extension-authority rotation leg --------
+# The earlier extension legs rotate one authority at a time on
+# mints carrying one or two extensions; this leg puts six
+# extensions on one mint and rotates and clears every
+# authority they carry. Layouts are the SPL Token-2022
+# interface's: TransferFeeConfig type 1 (108 bytes),
+# DefaultAccountState type 6 (1 byte), InterestBearingConfig
+# type 10 (52 bytes), MetadataPointer type 18 (64 bytes),
+# GroupPointer type 20 (64 bytes), and PermanentDelegate
+# type 12 (32 bytes), initialized in that order before
+# InitializeMint2, so the mint is 165 + 1 + 112 + 5 + 56 +
+# 68 + 68 + 36 = 511 bytes and its token accounts carry only
+# the TransferFeeAmount tail (178 bytes). SetAuthority types
+# are 4 (fee config), 5 (withdraw withheld), 8 (permanent
+# delegate), 1 (freeze -- DefaultAccountState has no
+# authority type of its own; UpdateDefaultAccountState
+# validates against the freeze authority), 7 (interest
+# rate), 12 (metadata pointer), and 13 (group pointer).
+# Against the SPL Token-2022 source every one of the seven
+# stored authorities is an OptionalNonZeroPubkey or COption
+# slot the processor writes the new authority into, none
+# included, so all seven are clearable -- the permanent
+# delegate included, despite the name; the leg pins that
+# against the pinned bytes rather than assuming it. The
+# multisig trap shapes: the unsigned multisig account
+# listed among the signer accounts beside one member does
+# not count toward the threshold (the multisig is not its
+# own member), while the unsigned multisig as the authority
+# account beside two distinct members is the working form
+# for every SetAuthority type here -- unlike the
+# TokenMetadata and TokenGroup update authorities in the
+# earlier legs, which require the authority account itself
+# to sign and so cannot be multisigs at all. Rotating the
+# withdraw authority to a second 2-of-3 multisig pins the
+# converse: the first multisig's members signing beside the
+# unsigned second multisig are refused, only the second
+# multisig's own members count. Clearing the freeze
+# authority with the default state frozen strands it, and
+# a frozen account with it: neither thaw nor
+# UpdateDefaultAccountState has an authority left to
+# validate against. Exact bytes and lamports of every
+# watched account are compared after every case, refusals
+# included; the interest timestamps are read back and
+# checked as in the non-transferable/interest leg. Other
+# extensions and rotating the mint authority are not
+# exercised.
+EAR_MINT_LEN = 511
+EAR_ACCOUNT_LEN = 178
+EAR_SRC_AMOUNT = 1_000_000
+EAR_DST_AMOUNT_BEFORE = 7
+EAR_FEE_DST_AMOUNT_BEFORE = 13
+EAR_FIRST_TRANSFER = 100_000
+EAR_FIRST_FEE = 2_500
+EAR_SECOND_TRANSFER = 40_000
+EAR_SECOND_FEE = 1_000
+EAR_DELEGATE_TRANSFER = 10_000
+EAR_DELEGATE_FEE = 250
+EAR_SET_BPS = 500
+EAR_SET_MAXIMUM = 9_000
+EAR_INITIAL_RATE = 500
+EAR_UPDATED_RATE = 1_000
+# (label slug, SetAuthority type, model key, rotation
+# target role) for every authority the mint carries.
+EAR_AUTHORITIES = (
+    ("fee-config", 4, "fee_config_authority",
+     "new_fee_config_authority"),
+    ("withdraw", 5, "withdraw_authority",
+     "other_multisig"),
+    ("permanent-delegate", 8, "permanent_delegate",
+     "new_permanent_delegate"),
+    ("freeze", 1, "freeze_authority",
+     "new_freeze_authority"),
+    ("interest-rate", 7, "rate_authority",
+     "new_rate_authority"),
+    ("metadata-pointer", 12, "metadata_pointer_authority",
+     "new_metadata_pointer_authority"),
+    ("group-pointer", 13, "group_pointer_authority",
+     "new_group_pointer_authority"),
+)
+
+
+def extension_authority_rotation_mint_bytes(
+        mint_authority, supply, epoch, model, interest,
+        pubkeys):
+    """Exact modeled bytes of the rotation mint. Pure.
+    The 82-byte base mint (the payer mint authority, the
+    modeled freeze authority or its cleared zero slot),
+    padding to 165, account type 1, then the six TLVs in
+    initialization order. Model authority and pointer
+    address fields are role names resolved through
+    pubkeys (None is the zero slot); interest carries
+    the read-back timestamps and pre-update average."""
+    def slot(role):
+        return pubkeys[role] or bytes(32)
+
+    older = struct.pack("<QQH", epoch, EXT_FEE_MAXIMUM,
+                        EXT_FEE_BASIS_POINTS)
+    newer = struct.pack("<QQH", *model["newer"])
+    return (behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": supply,
+                "mint_authority": mint_authority,
+                "freeze_authority": pubkeys[
+                    model["freeze_authority"]]})
+            + bytes(behavior.ACCOUNT_LEN - behavior.MINT_LEN)
+            + bytes([1])
+            + struct.pack("<HH", 1, 108)
+            + slot(model["fee_config_authority"])
+            + slot(model["withdraw_authority"])
+            + struct.pack("<Q", model["mint_withheld"])
+            + older + newer
+            + struct.pack("<HH", 6, 1)
+            + bytes([model["default_state"]])
+            + struct.pack("<HH", 10, 52)
+            + slot(model["rate_authority"])
+            + struct.pack(
+                "<qhqh",
+                interest["initialization_timestamp"],
+                interest["pre_update_average_rate"],
+                interest["last_update_timestamp"],
+                model["current_rate"])
+            + struct.pack("<HH", 18, 64)
+            + slot(model["metadata_pointer_authority"])
+            + slot(model["metadata_address"])
+            + struct.pack("<HH", 20, 64)
+            + slot(model["group_pointer_authority"])
+            + slot(model["group_address"])
+            + struct.pack("<HH", 12, 32)
+            + slot(model["permanent_delegate"]))
+
+
+def extension_authority_rotation_decode(data):
+    """Decoded authority slots of a modeled rotation
+    mint, or None if the tail is not the six modeled
+    TLVs in order. Pure. Zero slots decode as None."""
+    if not data or len(data) != EAR_MINT_LEN:
+        return None
+    if data[behavior.ACCOUNT_LEN] != 1:
+        return None
+    headers = ((166, 1, 108), (278, 6, 1), (283, 10, 52),
+               (339, 18, 64), (407, 20, 64), (475, 12, 32))
+    for offset, kind, size in headers:
+        if struct.unpack_from("<HH", data, offset) != (
+                kind, size):
+            return None
+
+    def slot(offset):
+        value = data[offset:offset + 32]
+        return None if value == bytes(32) else value
+
+    init_ts, pre_rate, last_ts, current_rate = \
+        struct.unpack_from("<qhqh", data, 319)
+    return {
+        "fee_config_authority": slot(170),
+        "withdraw_authority": slot(202),
+        "mint_withheld": struct.unpack_from(
+            "<Q", data, 234)[0],
+        "older": struct.unpack_from("<QQH", data, 242),
+        "newer": struct.unpack_from("<QQH", data, 260),
+        "default_state": data[282],
+        "rate_authority": slot(287),
+        "initialization_timestamp": init_ts,
+        "pre_update_average_rate": pre_rate,
+        "last_update_timestamp": last_ts,
+        "current_rate": current_rate,
+        "metadata_pointer_authority": slot(343),
+        "metadata_address": slot(375),
+        "group_pointer_authority": slot(411),
+        "group_address": slot(443),
+        "permanent_delegate": slot(479),
+    }
+
+
+def multisig_extension_authority_rotation_cases(
+        addresses, epoch):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries member_a..c,
+    other_member_a..c, mallory, holder, dst_owner,
+    external, the six new_* rotation targets, multisig,
+    other_multisig, mint, src, dst, fee_dst, and payer;
+    epoch is the epoch the mint initialized in. The
+    multisig is already initialized 2-of-3 and holds
+    every authority; the second multisig is initialized
+    2-of-3 over the other members. Model is the exact
+    state after the case: each authority's holder role
+    (None once cleared), the pointer addresses, the
+    default and destination states, the newer fee
+    triple, the current rate, and the source,
+    destination, and fee destination amounts and
+    withheld fees. Each refusal differs from a
+    succeeding instruction in one respect -- threshold,
+    repetition, signer set, authority account, or the
+    authority having rotated or cleared."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    oa, ob, oc = (addresses[role] for role in
+                  ("other_member_a", "other_member_b",
+                   "other_member_c"))
+    multisig = addresses["multisig"]
+    other_multisig = addresses["other_multisig"]
+    mint, src, dst = (addresses["mint"], addresses["src"],
+                      addresses["dst"])
+    fee_dst = addresses["fee_dst"]
+    holder, mallory = addresses["holder"], addresses["mallory"]
+    external = addresses["external"]
+    model = {
+        "fee_config_authority": "multisig",
+        "withdraw_authority": "multisig",
+        "permanent_delegate": "multisig",
+        "freeze_authority": "multisig",
+        "rate_authority": "multisig",
+        "metadata_pointer_authority": "multisig",
+        "group_pointer_authority": "multisig",
+        "metadata_address": "mint",
+        "group_address": "mint",
+        "default_state": ACCOUNT_STATE_INITIALIZED,
+        "dst_state": ACCOUNT_STATE_INITIALIZED,
+        "newer": (epoch, EXT_FEE_MAXIMUM,
+                  EXT_FEE_BASIS_POINTS),
+        "current_rate": EAR_INITIAL_RATE,
+        "src_amount": EAR_SRC_AMOUNT,
+        "dst_amount": EAR_DST_AMOUNT_BEFORE,
+        "dst_withheld": 0,
+        "fee_dst_amount": EAR_FEE_DST_AMOUNT_BEFORE,
+        "mint_withheld": 0,
+    }
+    rows = []
+
+    def add(label, instruction, expect_ok, reason, signers,
+            **updates):
+        nonlocal model
+        model = {**model, **updates}
+        rows.append((label, instruction, expect_ok, reason,
+                     signers, model))
+
+    def rotate(authority, signer_accounts, authority_type,
+               new_authority, authority_signer=False):
+        return multisig_set_authority_instruction(
+            mint, authority, signer_accounts,
+            authority_type, new_authority,
+            behavior.TOKEN_2022_PROGRAM_ID,
+            authority_signer=authority_signer)
+
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    # Refusal battery: rotating each authority off the
+    # multisig, five shapes each, before any rotation.
+    for slug, authority_type, _key, target in \
+            EAR_AUTHORITIES:
+        target_pubkey = addresses[target]
+        add(f"rotate-{slug}-one-member",
+            rotate(multisig, [(a, True)], authority_type,
+                   target_pubkey),
+            False, threshold, ("member_a",))
+        add(f"rotate-{slug}-duplicate-member",
+            rotate(multisig, [(a, True), (a, True)],
+                   authority_type, target_pubkey),
+            False, duplicate, ("member_a",))
+        add(f"rotate-{slug}-member-and-nonmember",
+            rotate(multisig,
+                   [(a, True), (mallory, True)],
+                   authority_type, target_pubkey),
+            False, nonmember, ("member_a", "mallory"))
+        add(f"rotate-{slug}-wrong-authority",
+            rotate(mallory, [], authority_type,
+                   target_pubkey, authority_signer=True),
+            False, "the signer is not the current "
+                   f"{slug} authority", ("mallory",))
+        add(f"rotate-{slug}-unsigned-multisig-beside-"
+            "one-member",
+            rotate(multisig,
+                   [(multisig, False), (a, True)],
+                   authority_type, target_pubkey),
+            False, "the unsigned multisig account listed "
+                   "beside one member does not count "
+                   "toward the threshold: the multisig "
+                   "is not its own member",
+            ("member_a",))
+
+    def rotate_at_threshold(slug, authority_type, key,
+                            target, signers=(a, b),
+                            signer_roles=("member_a",
+                                          "member_b")):
+        add(f"rotate-{slug}-two-members",
+            rotate(multisig,
+                   [(pubkey, True) for pubkey in signers],
+                   authority_type, addresses[target]),
+            True, None, signer_roles, **{key: target})
+
+    def clear(slug, authority_type, key, authority,
+              signer_accounts, signers,
+              authority_signer=False):
+        add(f"clear-{slug}-authority",
+            rotate(authority, signer_accounts,
+                   authority_type, None,
+                   authority_signer=authority_signer),
+            True, None, signers, **{key: None})
+
+    def rotate_back_refused(slug, authority_type,
+                            authority, signer_accounts,
+                            signers, authority_signer=False):
+        add(f"rotate-{slug}-back-after-clear",
+            rotate(authority, signer_accounts,
+                   authority_type, multisig,
+                   authority_signer=authority_signer),
+            False, f"the {slug} authority is cleared, so "
+                   "it cannot be rotated back", signers)
+
+    # Fee config: rotate to a keypair, act, clear.
+    new_fee = addresses["new_fee_config_authority"]
+    rotate_at_threshold("fee-config", 4,
+                        "fee_config_authority",
+                        "new_fee_config_authority")
+    add("set-transfer-fee-by-former-multisig",
+        set_transfer_fee_instruction(
+            mint, multisig, [(a, True), (b, True)],
+            EAR_SET_BPS, EAR_SET_MAXIMUM),
+        False, "the multisig is no longer the transfer-"
+               "fee config authority",
+        ("member_a", "member_b"))
+    add("set-transfer-fee-by-new-authority",
+        set_transfer_fee_instruction(
+            mint, new_fee, [], EAR_SET_BPS,
+            EAR_SET_MAXIMUM, authority_signer=True),
+        True, None, ("new_fee_config_authority",),
+        newer=(epoch + 2, EAR_SET_MAXIMUM, EAR_SET_BPS))
+    clear("fee-config", 4, "fee_config_authority", new_fee,
+          [], ("new_fee_config_authority",),
+          authority_signer=True)
+    add("set-transfer-fee-after-clear",
+        set_transfer_fee_instruction(
+            mint, new_fee, [], EAR_SET_BPS,
+            EAR_SET_MAXIMUM, authority_signer=True),
+        False, "the transfer-fee config authority is "
+               "cleared, so the fee is locked",
+        ("new_fee_config_authority",))
+    rotate_back_refused("fee-config", 4, new_fee, [],
+                        ("new_fee_config_authority",),
+                        authority_signer=True)
+
+    # Withdraw: rotate to the second multisig, act at its
+    # threshold, clear at its threshold.
+    add("transfer-checked-first",
+        extension_transfer_checked_instruction(
+            src, mint, dst, holder, [],
+            EAR_FIRST_TRANSFER, authority_signer=True),
+        True, None, ("holder",),
+        src_amount=EAR_SRC_AMOUNT - EAR_FIRST_TRANSFER,
+        dst_amount=EAR_DST_AMOUNT_BEFORE
+        + EAR_FIRST_TRANSFER - EAR_FIRST_FEE,
+        dst_withheld=EAR_FIRST_FEE)
+    add("harvest-first",
+        harvest_withheld_instruction(mint, [dst]),
+        True, None, (), dst_withheld=0,
+        mint_withheld=EAR_FIRST_FEE)
+    rotate_at_threshold("withdraw", 5, "withdraw_authority",
+                        "other_multisig", signers=(b, c),
+                        signer_roles=("member_b",
+                                      "member_c"))
+    add("withdraw-by-former-multisig",
+        withdraw_withheld_from_mint_instruction(
+            mint, fee_dst, multisig,
+            [(a, True), (b, True)]),
+        False, "the multisig is no longer the withdraw-"
+               "withheld authority",
+        ("member_a", "member_b"))
+    add("withdraw-by-other-multisig-one-member",
+        withdraw_withheld_from_mint_instruction(
+            mint, fee_dst, other_multisig, [(oa, True)]),
+        False, "one member is below the second "
+               "multisig's 2-of-3 threshold",
+        ("other_member_a",))
+    add("withdraw-by-former-members-beside-unsigned-"
+        "other-multisig",
+        withdraw_withheld_from_mint_instruction(
+            mint, fee_dst, other_multisig,
+            [(a, True), (b, True)]),
+        False, "the first multisig's members signing "
+               "beside the unsigned second multisig do "
+               "not count toward its threshold",
+        ("member_a", "member_b"))
+    add("withdraw-by-other-multisig-two-members",
+        withdraw_withheld_from_mint_instruction(
+            mint, fee_dst, other_multisig,
+            [(oa, True), (ob, True)]),
+        True, None, ("other_member_a", "other_member_b"),
+        mint_withheld=0,
+        fee_dst_amount=EAR_FEE_DST_AMOUNT_BEFORE
+        + EAR_FIRST_FEE)
+    add("transfer-checked-second",
+        extension_transfer_checked_instruction(
+            src, mint, dst, holder, [],
+            EAR_SECOND_TRANSFER, authority_signer=True),
+        True, None, ("holder",),
+        src_amount=EAR_SRC_AMOUNT - EAR_FIRST_TRANSFER
+        - EAR_SECOND_TRANSFER,
+        dst_amount=EAR_DST_AMOUNT_BEFORE
+        + EAR_FIRST_TRANSFER - EAR_FIRST_FEE
+        + EAR_SECOND_TRANSFER - EAR_SECOND_FEE,
+        dst_withheld=EAR_SECOND_FEE)
+    add("harvest-second",
+        harvest_withheld_instruction(mint, [dst]),
+        True, None, (), dst_withheld=0,
+        mint_withheld=EAR_SECOND_FEE)
+    clear("withdraw", 5, "withdraw_authority",
+          other_multisig, [(ob, True), (oc, True)],
+          ("other_member_b", "other_member_c"))
+    add("withdraw-after-clear",
+        withdraw_withheld_from_mint_instruction(
+            mint, fee_dst, other_multisig,
+            [(oa, True), (ob, True)]),
+        False, "the withdraw-withheld authority is "
+               "cleared, so the harvested fee is stranded "
+               "on the mint",
+        ("other_member_a", "other_member_b"))
+    rotate_back_refused(
+        "withdraw", 5, other_multisig,
+        [(oa, True), (oc, True)],
+        ("other_member_a", "other_member_c"))
+
+    # Permanent delegate: rotate, act, clear -- clearable
+    # despite the name.
+    new_delegate = addresses["new_permanent_delegate"]
+    rotate_at_threshold("permanent-delegate", 8,
+                        "permanent_delegate",
+                        "new_permanent_delegate",
+                        signers=(a, c),
+                        signer_roles=("member_a",
+                                      "member_c"))
+    add("permanent-delegate-transfer-by-former-multisig",
+        extension_transfer_checked_instruction(
+            src, mint, dst, multisig,
+            [(a, True), (b, True)],
+            EAR_DELEGATE_TRANSFER),
+        False, "the multisig is no longer the permanent "
+               "delegate", ("member_a", "member_b"))
+    add("permanent-delegate-transfer-by-new-authority",
+        extension_transfer_checked_instruction(
+            src, mint, dst, new_delegate, [],
+            EAR_DELEGATE_TRANSFER, authority_signer=True),
+        True, None, ("new_permanent_delegate",),
+        src_amount=EAR_SRC_AMOUNT - EAR_FIRST_TRANSFER
+        - EAR_SECOND_TRANSFER - EAR_DELEGATE_TRANSFER,
+        dst_amount=EAR_DST_AMOUNT_BEFORE
+        + EAR_FIRST_TRANSFER - EAR_FIRST_FEE
+        + EAR_SECOND_TRANSFER - EAR_SECOND_FEE
+        + EAR_DELEGATE_TRANSFER - EAR_DELEGATE_FEE,
+        dst_withheld=EAR_DELEGATE_FEE)
+    clear("permanent-delegate", 8, "permanent_delegate",
+          new_delegate, [], ("new_permanent_delegate",),
+          authority_signer=True)
+    add("permanent-delegate-transfer-after-clear",
+        extension_transfer_checked_instruction(
+            src, mint, dst, new_delegate, [],
+            EAR_DELEGATE_TRANSFER, authority_signer=True),
+        False, "the permanent delegate is cleared, so "
+               "no delegate can move the source balance",
+        ("new_permanent_delegate",))
+    rotate_back_refused("permanent-delegate", 8,
+                        new_delegate, [],
+                        ("new_permanent_delegate",),
+                        authority_signer=True)
+
+    # Metadata and group pointers: rotate, update the
+    # pointed address, clear.
+    for slug, authority_type, key, target, address_key, \
+            update in (
+            ("metadata-pointer", 12,
+             "metadata_pointer_authority",
+             "new_metadata_pointer_authority",
+             "metadata_address",
+             update_metadata_pointer_instruction),
+            ("group-pointer", 13,
+             "group_pointer_authority",
+             "new_group_pointer_authority",
+             "group_address",
+             update_group_pointer_instruction)):
+        new_pointer = addresses[target]
+        rotate_at_threshold(slug, authority_type, key,
+                            target)
+        add(f"update-{slug}-by-former-multisig",
+            update(mint, multisig, [(a, True), (b, True)],
+                   external),
+            False, f"the multisig is no longer the {slug} "
+                   "authority", ("member_a", "member_b"))
+        add(f"update-{slug}-by-new-authority",
+            update(mint, new_pointer, [], external,
+                   authority_signer=True),
+            True, None, (target,),
+            **{address_key: "external"})
+        clear(slug, authority_type, key, new_pointer, [],
+              (target,), authority_signer=True)
+        add(f"update-{slug}-after-clear",
+            update(mint, new_pointer, [], mint,
+                   authority_signer=True),
+            False, f"the {slug} authority is cleared, so "
+                   "the pointer is locked", (target,))
+        rotate_back_refused(slug, authority_type,
+                            new_pointer, [], (target,),
+                            authority_signer=True)
+
+    # Interest rate: rotate, update, clear.
+    new_rate = addresses["new_rate_authority"]
+    rotate_at_threshold("interest-rate", 7,
+                        "rate_authority",
+                        "new_rate_authority",
+                        signers=(b, c),
+                        signer_roles=("member_b",
+                                      "member_c"))
+    add("update-rate-by-former-multisig",
+        update_rate_instruction(
+            mint, multisig, [(a, True), (b, True)],
+            EAR_UPDATED_RATE),
+        False, "the multisig is no longer the rate "
+               "authority", ("member_a", "member_b"))
+    add("update-rate-by-new-authority",
+        update_rate_instruction(
+            mint, new_rate, [], EAR_UPDATED_RATE,
+            authority_signer=True),
+        True, None, ("new_rate_authority",),
+        current_rate=EAR_UPDATED_RATE)
+    clear("interest-rate", 7, "rate_authority", new_rate,
+          [], ("new_rate_authority",),
+          authority_signer=True)
+    add("update-rate-after-clear",
+        update_rate_instruction(
+            mint, new_rate, [], EAR_INITIAL_RATE,
+            authority_signer=True),
+        False, "the rate authority is cleared, so the "
+               "rate is locked", ("new_rate_authority",))
+    rotate_back_refused("interest-rate", 7, new_rate, [],
+                        ("new_rate_authority",),
+                        authority_signer=True)
+
+    # Freeze / default state last: clearing the freeze
+    # authority strands the frozen default and the frozen
+    # destination, so nothing after it may need either.
+    new_freeze = addresses["new_freeze_authority"]
+    rotate_at_threshold("freeze", 1, "freeze_authority",
+                        "new_freeze_authority",
+                        signers=(a, c),
+                        signer_roles=("member_a",
+                                      "member_c"))
+    add("update-default-state-by-former-multisig",
+        update_default_account_state_instruction(
+            mint, multisig, [(a, True), (b, True)],
+            ACCOUNT_STATE_FROZEN),
+        False, "the multisig is no longer the freeze "
+               "authority the default-state update "
+               "validates against",
+        ("member_a", "member_b"))
+    add("update-default-state-by-new-authority",
+        update_default_account_state_instruction(
+            mint, new_freeze, [], ACCOUNT_STATE_FROZEN,
+            authority_signer=True),
+        True, None, ("new_freeze_authority",),
+        default_state=ACCOUNT_STATE_FROZEN)
+    add("freeze-dst-by-new-authority",
+        multisig_freeze_instruction(
+            dst, mint, new_freeze, [],
+            behavior.TOKEN_2022_PROGRAM_ID,
+            authority_signer=True),
+        True, None, ("new_freeze_authority",),
+        dst_state=ACCOUNT_STATE_FROZEN)
+    clear("freeze", 1, "freeze_authority", new_freeze, [],
+          ("new_freeze_authority",), authority_signer=True)
+    add("update-default-state-after-clear",
+        update_default_account_state_instruction(
+            mint, new_freeze, [],
+            ACCOUNT_STATE_INITIALIZED,
+            authority_signer=True),
+        False, "the freeze authority is cleared, so the "
+               "frozen default state is stranded",
+        ("new_freeze_authority",))
+    add("thaw-dst-after-clear",
+        multisig_freeze_instruction(
+            dst, mint, new_freeze, [],
+            behavior.TOKEN_2022_PROGRAM_ID, thaw=True,
+            authority_signer=True),
+        False, "the freeze authority is cleared, so the "
+               "frozen destination cannot be thawed",
+        ("new_freeze_authority",))
+    rotate_back_refused("freeze", 1, new_freeze, [],
+                        ("new_freeze_authority",),
+                        authority_signer=True)
+    return rows
+
+
+def _multisig_extension_authority_rotation_leg(url, payer):
+    """Token-2022 extension-authority rotation and
+    clearing under a 2-of-3 multisig.
+
+    Setup creates and initializes both multisigs,
+    creates the 511-byte mint, initializes
+    TransferFeeConfig, DefaultAccountState (initialized),
+    InterestBearingConfig, MetadataPointer and
+    GroupPointer (both aiming at the mint), and
+    PermanentDelegate naming the first multisig in every
+    authority slot before InitializeMint2 (the validator
+    payer is mint authority, the multisig freeze
+    authority), creates 178-byte source, destination,
+    and fee destination accounts, and funds each. The
+    multisig_extension_authority_rotation_cases sequence
+    then runs as signed transactions with the validator
+    payer as fee payer; bytes and lamports of both
+    multisigs, the mint, and every token account are
+    read back after every case and compared to the exact
+    modeled state, refusals included. The fee epoch is
+    read before the mint initializes and again after
+    the last case; the interest timestamps are read back
+    from the mint and checked as in the interest leg.
+    Genesis preload of the pinned Token-2022 bytes, as
+    in the other legs; not an audit."""
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-extension-authority-"
+            f"rotation-{name}".encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    other_member_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("other_member_a", "other_member_b",
+                     "other_member_c")}
+    holder = throwaway("holder")
+    dst_owner = throwaway("destination-owner")
+    mallory = throwaway("mallory")
+    external = throwaway("external")
+    new_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("new_fee_config_authority",
+                     "new_permanent_delegate",
+                     "new_freeze_authority",
+                     "new_rate_authority",
+                     "new_metadata_pointer_authority",
+                     "new_group_pointer_authority")}
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "other_multisig", "mint",
+                     "src", "dst", "fee_dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "other_multisig": MULTISIG_LEN,
+              "mint": EAR_MINT_LEN,
+              "src": EAR_ACCOUNT_LEN,
+              "dst": EAR_ACCOUNT_LEN,
+              "fee_dst": EAR_ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    other_multisig = account_kps["other_multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    fee_dst = account_kps["fee_dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    other_members = [other_member_kps[role].pubkey
+                     for role in ("other_member_a",
+                                  "other_member_b",
+                                  "other_member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-other-multisig", [payer], [
+        initialize_multisig_instruction(
+            other_multisig, other_members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    epoch = _rpc(url, "getEpochInfo", [])["epoch"]
+    send_step("initialize-transfer-fee-config", [payer], [
+        initialize_transfer_fee_config_instruction(
+            mint, multisig, multisig)])
+    send_step("initialize-default-account-state", [payer], [
+        initialize_default_account_state_instruction(
+            mint, ACCOUNT_STATE_INITIALIZED)])
+    send_step("initialize-interest-bearing", [payer], [
+        initialize_interest_bearing_instruction(
+            mint, multisig, EAR_INITIAL_RATE)])
+    send_step("initialize-metadata-pointer", [payer], [
+        initialize_metadata_pointer_instruction(
+            mint, multisig, mint)])
+    send_step("initialize-group-pointer", [payer], [
+        initialize_group_pointer_instruction(
+            mint, multisig, mint)])
+    send_step("initialize-permanent-delegate", [payer], [
+        initialize_permanent_delegate_instruction(
+            mint, multisig)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, payer.pubkey, multisig,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account, owner in (
+            ("initialize-src", src, holder.pubkey),
+            ("initialize-dst", dst, dst_owner.pubkey),
+            ("initialize-fee-dst", fee_dst, holder.pubkey)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, owner,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+    supply = (EAR_SRC_AMOUNT + EAR_DST_AMOUNT_BEFORE
+              + EAR_FEE_DST_AMOUNT_BEFORE)
+    for step, dest, amount in (
+            ("mint-src-amount", src, EAR_SRC_AMOUNT),
+            ("mint-dst-amount", dst, EAR_DST_AMOUNT_BEFORE),
+            ("mint-fee-dst-amount", fee_dst,
+             EAR_FEE_DST_AMOUNT_BEFORE)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+
+    pubkeys = {
+        "multisig": multisig,
+        "other_multisig": other_multisig,
+        "mint": mint,
+        "external": external.pubkey,
+        None: None,
+        **{role: kp.pubkey for role, kp in new_kps.items()},
+    }
+
+    def modeled_state(model, interest):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "other_multisig": multisig_bytes(
+                MULTISIG_M, other_members),
+            "mint": extension_authority_rotation_mint_bytes(
+                payer.pubkey, supply, epoch, model,
+                interest, pubkeys),
+            "src": extension_account_bytes(
+                mint, holder.pubkey, model["src_amount"], 0),
+            "dst": extension_account_bytes(
+                mint, dst_owner.pubkey, model["dst_amount"],
+                model["dst_withheld"],
+                state=model["dst_state"]),
+            "fee_dst": extension_account_bytes(
+                mint, holder.pubkey,
+                model["fee_dst_amount"], 0),
+        }
+
+    watched = {"multisig": multisig,
+               "other_multisig": other_multisig,
+               "mint": mint, "src": src, "dst": dst,
+               "fee_dst": fee_dst}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "holder": holder.pubkey,
+        "dst_owner": dst_owner.pubkey,
+        "mallory": mallory.pubkey,
+        "external": external.pubkey, "payer": payer.pubkey,
+        **{role: kp.pubkey for role, kp in
+           member_kps.items()},
+        **{role: kp.pubkey for role, kp in
+           other_member_kps.items()},
+        **{role: kp.pubkey for role, kp in new_kps.items()}}
+    signer_kps = {**member_kps, **other_member_kps,
+                  **new_kps, "holder": holder,
+                  "dst_owner": dst_owner, "mallory": mallory}
+    cases = multisig_extension_authority_rotation_cases(
+        addresses, epoch)
+    pre_model = cases[0][5]
+    previous = snapshot()
+    decoded_pre = extension_authority_rotation_decode(
+        previous["mint"][1]) or {}
+    interest = {
+        "initialization_timestamp": decoded_pre.get(
+            "initialization_timestamp", 0),
+        "pre_update_average_rate": decoded_pre.get(
+            "pre_update_average_rate", EAR_INITIAL_RATE),
+        "last_update_timestamp": decoded_pre.get(
+            "last_update_timestamp", 0),
+        "current_rate": EAR_INITIAL_RATE}
+    initial_interest = dict(interest)
+    pre_state_match = bool(
+        decoded_pre
+        and decoded_pre["fee_config_authority"] == multisig
+        and decoded_pre["withdraw_authority"] == multisig
+        and decoded_pre["permanent_delegate"] == multisig
+        and decoded_pre["rate_authority"] == multisig
+        and decoded_pre["metadata_pointer_authority"]
+        == multisig
+        and decoded_pre["group_pointer_authority"]
+        == multisig
+        and interest["initialization_timestamp"]
+        == interest["last_update_timestamp"]
+        and interest["pre_update_average_rate"]
+        == EAR_INITIAL_RATE
+        and all(previous[role]
+                == (rents[role],
+                    modeled_state(pre_model, interest)[role])
+                for role in watched))
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        decoded = extension_authority_rotation_decode(
+            after["mint"][1]) or {}
+        if label == "update-rate-by-new-authority" \
+                and err is None:
+            expected_pre = time_weighted_average_rate(
+                interest["initialization_timestamp"],
+                interest["pre_update_average_rate"],
+                interest["last_update_timestamp"],
+                interest["current_rate"],
+                decoded.get("last_update_timestamp", -1))
+            interest_match = bool(
+                decoded.get("initialization_timestamp")
+                == interest["initialization_timestamp"]
+                and decoded.get("last_update_timestamp", -1)
+                >= interest["last_update_timestamp"]
+                and decoded.get("pre_update_average_rate")
+                == expected_pre
+                and decoded.get("current_rate")
+                == model["current_rate"])
+            interest = {
+                **interest,
+                "pre_update_average_rate": expected_pre,
+                "last_update_timestamp":
+                    decoded.get("last_update_timestamp", -1),
+                "current_rate": model["current_rate"]}
+        else:
+            interest_match = bool(
+                decoded.get("initialization_timestamp")
+                == interest["initialization_timestamp"]
+                and decoded.get("last_update_timestamp")
+                == interest["last_update_timestamp"]
+                and decoded.get("pre_update_average_rate")
+                == interest["pre_update_average_rate"]
+                and decoded.get("current_rate")
+                == interest["current_rate"])
+        expected = modeled_state(model, interest)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == rents[role]
+                for role in watched),
+            "interest_match": interest_match,
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    epoch_after = _rpc(url, "getEpochInfo", [])["epoch"]
+    decoded = extension_authority_rotation_decode(
+        final["mint"][1]) or {}
+
+    def fee_dict(triple):
+        if triple is None:
+            return None
+        return {"epoch": triple[0],
+                "maximum_fee": triple[1],
+                "basis_points": triple[2]}
+
+    def b58_or_none(pubkey):
+        return (None if pubkey is None
+                else chain.b58encode(pubkey))
+
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at its "
+                "canonical id, as in the token legs; one "
+                "511-byte mint carries TransferFeeConfig, "
+                "DefaultAccountState, "
+                "InterestBearingConfig, MetadataPointer, "
+                "GroupPointer, and PermanentDelegate, "
+                "with one 2-of-3 multisig as fee config "
+                "(type 4), withdraw (type 5), permanent "
+                "delegate (type 8), freeze (type 1, the "
+                "authority UpdateDefaultAccountState "
+                "validates against; the default-state "
+                "extension has no SetAuthority type of "
+                "its own), interest rate (type 7), "
+                "metadata pointer (type 12), and group "
+                "pointer (type 13) authority. Rotating "
+                "each is refused for one member, a "
+                "duplicate, a member plus a nonmember, a "
+                "wrong authority, and the unsigned "
+                "multisig account listed beside one "
+                "member, which does not count toward "
+                "the threshold; the unsigned multisig "
+                "beside two distinct members is the "
+                "working form for every SetAuthority "
+                "type here, unlike the TokenMetadata "
+                "and TokenGroup update authorities. "
+                "Each authority rotates at threshold -- "
+                "withdraw to a second 2-of-3 multisig, "
+                "whose own members alone can then act, "
+                "the rest to new keypairs -- the former "
+                "multisig is refused acting, the "
+                "rotated-in authority acts, and each "
+                "clears itself to none: all seven are "
+                "clearable in the pinned bytes, "
+                "permanent delegate included, and after "
+                "each clear acting and rotating back "
+                "are refused. Clearing the freeze "
+                "authority last strands the frozen "
+                "default state and the frozen "
+                "destination. Exact bytes and lamports "
+                "are compared after every case; other "
+                "extensions and rotating the mint "
+                "authority are not exercised; not an "
+                "audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "other_members": [chain.b58encode(m)
+                          for m in other_members],
+        "multisig_account": chain.b58encode(multisig),
+        "other_multisig_account":
+            chain.b58encode(other_multisig),
+        "mint": chain.b58encode(mint),
+        "mint_len": EAR_MINT_LEN,
+        "account_len": EAR_ACCOUNT_LEN,
+        "fee_basis_points": EXT_FEE_BASIS_POINTS,
+        "fee_maximum": EXT_FEE_MAXIMUM,
+        "fee_epoch": epoch,
+        "epoch_after": epoch_after,
+        "supply": supply,
+        "src_owner": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(dst_owner.pubkey),
+        "external_address": external.address,
+        "new_authorities": {
+            role: kp.address for role, kp in new_kps.items()},
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "dst_withheld_after": final_model["dst_withheld"],
+        "fee_dst_amount_after":
+            final_model["fee_dst_amount"],
+        "mint_withheld_after": final_model["mint_withheld"],
+        "default_state_after": final_model["default_state"],
+        "dst_state_after": final_model["dst_state"],
+        "current_rate_after": final_model["current_rate"],
+        "initialization_timestamp":
+            initial_interest["initialization_timestamp"],
+        "last_update_timestamp_after":
+            interest["last_update_timestamp"],
+        "pre_update_average_rate_after":
+            interest["pre_update_average_rate"],
+        "authorities_after": {
+            key: b58_or_none(decoded.get(key))
+            for _slug, _type, key, _target
+            in EAR_AUTHORITIES
+            if key != "freeze_authority"},
+        "freeze_authority_after": (
+            behavior.decode_mint(final["mint"][1]) or {}
+        ).get("freeze_authority"),
+        "metadata_address_after": b58_or_none(
+            decoded.get("metadata_address")),
+        "group_address_after": b58_or_none(
+            decoded.get("group_address")),
+        "older_fee_after": fee_dict(decoded.get("older")),
+        "newer_fee_after": fee_dict(decoded.get("newer")),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model, interest)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "other_multisig_decoded":
+            multisig_decode(final["other_multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1]),
+        "src_decoded": behavior.decode_account(
+            final["src"][1]),
+        "dst_decoded": behavior.decode_account(
+            final["dst"][1]),
+        "fee_dst_decoded": behavior.decode_account(
+            final["fee_dst"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and epoch_after == epoch
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"]
+                and r["interest_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
 # --- pinned Token-2022 memo-transfer / CPI-guard leg -------------
 # The extension legs above left the two account extensions
 # MemoTransfer and CpiGuard unexercised; this leg puts both
@@ -20477,6 +21550,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                         url, payer)
                 multisig_transfer_fee_lifecycle["preload"] \
                     = preload
+            if "token_2022_multisig_extension_authority_rotation" \
+                    in selected:
+                multisig_extension_authority_rotation = \
+                    _multisig_extension_authority_rotation_leg(
+                        url, payer)
+                multisig_extension_authority_rotation[
+                    "preload"] = preload
             if "address_lookup_table" in selected:
                 lookup_table = _lookup_table_leg(url, payer)
                 lookup_table["preload"] = preload
@@ -24438,6 +25518,230 @@ def _multisig_transfer_fee_lifecycle_leg_ok(leg):
             "amount") == leg.get("other_dst_amount_after"))
 
 
+def _multisig_extension_authority_rotation_leg_ok(leg):
+    """Main-gate shape for the Token-2022 extension-
+    authority rotation multisig leg. Pure. The 511-byte
+    mint's seven authorities all start on the 2-of-3
+    multisig, refuse the five rotation shapes, rotate
+    at threshold (withdraw to a second multisig, the
+    rest to keypairs), act only for the rotated-in
+    authority, and all clear to none -- permanent
+    delegate included -- after which acting and
+    rotating back are refused and the frozen default
+    state and destination are stranded."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    other_members = leg.get("other_members") or []
+    epoch = leg.get("fee_epoch")
+    missing = "MissingRequiredSignature"
+    labels = []
+    kinds = []
+    signers = []
+    for slug, _type, _key, _target in EAR_AUTHORITIES:
+        labels += [
+            f"rotate-{slug}-one-member",
+            f"rotate-{slug}-duplicate-member",
+            f"rotate-{slug}-member-and-nonmember",
+            f"rotate-{slug}-wrong-authority",
+            f"rotate-{slug}-unsigned-multisig-beside-"
+            "one-member"]
+        kinds += [missing, missing, missing, "Custom",
+                  missing]
+        signers += [["member_a"], ["member_a"],
+                    ["member_a", "mallory"], ["mallory"],
+                    ["member_a"]]
+    labels += [
+        "rotate-fee-config-two-members",
+        "set-transfer-fee-by-former-multisig",
+        "set-transfer-fee-by-new-authority",
+        "clear-fee-config-authority",
+        "set-transfer-fee-after-clear",
+        "rotate-fee-config-back-after-clear",
+        "transfer-checked-first", "harvest-first",
+        "rotate-withdraw-two-members",
+        "withdraw-by-former-multisig",
+        "withdraw-by-other-multisig-one-member",
+        "withdraw-by-former-members-beside-unsigned-"
+        "other-multisig",
+        "withdraw-by-other-multisig-two-members",
+        "transfer-checked-second", "harvest-second",
+        "clear-withdraw-authority",
+        "withdraw-after-clear",
+        "rotate-withdraw-back-after-clear",
+        "rotate-permanent-delegate-two-members",
+        "permanent-delegate-transfer-by-former-multisig",
+        "permanent-delegate-transfer-by-new-authority",
+        "clear-permanent-delegate-authority",
+        "permanent-delegate-transfer-after-clear",
+        "rotate-permanent-delegate-back-after-clear",
+        "rotate-metadata-pointer-two-members",
+        "update-metadata-pointer-by-former-multisig",
+        "update-metadata-pointer-by-new-authority",
+        "clear-metadata-pointer-authority",
+        "update-metadata-pointer-after-clear",
+        "rotate-metadata-pointer-back-after-clear",
+        "rotate-group-pointer-two-members",
+        "update-group-pointer-by-former-multisig",
+        "update-group-pointer-by-new-authority",
+        "clear-group-pointer-authority",
+        "update-group-pointer-after-clear",
+        "rotate-group-pointer-back-after-clear",
+        "rotate-interest-rate-two-members",
+        "update-rate-by-former-multisig",
+        "update-rate-by-new-authority",
+        "clear-interest-rate-authority",
+        "update-rate-after-clear",
+        "rotate-interest-rate-back-after-clear",
+        "rotate-freeze-two-members",
+        "update-default-state-by-former-multisig",
+        "update-default-state-by-new-authority",
+        "freeze-dst-by-new-authority",
+        "clear-freeze-authority",
+        "update-default-state-after-clear",
+        "thaw-dst-after-clear",
+        "rotate-freeze-back-after-clear"]
+    kinds += (
+        [None, "Custom", None, None, "Custom", "Custom"]
+        + [None, None, None, "Custom", missing, missing,
+           None, None, None, None, "Custom", "Custom"]
+        + [None, "Custom", None, None, "Custom",
+           "Custom"] * 4
+        + [None, "Custom", None, None, None, "Custom",
+           "Custom", "Custom"])
+    signers += [
+        ["member_a", "member_b"],
+        ["member_a", "member_b"],
+        ["new_fee_config_authority"],
+        ["new_fee_config_authority"],
+        ["new_fee_config_authority"],
+        ["new_fee_config_authority"],
+        ["holder"], [], ["member_b", "member_c"],
+        ["member_a", "member_b"], ["other_member_a"],
+        ["member_a", "member_b"],
+        ["other_member_a", "other_member_b"],
+        ["holder"], [],
+        ["other_member_b", "other_member_c"],
+        ["other_member_a", "other_member_b"],
+        ["other_member_a", "other_member_c"],
+        ["member_a", "member_c"],
+        ["member_a", "member_b"],
+        ["new_permanent_delegate"],
+        ["new_permanent_delegate"],
+        ["new_permanent_delegate"],
+        ["new_permanent_delegate"],
+        ["member_a", "member_b"],
+        ["member_a", "member_b"],
+        ["new_metadata_pointer_authority"],
+        ["new_metadata_pointer_authority"],
+        ["new_metadata_pointer_authority"],
+        ["new_metadata_pointer_authority"],
+        ["member_a", "member_b"],
+        ["member_a", "member_b"],
+        ["new_group_pointer_authority"],
+        ["new_group_pointer_authority"],
+        ["new_group_pointer_authority"],
+        ["new_group_pointer_authority"],
+        ["member_b", "member_c"],
+        ["member_a", "member_b"],
+        ["new_rate_authority"], ["new_rate_authority"],
+        ["new_rate_authority"], ["new_rate_authority"],
+        ["member_a", "member_c"],
+        ["member_a", "member_b"],
+        ["new_freeze_authority"],
+        ["new_freeze_authority"],
+        ["new_freeze_authority"],
+        ["new_freeze_authority"],
+        ["new_freeze_authority"],
+        ["new_freeze_authority"]]
+    final_model = (cases[-1].get("model") or {}) if cases \
+        else {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and len(other_members) == 3
+        and len(set(other_members)) == 3
+        and not set(members) & set(other_members)
+        and leg.get("mint_len") == EAR_MINT_LEN
+        and leg.get("account_len") == EAR_ACCOUNT_LEN
+        and leg.get("fee_basis_points")
+            == EXT_FEE_BASIS_POINTS
+        and leg.get("fee_maximum") == EXT_FEE_MAXIMUM
+        and isinstance(epoch, int)
+        and leg.get("epoch_after") == epoch
+        and leg.get("supply") == 1_000_020
+        and leg.get("src_amount_after") == 850_000
+        and leg.get("dst_amount_after") == 146_257
+        and leg.get("dst_withheld_after")
+            == EAR_DELEGATE_FEE
+        and leg.get("fee_dst_amount_after") == 2_513
+        and leg.get("mint_withheld_after")
+            == EAR_SECOND_FEE
+        and leg.get("default_state_after")
+            == ACCOUNT_STATE_FROZEN
+        and leg.get("dst_state_after")
+            == ACCOUNT_STATE_FROZEN
+        and leg.get("current_rate_after")
+            == EAR_UPDATED_RATE
+        and leg.get("authorities_after") == {
+            "fee_config_authority": None,
+            "withdraw_authority": None,
+            "permanent_delegate": None,
+            "rate_authority": None,
+            "metadata_pointer_authority": None,
+            "group_pointer_authority": None}
+        and leg.get("freeze_authority_after") is None
+        and leg.get("metadata_address_after")
+            == leg.get("external_address")
+        and leg.get("group_address_after")
+            == leg.get("external_address")
+        and leg.get("older_fee_after") == {
+            "epoch": epoch, "maximum_fee": EXT_FEE_MAXIMUM,
+            "basis_points": EXT_FEE_BASIS_POINTS}
+        and leg.get("newer_fee_after") == {
+            "epoch": epoch + 2,
+            "maximum_fee": EAR_SET_MAXIMUM,
+            "basis_points": EAR_SET_BPS}
+        and [c.get("label") for c in cases] == labels
+        and [c.get("actual_ok") for c in cases] == [
+            kind is None for kind in kinds]
+        and [c.get("error_kind") for c in cases] == kinds
+        and [c.get("signers") for c in cases] == signers
+        and all(final_model.get(key) is None
+                for _slug, _type, key, _target
+                in EAR_AUTHORITIES)
+        and final_model.get("metadata_address")
+            == "external"
+        and final_model.get("group_address") == "external"
+        and all(c.get("state_match")
+                and c.get("lamports_match")
+                and c.get("interest_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 6
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and (leg.get("other_multisig_decoded") or {}).get(
+            "m") == MULTISIG_M
+        and (leg.get("other_multisig_decoded") or {}).get(
+            "members") == other_members
+        and (leg.get("mint_decoded") or {}).get("supply")
+            == leg.get("supply")
+        and (leg.get("mint_decoded") or {}).get(
+            "freeze_authority") is None
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == leg.get("dst_amount_after")
+        and (leg.get("fee_dst_decoded") or {}).get(
+            "amount") == leg.get("fee_dst_amount_after"))
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -24916,6 +26220,12 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_transfer_fee_lifecycle") or {}),
+        "token_2022_multisig_extension_authority_rotation":
+            lambda:
+            _multisig_extension_authority_rotation_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_extension_authority_rotation") or {}),
         "address_lookup_table": lambda: _lookup_table_leg_ok(
             out.get("address_lookup_table") or {}),
         "address_lookup_table_close_cap": lambda:

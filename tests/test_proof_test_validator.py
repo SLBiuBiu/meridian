@@ -7396,6 +7396,332 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertFalse(gate(
             {**leg, "fee_dst_amount_after": 7764}))
 
+    def _multisig_extension_authority_rotation_addresses(
+            self):
+        roles = ("member_a", "member_b", "member_c",
+                 "other_member_a", "other_member_b",
+                 "other_member_c", "mallory", "holder",
+                 "dst_owner", "external",
+                 "new_fee_config_authority",
+                 "new_permanent_delegate",
+                 "new_freeze_authority",
+                 "new_rate_authority",
+                 "new_metadata_pointer_authority",
+                 "new_group_pointer_authority",
+                 "multisig", "other_multisig", "mint",
+                 "src", "dst", "fee_dst", "payer")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=171)}
+
+    def test_multisig_extension_authority_rotation_shapes(
+            self):
+        addresses = self \
+            ._multisig_extension_authority_rotation_addresses()
+        cases = test_validator \
+            .multisig_extension_authority_rotation_cases(
+                addresses, 7)
+        self.assertEqual(len(cases), 85)
+        self.assertEqual(
+            sum(ok for _l, _ix, ok, _r, _s, _m in cases),
+            26)
+        # The refusal battery is five shapes per authority
+        # in EAR_AUTHORITIES order, all refused with the
+        # model untouched; the unsigned multisig beside
+        # one member lists the multisig account itself
+        # unsigned among the signer accounts.
+        for index, (slug, authority_type, _key, target) \
+                in enumerate(
+                    test_validator.EAR_AUTHORITIES):
+            battery = cases[index * 5:(index + 1) * 5]
+            self.assertEqual(
+                [label for label, *_rest in battery],
+                [f"rotate-{slug}-one-member",
+                 f"rotate-{slug}-duplicate-member",
+                 f"rotate-{slug}-member-and-nonmember",
+                 f"rotate-{slug}-wrong-authority",
+                 f"rotate-{slug}-unsigned-multisig-"
+                 "beside-one-member"])
+            self.assertTrue(
+                all(not ok for _l, _ix, ok, _r, _s, _m
+                    in battery))
+            # SetAuthority data: tag 6, the authority
+            # type, a COption tag, and the target.
+            self.assertEqual(
+                battery[0][1][2],
+                bytes([6, authority_type, 1])
+                + addresses[target])
+            self.assertEqual(
+                battery[4][1][1],
+                [(addresses["mint"], False, True),
+                 (addresses["multisig"], False, False),
+                 (addresses["multisig"], False, False),
+                 (addresses["member_a"], True, False)])
+        # Refusals leave the model untouched throughout.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        # Every authority ends cleared, both pointers at
+        # the external address, the default and the
+        # destination frozen.
+        final = cases[-1][5]
+        for _slug, _type, key, _target in \
+                test_validator.EAR_AUTHORITIES:
+            self.assertIsNone(final[key])
+        self.assertEqual(final["metadata_address"],
+                         "external")
+        self.assertEqual(final["group_address"], "external")
+        self.assertEqual(final["default_state"], 2)
+        self.assertEqual(final["dst_state"], 2)
+        self.assertEqual(final["newer"], (9, 9000, 500))
+        self.assertEqual(final["current_rate"], 1000)
+        self.assertEqual(final["src_amount"], 850000)
+        self.assertEqual(final["dst_amount"], 146257)
+        self.assertEqual(final["dst_withheld"], 250)
+        self.assertEqual(final["fee_dst_amount"], 2513)
+        self.assertEqual(final["mint_withheld"], 1000)
+        # Clearing is the COption none form for every
+        # authority type, permanent delegate included.
+        clears = [case for case in cases
+                  if case[0].startswith("clear-")]
+        self.assertEqual(len(clears), 7)
+        self.assertEqual(
+            [case[1][2] for case in clears],
+            [bytes([6, 4, 0]), bytes([6, 5, 0]),
+             bytes([6, 8, 0]), bytes([6, 12, 0]),
+             bytes([6, 13, 0]), bytes([6, 7, 0]),
+             bytes([6, 1, 0])])
+
+    def test_multisig_extension_authority_rotation_layout(
+            self):
+        addresses = self \
+            ._multisig_extension_authority_rotation_addresses()
+        cases = test_validator \
+            .multisig_extension_authority_rotation_cases(
+                addresses, 7)
+        pubkeys = {
+            "multisig": addresses["multisig"],
+            "other_multisig": addresses["other_multisig"],
+            "mint": addresses["mint"],
+            "external": addresses["external"],
+            None: None,
+            **{role: addresses[role] for role in (
+                "new_fee_config_authority",
+                "new_permanent_delegate",
+                "new_freeze_authority",
+                "new_rate_authority",
+                "new_metadata_pointer_authority",
+                "new_group_pointer_authority")}}
+        interest = {
+            "initialization_timestamp": 100,
+            "pre_update_average_rate": 500,
+            "last_update_timestamp": 100,
+            "current_rate": 500}
+        mint = test_validator \
+            .extension_authority_rotation_mint_bytes(
+                addresses["payer"], 1000020, 7,
+                cases[0][5], interest, pubkeys)
+        self.assertEqual(
+            len(mint), test_validator.EAR_MINT_LEN)
+        self.assertEqual(mint[82:165], bytes(83))
+        self.assertEqual(mint[165], 1)
+        # Six TLVs in initialization order.
+        for offset, kind, size in (
+                (166, 1, 108), (278, 6, 1), (283, 10, 52),
+                (339, 18, 64), (407, 20, 64),
+                (475, 12, 32)):
+            self.assertEqual(
+                struct.unpack_from("<HH", mint, offset),
+                (kind, size))
+        decoded = test_validator \
+            .extension_authority_rotation_decode(mint)
+        self.assertEqual(decoded["fee_config_authority"],
+                         addresses["multisig"])
+        self.assertEqual(decoded["withdraw_authority"],
+                         addresses["multisig"])
+        self.assertEqual(decoded["permanent_delegate"],
+                         addresses["multisig"])
+        self.assertEqual(decoded["rate_authority"],
+                         addresses["multisig"])
+        self.assertEqual(
+            decoded["metadata_pointer_authority"],
+            addresses["multisig"])
+        self.assertEqual(decoded["metadata_address"],
+                         addresses["mint"])
+        self.assertEqual(
+            decoded["group_pointer_authority"],
+            addresses["multisig"])
+        self.assertEqual(decoded["group_address"],
+                         addresses["mint"])
+        self.assertEqual(decoded["default_state"], 1)
+        self.assertEqual(decoded["older"], (7, 4000, 250))
+        self.assertEqual(decoded["newer"], (7, 4000, 250))
+        # The final model decodes with every authority
+        # slot zeroed and both pointers external.
+        final_mint = test_validator \
+            .extension_authority_rotation_mint_bytes(
+                addresses["payer"], 1000020, 7,
+                cases[-1][5],
+                {**interest, "current_rate": 1000},
+                pubkeys)
+        final = test_validator \
+            .extension_authority_rotation_decode(final_mint)
+        for key in ("fee_config_authority",
+                    "withdraw_authority",
+                    "permanent_delegate", "rate_authority",
+                    "metadata_pointer_authority",
+                    "group_pointer_authority"):
+            self.assertIsNone(final[key])
+        self.assertEqual(final["metadata_address"],
+                         addresses["external"])
+        self.assertEqual(final["group_address"],
+                         addresses["external"])
+        self.assertEqual(final["default_state"], 2)
+        self.assertEqual(final["mint_withheld"], 1000)
+        self.assertEqual(final["newer"], (9, 9000, 500))
+        self.assertIsNone(
+            test_validator
+            .extension_authority_rotation_decode(
+                bytes(511)))
+        self.assertIsNone(
+            test_validator
+            .extension_authority_rotation_decode(
+                mint[:510]))
+
+    def _multisig_extension_authority_rotation_leg(self):
+        cases = test_validator \
+            .multisig_extension_authority_rotation_cases(
+                self
+                ._multisig_extension_authority_rotation_addresses(),
+                0)
+        missing = "MissingRequiredSignature"
+        kinds = (
+            [missing, missing, missing, "Custom",
+             missing] * 7
+            + [None, "Custom", None, None, "Custom",
+               "Custom"]
+            + [None, None, None, "Custom", missing,
+               missing, None, None, None, None, "Custom",
+               "Custom"]
+            + [None, "Custom", None, None, "Custom",
+               "Custom"] * 4
+            + [None, "Custom", None, None, None, "Custom",
+               "Custom", "Custom"])
+        members = ["member-a", "member-b", "member-c"]
+        other_members = ["other-a", "other-b", "other-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "other_members": other_members,
+            "multisig_account": "multisig",
+            "other_multisig_account": "other-multisig",
+            "mint": "mint", "mint_len": 511,
+            "account_len": 178,
+            "fee_basis_points": 250, "fee_maximum": 4000,
+            "fee_epoch": 0, "epoch_after": 0,
+            "supply": 1000020,
+            "external_address": "external",
+            "src_amount_after": 850000,
+            "dst_amount_after": 146257,
+            "dst_withheld_after": 250,
+            "fee_dst_amount_after": 2513,
+            "mint_withheld_after": 1000,
+            "default_state_after": 2,
+            "dst_state_after": 2,
+            "current_rate_after": 1000,
+            "authorities_after": {
+                "fee_config_authority": None,
+                "withdraw_authority": None,
+                "permanent_delegate": None,
+                "rate_authority": None,
+                "metadata_pointer_authority": None,
+                "group_pointer_authority": None},
+            "freeze_authority_after": None,
+            "metadata_address_after": "external",
+            "group_address_after": "external",
+            "older_fee_after": {
+                "epoch": 0, "maximum_fee": 4000,
+                "basis_points": 250},
+            "newer_fee_after": {
+                "epoch": 2, "maximum_fee": 9000,
+                "basis_points": 500},
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": list(signers),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "interest_match": True,
+                 "model": model}
+                for (label, _ix, ok, _r, signers, model),
+                kind in zip(cases, kinds, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(6)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "other_multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": other_members},
+            "mint_decoded": {
+                "supply": 1000020, "decimals": 6,
+                "freeze_authority": None},
+            "dst_decoded": {"amount": 146257},
+            "fee_dst_decoded": {"amount": 2513}}
+
+    def test_multisig_extension_authority_rotation_gate(
+            self):
+        leg = self \
+            ._multisig_extension_authority_rotation_leg()
+        gate = test_validator \
+            ._multisig_extension_authority_rotation_leg_ok
+        self.assertTrue(gate(leg))
+        # Token-2022 only, the epoch must not cross, and
+        # no authority may survive the clear.
+        self.assertFalse(gate(
+            {**leg, "token_program_id":
+             behavior.TOKEN_PROGRAM_ID}))
+        self.assertFalse(gate({**leg, "epoch_after": 1}))
+        self.assertFalse(gate(
+            {**leg, "authorities_after": {
+                **leg["authorities_after"],
+                "permanent_delegate": "multisig"}}))
+        self.assertFalse(gate(
+            {**leg, "freeze_authority_after": "multisig"}))
+        self.assertFalse(gate(
+            {**leg, "default_state_after": 1}))
+
+    def test_multisig_extension_authority_rotation_mutations(
+            self):
+        leg = self \
+            ._multisig_extension_authority_rotation_leg()
+        gate = test_validator \
+            ._multisig_extension_authority_rotation_leg_ok
+        # A below-threshold or unsigned-multisig rotation,
+        # a former-multisig act, an after-clear act, or
+        # a rotate-back each succeeding fails.
+        for index in (0, 4, 36, 39, 40, 45, 51, 84):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None}
+                    if i == index else case
+                    for i, case in
+                    enumerate(leg["cases"])]}))
+        # A refusal that moved state or a final amount
+        # drift each fail.
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 0 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg, "mint_withheld_after": 0}))
+
     def _multisig_memo_cpi_guard_addresses(self):
         roles = ("member_a", "member_b", "member_c",
                  "mallory", "holder", "delegate",
