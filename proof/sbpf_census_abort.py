@@ -421,7 +421,8 @@ def prior_cases(receipts_dir=sc.RECEIPTS):
                  "memo-slice-correspondence-2026-12-28.json",
                  "memo-outcome-class-2026-12-28.json",
                  "memo-trace-log-2026-12-28.json",
-                 "memo-outcome-trace-2026-12-28.json"})
+                 "memo-outcome-trace-2026-12-28.json",
+                 "memo-slice-p-2026-12-28.json"})
 
 
 def census_data(elf, cases):
