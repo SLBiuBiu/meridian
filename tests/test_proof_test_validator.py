@@ -9033,6 +9033,332 @@ class TransactionShapeTest(unittest.TestCase):
             {**leg, "bytes_match": {"src": False}},
             program_id))
 
+    def _multisig_clear_freeze_close_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "mint_key",
+                 "multisig", "mint", "src", "dst",
+                 "rent_destination")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=241)}
+
+    def test_multisig_clear_freeze_close_shapes(self):
+        addresses = \
+            self._multisig_clear_freeze_close_addresses()
+        for program_id, stale in (
+                (behavior.TOKEN_PROGRAM_ID, True),
+                (behavior.TOKEN_2022_PROGRAM_ID, False)):
+            cases = test_validator \
+                .multisig_clear_freeze_close_cases(
+                    addresses, program_id)
+            self.assertEqual(len(cases), 31)
+            self.assertEqual(
+                sum(ok for _l, _ix, ok, _r, _s, _m in cases),
+                12)
+            # Every instruction targets the leg's program.
+            self.assertTrue(all(
+                ix[0] == chain.b58decode(program_id)
+                for _l, ix, _ok, _r, _s, _m in cases))
+            # Refusals leave the model untouched.
+            for (_l, _ix, ok, _r, _s, model), prev in zip(
+                    cases[1:], cases, strict=False):
+                if not ok:
+                    self.assertEqual(model, prev[5])
+            # The freeze authority clears at case 13 and
+            # never returns; the close authority is set,
+            # cleared, re-set, and cleared again.
+            self.assertEqual(
+                [cases[i][5]["freeze_authority"]
+                 for i in (0, 12, 13, 17, 30)],
+                ["multisig", "multisig", None, None, None])
+            self.assertEqual(
+                [cases[i][5]["close_authority"]
+                 for i in (17, 18, 23, 24, 25, 26, 30)],
+                [None, "multisig", "multisig", None,
+                 "multisig", None, None])
+            final = cases[-1][5]
+            self.assertEqual(final["supply"], 123464)
+            self.assertEqual(final["src_amount"], 0)
+            self.assertEqual(final["dst_amount"], 123464)
+            self.assertEqual(final["src_state"], 1)
+            self.assertEqual(final["dst_state"], 2)
+            self.assertTrue(final["src_closed"])
+            self.assertEqual(
+                final["freeze_authority_stale"],
+                "multisig" if stale else None)
+            self.assertEqual(
+                final["close_authority_stale"],
+                "multisig" if stale else None)
+            # SetAuthority type 1 to none is [6, 1, 0] on
+            # the mint and type 3 to none is [6, 3, 0] on
+            # the source; setting is [6, type, 1] plus
+            # the pubkey; freeze/thaw/mint/burn/close
+            # keep their discriminants.
+            for index in (8, 13, 17):
+                self.assertEqual(cases[index][1][2],
+                                 bytes([6, 1, 0]))
+            self.assertEqual(
+                cases[16][1][2],
+                bytes([6, 1, 1]) + addresses["holder"])
+            for index in (19, 24, 26):
+                self.assertEqual(cases[index][1][2],
+                                 bytes([6, 3, 0]))
+            for index in (18, 25):
+                self.assertEqual(
+                    cases[index][1][2],
+                    bytes([6, 3, 1])
+                    + addresses["multisig"])
+            self.assertEqual(cases[1][1][2], bytes([10]))
+            self.assertEqual(cases[4][1][2], bytes([11]))
+            self.assertEqual(
+                cases[27][1][2],
+                bytes([7]) + struct.pack("<Q", 40000))
+            self.assertEqual(
+                cases[28][1][2],
+                bytes([8]) + struct.pack("<Q", 916543))
+            self.assertEqual(cases[30][1][2], bytes([9]))
+            # The unsigned-multisig shapes list the
+            # multisig account itself unsigned among the
+            # signer accounts, beside one member, on
+            # the mint for type 1 and the source for
+            # type 3.
+            self.assertEqual(
+                cases[11][1][1],
+                [(addresses["mint"], False, True),
+                 (addresses["multisig"], False, False),
+                 (addresses["multisig"], False, False),
+                 (addresses["member_a"], True, False)])
+            self.assertEqual(
+                cases[22][1][1],
+                [(addresses["src"], False, True),
+                 (addresses["multisig"], False, False),
+                 (addresses["multisig"], False, False),
+                 (addresses["member_a"], True, False)])
+            # The holder setting the close authority
+            # signs as the authority with no signer
+            # accounts; the wrong-authority clears list
+            # the holder unsigned beside two members.
+            self.assertEqual(
+                cases[18][1][1],
+                [(addresses["src"], False, True),
+                 (addresses["holder"], True, False)])
+            self.assertEqual(
+                cases[23][1][1][1],
+                (addresses["holder"], False, False))
+
+    def test_multisig_clear_freeze_close_layout(self):
+        addresses = \
+            self._multisig_clear_freeze_close_addresses()
+        pubkeys = {
+            role: addresses[role] for role in (
+                "multisig", "mint", "holder", "mint_key")}
+        for program_id in (behavior.TOKEN_PROGRAM_ID,
+                           behavior.TOKEN_2022_PROGRAM_ID):
+            cases = test_validator \
+                .multisig_clear_freeze_close_cases(
+                    addresses, program_id)
+            is_spl = program_id == behavior.TOKEN_PROGRAM_ID
+            # Mint before and after the freeze clear
+            # (case 13): the freeze COption tag at 46
+            # zeroes and the slot at 50 keeps the
+            # cleared multisig under SPL Token and is
+            # zeroed under Token-2022; the mint
+            # authority slot never moves.
+            mint_before = test_validator \
+                .clear_freeze_close_mint_bytes(
+                    cases[0][5], pubkeys)
+            mint_cleared = test_validator \
+                .clear_freeze_close_mint_bytes(
+                    cases[13][5], pubkeys)
+            self.assertEqual(len(mint_before), 82)
+            self.assertEqual(len(mint_cleared), 82)
+            self.assertEqual(mint_before[4:36],
+                             addresses["mint_key"])
+            self.assertEqual(mint_cleared[4:36],
+                             addresses["mint_key"])
+            self.assertEqual(mint_cleared[46:50], bytes(4))
+            self.assertEqual(
+                mint_cleared[50:82],
+                addresses["multisig"] if is_spl
+                else bytes(32))
+            decoded_mint = behavior.decode_mint(mint_cleared)
+            self.assertEqual(
+                decoded_mint["mint_authority"],
+                chain.b58encode(addresses["mint_key"]))
+            self.assertIsNone(decoded_mint["freeze_authority"])
+            # Source after the close clear (case 24),
+            # the re-set (25), and the second clear
+            # (26): the close COption tag at 129 and
+            # the slot at 133 follow the same stale
+            # rule, and the re-set restores the slot.
+            src_cleared = test_validator \
+                .clear_freeze_close_src_bytes(
+                    cases[24][5], pubkeys)
+            src_reset = test_validator \
+                .clear_freeze_close_src_bytes(
+                    cases[25][5], pubkeys)
+            src_recleared = test_validator \
+                .clear_freeze_close_src_bytes(
+                    cases[26][5], pubkeys)
+            self.assertEqual(len(src_cleared), 165)
+            self.assertEqual(src_cleared[129:133], bytes(4))
+            self.assertEqual(
+                src_cleared[133:165],
+                addresses["multisig"] if is_spl
+                else bytes(32))
+            self.assertEqual(
+                src_reset[133:165], addresses["multisig"])
+            self.assertEqual(src_recleared, src_cleared)
+            decoded_src = behavior.decode_account(src_cleared)
+            self.assertEqual(
+                decoded_src["owner"],
+                chain.b58encode(addresses["holder"]))
+            self.assertIsNone(decoded_src["close_authority"])
+            # Closed is absence, not zeroed bytes.
+            self.assertIsNone(
+                test_validator.clear_freeze_close_src_bytes(
+                    cases[-1][5], pubkeys))
+
+    def _multisig_clear_freeze_close_leg(self, program_id):
+        cases = test_validator \
+            .multisig_clear_freeze_close_cases(
+                self._multisig_clear_freeze_close_addresses(),
+                program_id)
+        missing = "MissingRequiredSignature"
+        kinds = (
+            [missing, None, "Custom", missing, None, None,
+             None, "Custom"]
+            + [missing] * 4 + ["Custom", None]
+            + ["Custom"] * 4 + [None] + [missing] * 4
+            + ["Custom", None, None, None, None, None,
+               "Custom", None])
+        codes = (
+            [None, None, 17, None, None, None, None, 17]
+            + [None] * 4 + [4, None] + [16] * 4 + [None]
+            + [None] * 4
+            + [4, None, None, None, None, None, 4, None])
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": program_id,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": 2, "multisig_n": 3,
+            "members": members,
+            "multisig_account": "multisig",
+            "mint": "mint", "mint_len": 82,
+            "account_len": 165,
+            "src": "src", "dst": "dst",
+            "src_owner": "holder", "dst_owner": "holder",
+            "holder_account": "holder",
+            "mint_authority_account": "mint-key",
+            "freeze_authority_before": "multisig",
+            "freeze_authority_after": None,
+            "close_authority_set_to": "multisig",
+            "close_authority_after": None,
+            "rent_destination": "rent-destination",
+            "mint_cannot_freeze_error_code": 16,
+            "refusal_amount": 111111,
+            "transfer_amount": 123457,
+            "mint_amount_after_clears": 40000,
+            "burn_amount": 916543,
+            "src_amount_before": 1000000,
+            "dst_amount_before": 7,
+            "supply_after": 123464,
+            "src_amount_after": 0,
+            "dst_amount_after": 123464,
+            "src_state_after": 1, "dst_state_after": 2,
+            "src_closed": True, "src_decoded": None,
+            "src_lamports_before_close": 754475,
+            "rent_destination_lamports_before": 0,
+            "rent_destination_lamports_after": 754475,
+            "rent_destination_lamports_delta": 754475,
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind, "error_code": code,
+                 "signers": list(signers),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "model": model}
+                for (label, _ix, ok, _r, signers, model),
+                kind, code in zip(
+                    cases, kinds, codes, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(5)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "mint_decoded": {
+                "supply": 123464, "decimals": 6,
+                "mint_authority": "mint-key",
+                "freeze_authority": None},
+            "dst_decoded": {
+                "amount": 123464, "owner": "holder",
+                "state": 2, "close_authority": None}}
+
+    def test_multisig_clear_freeze_close_gate(self):
+        gate = test_validator \
+            ._multisig_clear_freeze_close_leg_ok
+        for program_id in (behavior.TOKEN_PROGRAM_ID,
+                           behavior.TOKEN_2022_PROGRAM_ID):
+            leg = self._multisig_clear_freeze_close_leg(
+                program_id)
+            self.assertTrue(gate(leg, program_id))
+            # The other program's shape does not pass:
+            # the stale slots differ by program.
+            other = (behavior.TOKEN_2022_PROGRAM_ID
+                     if program_id
+                     == behavior.TOKEN_PROGRAM_ID
+                     else behavior.TOKEN_PROGRAM_ID)
+            self.assertFalse(gate(leg, other))
+            self.assertFalse(gate(
+                {**leg, "supply_after": 123465}, program_id))
+            self.assertFalse(gate(
+                {**leg, "dst_state_after": 1}, program_id))
+            self.assertFalse(gate(
+                {**leg, "mint_cannot_freeze_error_code": 4},
+                program_id))
+            self.assertFalse(gate(
+                {**leg, "src_closed": False}, program_id))
+
+    def test_multisig_clear_freeze_close_mutations(self):
+        gate = test_validator \
+            ._multisig_clear_freeze_close_leg_ok
+        leg = self._multisig_clear_freeze_close_leg(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        program_id = behavior.TOKEN_2022_PROGRAM_ID
+        # A clear succeeding below threshold or by the
+        # wrong authority, a freeze/thaw/re-set/re-clear
+        # succeeding after the freeze clear, or the
+        # former close multisig closing each fails.
+        for index in (8, 12, 14, 15, 16, 17, 19, 23, 29):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None,
+                     "error_code": None}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]},
+                program_id))
+        # The terminal freeze refusal reading as an
+        # authority refusal (wrong code), a refusal
+        # that moved state, or a stale slot appearing
+        # under Token-2022 each fail.
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "error_code": 4}
+                if i == 14 else case
+                for i, case in enumerate(leg["cases"])]},
+            program_id))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 8 else case
+                for i, case in enumerate(leg["cases"])]},
+            program_id))
+        self.assertFalse(gate(
+            {**leg, "bytes_match": {"mint": False}},
+            program_id))
+
     def _multisig_memo_cpi_guard_addresses(self):
         roles = ("member_a", "member_b", "member_c",
                  "mallory", "holder", "delegate",
