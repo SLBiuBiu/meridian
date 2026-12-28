@@ -105,6 +105,8 @@ RECEIPTS = {
         "proof/receipts/spl-stake-pool-2026-12-28.json",
     "raydium-launchlab":
         "proof/receipts/raydium-launchlab-2026-12-28.json",
+    "kamino-vaults":
+        "proof/receipts/kamino-vaults-2026-12-28.json",
 }
 
 COLORS = {

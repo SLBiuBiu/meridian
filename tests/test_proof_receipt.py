@@ -1300,6 +1300,50 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_kamino_vaults_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "kamino-vaults-2026-12-28.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd")
+        self.assertEqual(r["program"]["bytecode_len"], 10485715)
+        self.assertEqual(r["elf"]["text_len"], 1027816)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         461660004)
+        # Live off-curve PDA upgrade authority; which program
+        # derives it, and any threshold, members or timelock
+        # behind it, are not read. A verified-build record is
+        # present under it, but its recorded deploy slot
+        # predates the current deployment, so as recorded it
+        # does not cover these bytes. No rebuild is run and
+        # source correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "GzFgdRJXmawPhGeBsyRCDLx4jAKPsvbUqoqitzppkzkW")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        vb = r["authority"]["verified_build"]
+        self.assertEqual(vb["status"], "present")
+        self.assertEqual(vb["deploy_slot_relation"],
+                         "recorded-before-deployment")
+        self.assertEqual(
+            vb["record"]["recorded_deploy_slot"], 456460695)
+        self.assertEqual(
+            vb["record"]["git_url"],
+            "https://github.com/Kamino-Finance/kvault")
+        self.assertEqual(
+            vb["record"]["commit"],
+            "3b53fa0b9bd2f8ce52b9b7eeaa3025155edc7b1c")
+        # Canonical IDL and security metadata both absent;
+        # absences pinned.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()
