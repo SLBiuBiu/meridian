@@ -1314,3 +1314,41 @@ other awesome PRs open, quantum-escrow trial no reply,
 georgijecerovic45 fork clean (v0 lookup doc only, no releases, no
 token/coin signals, no upstream PR yet).
 807 tests.
+
+## 2026-12-28 iteration 36
+Validator: Token-2022 metadata Emit / multisig mint-authority
+leg, 33 cases, process_initialize requires the mint-authority
+account itself to sign, so a 2-of-3 multisig mint authority
+cannot initialize TokenMetadata (one, duplicate,
+member+nonmember, two distinct members, and all three members
+beside the unsigned multisig refused MissingRequiredSignature,
+member in the authority slot refused Custom, refusals
+byte/lamport unchanged); SetAuthority type 0 validates
+multisig-style, two members rotate mint authority to a single
+key and the new key initializes. Emit writes the start..end
+slice of the TokenMetadata TLV value as transaction return
+data, byte-exact per range; empty, reversed, and
+out-of-range ranges succeed recording no return data, extra
+accounts unread; filtered local Surfpool run passed, Agave
+shard CI is the ship gate. Bridge: outcome classification
+proved in Lean (OutcomeClass trichotomy and exclusivity in
+both layers, preserved across fuel splits, arbitrary
+checkpoint chains, abstraction/simulation, and serialized-
+entry slice correspondence under its stated hypothesis),
+census 3,358/7,024 instruction starts (47.8%) over 83
+kernel-decided Memo executions, conditional jumps 145
+both-successors of 629, three new executions kernel decided
+flipping one-sided jumps, no new site or abort site found,
+opcode 0xaf and 65 of 67 abort sites still unvisited,
+equivalence not proved, unvisited is not unreachable.
+Receipt: Metaplex Core Candy Guard thirty-ninth, ID verified
+official Metaplex docs, off-curve PDA authority, no verified
+build record, canonical IDL/security metadata absent,
+behavior unchecked, verified fresh, not an audit. Outreach:
+GitHub API rate-limited this run, starter issues and awesome
+PRs last known open unclaimed, Up For Grabs merged,
+awesome-formal-verification closed, quantum-escrow trial no
+reply, georgijecerovic45 fork clean (HEAD unchanged c701f11,
+v0 lookup doc only, no releases, no token/coin signals, no
+upstream PR yet).
+822 tests.
