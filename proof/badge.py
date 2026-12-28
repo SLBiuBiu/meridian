@@ -90,6 +90,8 @@ RECEIPTS = {
         "proof/receipts/sanctum-infinity-2026-12-27.json",
     "metaplex-bubblegum":
         "proof/receipts/metaplex-bubblegum-2026-12-27.json",
+    "switchboard-on-demand":
+        "proof/receipts/switchboard-on-demand-2026-12-27.json",
 }
 
 COLORS = {
