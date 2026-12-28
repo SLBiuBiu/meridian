@@ -7473,6 +7473,420 @@ theorem serInput_initState {imageLen : Nat}
           inputBase 8 = entries.length :=
   ⟨rfl, serInput_count_read hbytes hcount⟩
 
+/- Serialized-entry execution correspondence: composing
+   the deserialization layer above with the abstract/fast
+   simulation and the arbitrary checkpoint chain. The
+   entry states below are the two layers' initial states
+   over the serialized input buffer placed at inputBase
+   (byte-list memory, zero elsewhere), with the input
+   region sized to exactly that buffer. What is proved:
+   the entry states are AbsSim-related; the buffer reads
+   back out of entry memory byte for byte and
+   deserializes to exactly the entries / instruction
+   data / program id that were serialized (well-formed
+   entries, counts below 2^64, 32-byte program id); the
+   fast and semantics executions from the entry states
+   end in related outcomes with identical traces at
+   every fuel, two-way on running / halted / fault; an
+   arbitrary fast checkpoint chain from the fast entry
+   state transfers to the semantics execution with the
+   usual prefix decomposition; and a buffer that
+   deserializes successfully yields well-formed entries
+   whose re-serialization deserializes to the same
+   triple, has the same length as the buffer, and
+   executes from its entry states in the same related
+   way. What is not proved: that the ELF's own
+   deserializer agrees with deserializeInput on any
+   input, that serialize-after-deserialize is the
+   identity on arbitrary buffers (pad / realloc bytes
+   are unchecked and flag bytes read nonzero-is-true,
+   so it is not), that a real transaction's account
+   metas merge into this serialization, or
+   whole-program model-to-ELF equivalence for the Memo
+   acceptance rule. The correspondence is between the
+   Lean serialization model, the two Lean execution
+   layers and their checkpoint chains; agreement with
+   the pinned ELF on concrete inputs is exercised by
+   the kernel-decided executions in
+   proof/sbpf_serialized_entry.py, not proved here. -/
+
+/-- Fast entry state over a serialized input buffer. -/
+def serFastEntry (imageLen entryPc : Nat)
+    (entries : List SerEntry) (ix prog : List Nat) :
+    FState :=
+  fInitState imageLen
+    (serializeInput entries ix prog).length
+    (listMem inputBase (serializeInput entries ix prog))
+    entryPc
+
+/-- Semantics entry state over a serialized input
+    buffer: `initState` at the entry pc. -/
+def serAbsEntry (imageLen entryPc : Nat)
+    (entries : List SerEntry) (ix prog : List Nat) :
+    State :=
+  { initState imageLen
+      (serializeInput entries ix prog).length
+      (listMem inputBase
+        (serializeInput entries ix prog)) with
+    pc := entryPc }
+
+/-- The serialized entry states are simulation-related,
+    with no hypothesis on the entries: the simulation
+    starts at the serialized buffer exactly as it starts
+    at any base memory. -/
+theorem absSim_serEntry (imageLen entryPc : Nat)
+    (entries : List SerEntry) (ix prog : List Nat) :
+    AbsSim (serFastEntry imageLen entryPc entries ix prog)
+      (serAbsEntry imageLen entryPc entries ix prog) :=
+  absSim_fInitState imageLen _ _ entryPc
+
+/-- Entry-state reading: registers, pc, stack, logs,
+    return data and the input region are the entry
+    values in both layers, the serialized buffer reads
+    back out of entry memory byte for byte (semantics
+    memory and fast overlay memory alike), the account
+    count at inputBase is the entry count, and the
+    read-back buffer deserializes to exactly the
+    serialized triple. -/
+theorem serEntry_memory_readback
+    {imageLen entryPc : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbytes : ∀ b ∈ serializeInput entries ix prog,
+      b < 256)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32) :
+    (serAbsEntry imageLen entryPc entries ix prog).pc
+        = entryPc
+      ∧ (serAbsEntry imageLen entryPc entries ix prog).regs 1
+          = inputBase
+      ∧ (serAbsEntry imageLen entryPc entries ix prog).regs 10
+          = stackBase + stackFrame
+      ∧ (serAbsEntry imageLen entryPc entries ix prog).stack
+          = []
+      ∧ (serAbsEntry imageLen entryPc entries ix prog).logs
+          = []
+      ∧ (serAbsEntry imageLen entryPc entries ix
+          prog).returnData = []
+      ∧ (inputBase,
+          (serializeInput entries ix prog).length, true)
+          ∈ (serAbsEntry imageLen entryPc entries ix
+              prog).regions
+      ∧ readList
+          (serAbsEntry imageLen entryPc entries ix
+            prog).mem
+          inputBase (serializeInput entries ix prog).length
+        = serializeInput entries ix prog
+      ∧ readList
+          (fMem (serFastEntry imageLen entryPc entries ix
+            prog))
+          inputBase (serializeInput entries ix prog).length
+        = serializeInput entries ix prog
+      ∧ readBytes
+          (serAbsEntry imageLen entryPc entries ix
+            prog).mem
+          inputBase 8 = entries.length
+      ∧ deserializeInput
+          (readList
+            (serAbsEntry imageLen entryPc entries ix
+              prog).mem
+            inputBase
+            (serializeInput entries ix prog).length)
+        = some (entries, ix, prog) := by
+  have hread : readList
+      (serAbsEntry imageLen entryPc entries ix prog).mem
+      inputBase (serializeInput entries ix prog).length
+      = serializeInput entries ix prog :=
+    serInput_readList_full hbytes
+  have hmem : (serAbsEntry imageLen entryPc entries ix
+        prog).mem
+      = fMem (serFastEntry imageLen entryPc entries ix
+          prog) :=
+    (absSim_fields
+      (absSim_serEntry imageLen entryPc entries ix
+        prog)).2.2.2.2.1
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, hread, ?_,
+    serInput_count_read hbytes hcount, ?_⟩
+  · simp [serAbsEntry, initState]
+  · rw [← hmem]; exact hread
+  · rw [hread]
+    exact deserialize_serialize hWF hcount hix hprog
+
+/-- Serialized-entry execution correspondence at every
+    fuel: under the destination bound, the fast
+    execution from the fast entry state and the
+    semantics execution from the semantics entry state
+    end in related outcomes with identical pc traces,
+    and the buffer both started over deserializes to
+    exactly the serialized triple. A kernel decide over
+    the fast entry state therefore decides the semantics
+    execution over the serialized input, for these
+    entries, at the fuel decided. -/
+theorem serEntry_execution_absSim {fp : FProg}
+    {imageLen entryPc : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ ∀ n : Nat,
+          AbsOutcomeSim
+            (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+            (runFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog))
+          ∧ (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).2
+            = traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog) :=
+  ⟨deserialize_serialize hWF hcount hix hprog,
+    fun n => runFastTraceFuel_absSim_of_dstBoundOk
+      hbound n _ _
+      (absSim_serEntry imageLen entryPc entries ix
+        prog)⟩
+
+/-- Two-way on running outcomes from the serialized
+    entry states: the semantics execution ends running
+    in `a'` after `n` fuel iff the fast execution ends
+    running in some state related to `a'`. -/
+theorem serEntry_runFuel_running_iff {fp : FProg}
+    {imageLen entryPc : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    {a' : State} {n : Nat}
+    (hbound : fDstBoundOk fp = true) :
+    (∃ s', (runFastTraceFuel fp n
+          (serFastEntry imageLen entryPc entries ix
+            prog)).1 = .running s'
+        ∧ AbsSim s' a')
+      ↔ runFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix prog)
+        = .running a' :=
+  absSim_runFuel_running_iff hbound
+    (absSim_serEntry imageLen entryPc entries ix prog)
+
+/-- Two-way on halted outcomes from the serialized
+    entry states, same halt value both layers. -/
+theorem serEntry_runFuel_halted_iff {fp : FProg}
+    {imageLen entryPc : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    {a' : State} {n r : Nat}
+    (hbound : fDstBoundOk fp = true) :
+    (∃ s', (runFastTraceFuel fp n
+          (serFastEntry imageLen entryPc entries ix
+            prog)).1 = .halted r s'
+        ∧ a' = absState s')
+      ↔ runFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix prog)
+        = .halted r a' :=
+  absSim_runFuel_halted_iff hbound
+    (absSim_serEntry imageLen entryPc entries ix prog)
+
+/-- Two-way on fault outcomes from the serialized entry
+    states, same fault both layers. -/
+theorem serEntry_runFuel_fault_iff {fp : FProg}
+    {imageLen entryPc : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    {a' : State} {n : Nat} {f : Fault}
+    (hbound : fDstBoundOk fp = true) :
+    (∃ s', (runFastTraceFuel fp n
+          (serFastEntry imageLen entryPc entries ix
+            prog)).1 = .fault f s'
+        ∧ a' = absState s')
+      ↔ runFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix prog)
+        = .fault f a' :=
+  absSim_runFuel_fault_iff hbound
+    (absSim_serEntry imageLen entryPc entries ix prog)
+
+/-- Serialized-entry checkpoint correspondence: an
+    arbitrary fast checkpoint chain from the fast entry
+    state (the chunked kernel decide shape) transfers
+    across the simulation. The semantics execution over
+    the chain's total fuel ends running in the
+    abstraction of the chain end, again related; for
+    every continuation fuel the whole executions end in
+    related outcomes with identical traces and packed
+    traces; and the semantics execution splits at the
+    chain boundary with a fixed trace prefix of length
+    exactly the chain's total fuel. The buffer both
+    started over deserializes to the serialized triple,
+    so the chunked decide is a decide about the
+    execution over exactly those entries. -/
+theorem serEntry_checkpoint_absSim {fp : FProg}
+    {imageLen entryPc : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    {send : FState} {ms : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hchain : RunningCheckpoints fp
+      (serFastEntry imageLen entryPc entries ix prog)
+      ms send) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ AbsSim send (absState send)
+      ∧ runFuel (absProg fp) ms.sum
+          (serAbsEntry imageLen entryPc entries ix prog)
+        = .running (absState send)
+      ∧ (traceFuel (absProg fp) ms.sum
+          (serAbsEntry imageLen entryPc entries ix
+            prog)).length = ms.sum
+      ∧ ∀ k : Nat,
+          AbsOutcomeSim
+            (runFastTraceFuel fp (ms.sum + k)
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+            (runFuel (absProg fp) (ms.sum + k)
+              (serAbsEntry imageLen entryPc entries ix
+                prog))
+          ∧ (runFastTraceFuel fp (ms.sum + k)
+              (serFastEntry imageLen entryPc entries ix
+                prog)).2
+            = traceFuel (absProg fp) (ms.sum + k)
+                (serAbsEntry imageLen entryPc entries ix
+                  prog)
+          ∧ runFuel (absProg fp) (ms.sum + k)
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+            = runFuel (absProg fp) k (absState send) := by
+  have hsim := absSim_serEntry imageLen entryPc entries
+    ix prog
+  obtain ⟨hsend, hrun, -, hlen, hwhole⟩ :=
+    runningCheckpoints_absSim hbound hsim hchain
+  obtain ⟨_pre, _preLen, hdecomp⟩ :=
+    runningCheckpoints_absSim_decomp hbound hsim hchain
+  exact ⟨deserialize_serialize hWF hcount hix hprog,
+    hsend, hrun, hlen,
+    fun k => ⟨(hwhole k).1, (hwhole k).2.1,
+      (hdecomp k).1⟩⟩
+
+/-- A successful entry parse returns exactly the count
+    it was asked for. -/
+theorem parseEntries_length {seen n : Nat}
+    {bs : List Nat} {entries : List SerEntry}
+    {rest : List Nat}
+    (h : parseEntries seen n bs = some (entries, rest)) :
+    entries.length = n := by
+  induction n generalizing seen bs entries rest with
+  | zero =>
+      simp only [parseEntries, Option.some.injEq,
+        Prod.mk.injEq] at h
+      rw [← h.1]; rfl
+  | succ n ih =>
+      cases bs with
+      | nil => simp [parseEntries] at h
+      | cons d bs =>
+          by_cases hd : d = 255
+          · subst hd
+            simp only [parseEntries, ↓reduceIte,
+              Option.bind_eq_some_iff] at h
+            obtain ⟨⟨a, bs1⟩, -, ⟨entries', rest'⟩,
+              hrest, hcons⟩ := h
+            simp only [Option.some.injEq, Prod.mk.injEq]
+              at hcons
+            rw [← hcons.1]
+            simp [ih hrest]
+          · by_cases hlt : d < seen
+            · simp only [parseEntries, hd, hlt,
+                ↓reduceIte, Option.bind_eq_some_iff]
+                at h
+              obtain ⟨⟨pad, bs1⟩, -, ⟨entries', rest'⟩,
+                hrest, hcons⟩ := h
+              simp only [Option.some.injEq,
+                Prod.mk.injEq] at hcons
+              rw [← hcons.1]
+              simp [ih hrest]
+            · simp [parseEntries, hd, hlt] at h
+
+/-- The account count a successful whole-buffer parse
+    returns is the u64 it read, so below 2^64. -/
+theorem deserialize_entries_length_lt {bs : List Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (h : deserializeInput bs
+      = some (entries, ix, prog)) :
+    entries.length < 2 ^ 64 := by
+  unfold deserializeInput at h
+  simp only [Option.bind_eq_some_iff] at h
+  obtain ⟨⟨count, bs1⟩, hcount,
+    ⟨⟨entries', bs2⟩, hentries,
+    ⟨⟨ixLen, bs3⟩, -,
+    ⟨⟨ix', bs4⟩, -,
+    ⟨⟨prog', bs5⟩, -, htail⟩⟩⟩⟩⟩ := h
+  obtain ⟨hcount_lt, -⟩ := parseU64_spec hcount
+  have hlen : entries'.length = count :=
+    parseEntries_length hentries
+  by_cases hbs5 : bs5 = []
+  · simp only [hbs5, ↓reduceIte, Option.some.injEq,
+      Prod.mk.injEq] at htail
+    obtain ⟨rfl, -, -⟩ := htail
+    omega
+  · simp [hbs5] at htail
+
+/-- Soundness direction composed with execution: a
+    byte buffer that deserializes to a triple yields
+    well-formed entries (32-byte program id, counts
+    below 2^64), the re-serialization of the triple has
+    exactly the buffer's length and deserializes back
+    to the same triple, and executions from the
+    re-serialized entry states correspond across the
+    simulation at every fuel. The buffer itself need
+    not equal the re-serialization: pad and realloc
+    bytes are unchecked and flag bytes read
+    nonzero-is-true, so this is a correspondence of
+    parsed triples and lengths, not byte identity on
+    arbitrary buffers. -/
+theorem serEntry_of_deserialize {bs : List Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbytes : ∀ b ∈ bs, b < 256)
+    (h : deserializeInput bs
+      = some (entries, ix, prog)) :
+    SerEntriesWF 0 entries
+      ∧ prog.length = 32
+      ∧ entries.length < 2 ^ 64
+      ∧ ix.length < 2 ^ 64
+      ∧ bs.length
+          = (serializeInput entries ix prog).length
+      ∧ deserializeInput
+          (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ ∀ (fp : FProg) (imageLen entryPc n : Nat),
+          fDstBoundOk fp = true →
+          AbsOutcomeSim
+            (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+            (runFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog))
+          ∧ (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).2
+            = traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog) := by
+  obtain ⟨hWF, hprog, hix, hlen⟩ :=
+    deserialize_sound hbytes h
+  have hcount : entries.length < 2 ^ 64 :=
+    deserialize_entries_length_lt h
+  refine ⟨hWF, hprog, hcount, hix, ?_,
+    deserialize_serialize hWF hcount hix hprog,
+    fun fp imageLen entryPc n hbound =>
+      runFastTraceFuel_absSim_of_dstBoundOk hbound n
+        _ _ (absSim_serEntry imageLen entryPc entries
+          ix prog)⟩
+  rw [hlen, serializeInput_length, hprog]
+  omega
+
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
 -- decide it; they pin the semantics to the interpreter's

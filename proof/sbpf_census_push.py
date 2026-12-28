@@ -356,11 +356,17 @@ def push_cases(elf):
 
 def prior_cases(receipts_dir=sc.RECEIPTS):
     """Every previously kernel-decided case: all
-    bridge receipts except this leg's own (the site
-    census and deserialization receipts included),
-    each trace tied to its decided chunks."""
-    return sc.prior_cases(receipts_dir,
-                          exclude={OWN_RECEIPT})
+    bridge receipts except this leg's own and later
+    legs' receipts (the site census and
+    deserialization receipts included), each trace
+    tied to its decided chunks. This census is a
+    snapshot over its 68 prior / 71 total executions;
+    the serialized-entry leg does not retroactively
+    change that count."""
+    return sc.prior_cases(
+        receipts_dir,
+        exclude={OWN_RECEIPT,
+                 "memo-serialized-entry-2026-12-28.json"})
 
 
 def census_data(elf, cases):

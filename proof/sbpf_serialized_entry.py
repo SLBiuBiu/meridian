@@ -1,0 +1,854 @@
+"""Serialized-entry execution correspondence:
+deserialize/serialize composed with the abstract/fast
+simulation and arbitrary checkpoint chains in Lean,
+three further invalid-UTF-8 Memo executions kernel
+decided reaching previously unvisited conditional-jump
+successors, census re-decided over 74 executions.
+
+proof/Sbpf.lean gains serFastEntry / serAbsEntry (the
+two layers' entry states over serializeInput placed at
+inputBase, input region sized to the buffer) and:
+
+  absSim_serEntry / serEntry_memory_readback
+              entry states are AbsSim-related; pc,
+              r1/r10, stack, logs, return data and the
+              input region read as entry values; the
+              serialized buffer reads back out of entry
+              memory byte for byte in both layers, the
+              account count at inputBase is the entry
+              count, and the read-back buffer
+              deserializes to exactly the serialized
+              (entries, ix, prog) triple.
+  serEntry_execution_absSim
+              at every fuel, under fDstBoundOk, fast
+              and semantics executions from the entry
+              states end in related outcomes with
+              identical traces, and the buffer
+              deserializes to the serialized triple.
+  serEntry_runFuel_running/halted/fault_iff
+              two-way outcome correspondence from the
+              entry states.
+  serEntry_checkpoint_absSim
+              an arbitrary fast checkpoint chain from
+              the fast entry state transfers: semantics
+              run over the chain fuel ends running in
+              the abstracted chain end, continuations
+              correspond in outcome and trace, and the
+              semantics execution splits at the chain
+              boundary.
+  parseEntries_length /
+  deserialize_entries_length_lt
+              a successful parse returns exactly the
+              u64 count it read, below 2^64.
+  serEntry_of_deserialize
+              soundness composed with execution: a
+              buffer deserializing to a triple yields
+              well-formed entries, re-serialization of
+              the same length deserializing back to the
+              same triple, executing correspondingly
+              from its entry states. Not byte identity
+              on arbitrary buffers (pad/realloc
+              unchecked, flags nonzero-is-true).
+
+The three new executions target unvisited
+conditional-jump successors found by sweeping
+neighbouring UTF-8 shapes (all single memo bytes,
+sampled two-byte, lead/continuation/tail variants,
+account counts/flags/data lengths/lamports/rent,
+long memos): no swept shape reached the unvisited
+0xaf opcode sites 2985/2992 or a new abort site, so
+those stay unvisited, not proved unreachable. All
+zero accounts, well-formed serializations, acceptance
+model agreeing (InvalidInstructionData):
+
+  zero-accounts-single-three-byte-lead
+              memo e0: 1,004 steps, new site 3296 via
+              taken successor (3295, 3296).
+  zero-accounts-invalid-third-byte
+              memo e1 80 61 (valid lead+continuation,
+              invalid third byte): 1,030 steps, new
+              sites 3405/3406 via fallthrough
+              successor (3404, 3405).
+  zero-accounts-invalid-fourth-byte
+              memo f4 80 80 61 (valid four-byte
+              prefix, invalid fourth byte): 1,034
+              steps, new sites 3385/3386 via
+              fallthrough successor (3384, 3385).
+
+Census over 74 executions (71 prior + 3 new, 946,748
+steps): 3,344 of 7,024 instruction starts visited
+(47.6%), conditional jumps both-successors 132 (from
+129), taken only 48 (from 51), fallthrough only 116,
+unvisited 333; ja taken observed 81 (from 78),
+unvisited 176; distinct edges 3,551, jump edges 509.
+Census count list and visited bitmap kernel-decided
+again over the new literals, same three mutants
+rejected. Earlier census receipts are snapshots over
+their 65 / 71 executions and are not retroactively
+changed: this receipt is named in their later-receipt
+exclusions, and this leg's prior set is every bridge
+receipt except its own, each trace tied to its
+decided chunks before counting. The union is Python
+set arithmetic, re-derived in tests, not one Lean
+theorem over 74 traces.
+
+Labels, plainly: visited means visited by these 74
+executions; unvisited does not mean unreachable (the
+differential ring reaches 3300 and 3367, which no
+decided execution visits; 0xaf at 2985/2992 and 65 of
+67 abort sites stay unvisited under every swept
+shape). The serialized-entry theorems compose the
+Lean serialization model with the two Lean execution
+layers; they do not prove the ELF's deserializer
+agrees with deserializeInput, that a real
+transaction's account metas merge into this
+serialization, or whole-program model-to-ELF
+equivalence, which is not proved. Agreement with
+Agave is not claimed; the inputs are bridge-fixture
+serializations, not validator transactions.
+"""
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import chain  # noqa: E402
+import memo_bridge as mb  # noqa: E402
+import proofseat  # noqa: E402
+import sbpf_census_push as cp  # noqa: E402
+import sbpf_deserialize as de  # noqa: E402
+import sbpf_signed as ss  # noqa: E402
+import sbpf_signer_matrix as sm  # noqa: E402
+import sbpf_site_census as sc  # noqa: E402
+import sbpf_slice  # noqa: E402
+import sbpf_whole_text as wt  # noqa: E402
+
+FIXTURE = ss.FIXTURE
+OWN_RECEIPT = "memo-serialized-entry-2026-12-28.json"
+
+NEW_THEOREMS = [
+    "absSim_serEntry",
+    "serEntry_memory_readback",
+    "serEntry_execution_absSim",
+    "serEntry_runFuel_running_iff",
+    "serEntry_runFuel_halted_iff",
+    "serEntry_runFuel_fault_iff",
+    "serEntry_checkpoint_absSim",
+    "parseEntries_length",
+    "deserialize_entries_length_lt",
+    "serEntry_of_deserialize",
+]
+
+AXIOM_THEOREMS = [*cp.AXIOM_THEOREMS, *NEW_THEOREMS]
+
+# (label, layout, signers, data, accounts override,
+# account description, chunk steps). Each case is a
+# single chunk at the default 2,500 steps.
+CASES = [
+    ("zero-accounts-single-three-byte-lead",
+     (), (), b"\xe0", [],
+     "zero accounts; memo data is e0, a single "
+     "three-byte UTF-8 lead byte", 2500),
+    ("zero-accounts-invalid-third-byte",
+     (), (), b"\xe1\x80a", [],
+     "zero accounts; memo data is e1 80 61, a "
+     "three-byte sequence whose third byte is not "
+     "a continuation byte", 2500),
+    ("zero-accounts-invalid-fourth-byte",
+     (), (), b"\xf4\x80\x80a", [],
+     "zero accounts; memo data is f4 80 80 61, a "
+     "four-byte sequence whose fourth byte is not "
+     "a continuation byte", 2500),
+]
+
+# Interpreter-only ring: two shapes reaching sites
+# no decided execution visits (3300, 3367), the
+# standing counterexamples to reading unvisited as
+# unreachable, and the boundary below the five-digit
+# error-line formatting range (from byte 9999, no
+# new sites).
+DIFFERENTIALS = [
+    ("zero-accounts-single-four-byte-lead",
+     (), (), b"\xf0", []),
+    ("zero-accounts-truncated-four-byte",
+     (), (), b"\xf0\x99", []),
+    ("zero-accounts-invalid-after-9999",
+     (), (), b"a" * 9999 + b"\xff", []),
+]
+
+LIMITS = [
+    "proved is the Lean serialized-entry layer "
+    "(serFastEntry / serAbsEntry entry states over "
+    "serializeInput at inputBase are AbsSim-related, "
+    "the buffer reads back out of entry memory in "
+    "both layers and deserializes to exactly the "
+    "serialized triple, fast and semantics executions "
+    "from the entry states correspond at every fuel "
+    "and two-way on running / halted / fault outcomes, "
+    "an arbitrary checkpoint chain from the fast entry "
+    "state transfers with the boundary decomposition, "
+    "and a successfully deserializing buffer yields "
+    "well-formed entries whose same-length "
+    "re-serialization deserializes to the same triple "
+    "and executes correspondingly) plus "
+    "kernel-decided facts: the siteCensus count list "
+    "over the packed whole text, visited bitmap and "
+    "jump-edge list of the seventy-four decided "
+    "executions, sitesBitmap of the visited list "
+    "equalling that bitmap, and three further "
+    "complete executions reaching previously "
+    "unvisited conditional-jump successors; "
+    "whole-program model-to-ELF equivalence for the "
+    "Memo acceptance rule is not proved -- the entry "
+    "correspondence composes the Lean serialization "
+    "model with the two Lean execution layers and "
+    "says nothing about what the ELF does on any "
+    "other input, and seventy-four kernel-decided "
+    "inputs agreeing exactly does not prove it for "
+    "any other input",
+    "the serialized-entry theorems do not prove the "
+    "ELF's own deserializer agrees with "
+    "deserializeInput on any input, that a real "
+    "transaction's account metas merge into this "
+    "serialization, or that serialize-after-"
+    "deserialize is the identity on arbitrary buffers "
+    "(it is not: pad and realloc bytes are unchecked "
+    "and flag bytes read nonzero-is-true, and "
+    "deserializeInput rejects trailing bytes where "
+    "deserialize_input ignores them); "
+    "serEntry_of_deserialize is a correspondence of "
+    "parsed triples and lengths, not byte identity, "
+    "and the execution correspondence is between the "
+    "fast and semantics Lean layers under the "
+    "fDstBoundOk destination bound, not between "
+    "either layer and the ELF, the interpreter, "
+    "LiteSVM or Agave",
+    "visited means visited by these seventy-four "
+    "executions and unvisited does not mean "
+    "unreachable: the differential ring's "
+    "single-four-byte-lead and truncated-four-byte "
+    "shapes reach pcs 3300 and 3367, which no decided "
+    "execution visits, no swept shape (all single "
+    "memo bytes, sampled two-byte, lead / "
+    "continuation / tail variants, account counts / "
+    "flags / data lengths / lamports / rent epoch, "
+    "long memos) reached the unvisited 0xaf opcode "
+    "sites 2985 / 2992 or a new abort site, and other "
+    "account shapes, keys, memo contents and "
+    "serializations may reach further sites, branch "
+    "outcomes and syscall sites; the census "
+    "monotonicity theorems restrict how the census "
+    "moves as executions append and do not bound the "
+    "reachable set from above",
+    "the visited and edge unions are Python set "
+    "arithmetic over the traces in the checked-in "
+    "bridge receipts plus the three new cases, "
+    "re-derived in tests, not one Lean theorem over "
+    "seventy-four traces; each prior trace is tied "
+    "to its kernel-decided chunks before counting "
+    "(trace sha256 re-derives, chunk steps cover the "
+    "trace, every packed trace segment re-derives "
+    "from its trace segment, and packTrace is proved "
+    "injective at base 8192 above every pc), and the "
+    "new cases' traces are decided chunk by chunk in "
+    "this leg, but the union step itself is "
+    "exercised, not kernel-decided; the earlier "
+    "census receipts remain snapshots over their "
+    "sixty-five and seventy-one executions and are "
+    "not retroactively changed by this leg (this "
+    "receipt is named in their later-receipt "
+    "exclusions)",
+    "the census decide is over literals: the packed "
+    "whole text (Python-packed from the pinned "
+    "fixture, hash-pinned, pages and packing "
+    "re-derived in tests), the visited bitmap "
+    "(kernel-decided to be sitesBitmap of the "
+    "visited list, so its set bits are exactly that "
+    "list by testBit_sitesBitmap) and the observed "
+    "jump-edge list (509 distinct edges out of jump "
+    "sites, of 3,551 distinct edges overall; the "
+    "classification theorems tie an observed edge to "
+    "trace adjacency when the edge list is a trace's "
+    "traceEdges, but constructing the union edge "
+    "list from seventy-four traces is Python-side)",
+    "branch outcome classes are over the observed "
+    "edges of these executions: both means both "
+    "successors were observed at least once across "
+    "the seventy-four traces, takenOnly / fallOnly "
+    "mean only that successor was observed, "
+    "noSuccessor would mean a visited jump site no "
+    "trace continued from (none occurs); the movement "
+    "from the seventy-one-execution census (both 129, "
+    "taken only 51, fallthrough only 116, unvisited "
+    "333) to seventy-four (both 132, taken only 48, "
+    "fallthrough only 116, unvisited 333) is "
+    "Python-derived from the two unions and "
+    "re-derived in tests; the monotonicity theorems "
+    "state the direction such movement can take in "
+    "general, not these concrete counts",
+    "the three new executions each pin one shape: a "
+    "single three-byte lead (e0), an invalid third "
+    "byte after a valid lead and continuation "
+    "(e1 80 61) and an invalid fourth byte after a "
+    "valid four-byte prefix (f4 80 80 61); "
+    "neighbouring shapes (single four-byte lead, "
+    "truncated four-byte, invalid UTF-8 from byte "
+    "9999) are interpreter-exercised only, and no "
+    "theorem here states UTF-8 validation in general",
+    "only two of the ELF's 67 abort call sites and "
+    "all five sol_log_ sites are visited by the "
+    "seventy-four executions; the remaining abort "
+    "sites are unvisited, not proved unreachable, "
+    "and no theorem here states that every reachable "
+    "abort or log site behaves as modelled",
+    "the opcode-level census is Python-derived from "
+    "the decoded starts and re-derived in tests; the "
+    "kernel-decided census is at instruction-kind "
+    "level, not opcode level, and opcode 0xaf (sites "
+    "2985 / 2992) remains the one unvisited opcode",
+    "each execution chunk, the census decide, the "
+    "bitmap decide and the mutants run in their own "
+    "Lean process in a bounded pool of two against a "
+    "content-hash-keyed olean cache (a changed "
+    "Sbpf.lean hash is never reused; no incremental "
+    "chunk caching); the census decide runs as eight "
+    "segment decides in one process joined by "
+    "siteCensus_segments (the whole-list decide peaks "
+    "above the memory ceiling and is OOM-killed); a "
+    "fragment process killed silently (nonzero exit, "
+    "no output -- an OOM kill, never a decide "
+    "verdict, which always prints) is retried up to "
+    "three attempts with the count recorded per "
+    "chunk, boundary and mutant in the receipt; "
+    "recorded seconds are wall time on the build "
+    "machine, not a bound",
+    "the serialized inputs are the bridge fixture, "
+    "not validator transactions; LiteSVM/Agave "
+    "agreement for these shapes is not re-run here, "
+    "and how a real transaction's account metas "
+    "merge into this serialization is outside the "
+    "decided facts",
+    "agreement with Agave is not claimed; "
+    "compute-unit and heap limits, CPI and every "
+    "input not run are unchecked",
+]
+
+
+def push_cases(elf):
+    loaded = wt.whole_text(elf)["_loaded"]
+    program_key = chain.b58decode(mb.MEMO_PROGRAM_ID)
+    cases = []
+    for (label, layout, signers, data, accounts,
+         account, chunk_steps) in CASES:
+        row = ss._run_case(loaded, program_key, layout,
+                           signers, data, chunked=True,
+                           accounts=accounts,
+                           chunk_steps=chunk_steps)
+        cases.append({"label": label,
+                      "account": account, **row})
+    return cases
+
+
+def entry_cases(elf):
+    return push_cases(elf)
+
+
+def prior_cases(receipts_dir=sc.RECEIPTS):
+    """Every previously kernel-decided case: all
+    bridge receipts except this leg's own (the site
+    census, deserialization and census-push receipts
+    included), each trace tied to its decided
+    chunks."""
+    return sc.prior_cases(receipts_dir,
+                          exclude={OWN_RECEIPT})
+
+
+def census_data(elf, cases):
+    prior = prior_cases()
+    data = sc.census(elf, cases, prior=prior)
+    before = sc.census(elf, [], prior=prior)
+    data["prior_census"] = {
+        "total_cases": before["total_cases"],
+        "total_steps": before["total_steps"],
+        "visited_count": before["visited_count"],
+        "distinct_edges": before["distinct_edges"],
+        "jump_edge_count": before["jump_edge_count"],
+        "conditional_jump_outcomes":
+            before["conditional_jump_outcomes"],
+        "ja_outcomes": before["ja_outcomes"],
+        "counts": before["counts"],
+    }
+    return data
+
+
+def _proved(cases, data, kernel):
+    c = data
+    cond = c["conditional_jump_outcomes"]
+    ja = c["ja_outcomes"]
+    call = c["call_rows"]
+    before = c["prior_census"]
+    bcond = before["conditional_jump_outcomes"]
+    proved = [
+        "absSim_serEntry and serEntry_memory_readback: "
+        "the fast and semantics entry states over "
+        "serializeInput at inputBase (input region "
+        "sized to the buffer) are AbsSim-related, pc / "
+        "r1 / r10 / stack / logs / return data / input "
+        "region read as entry values, the serialized "
+        "buffer reads back out of entry memory byte "
+        "for byte in both layers, the account count at "
+        "inputBase is the entry count, and the "
+        "read-back buffer deserializes to exactly the "
+        "serialized (entries, ix, prog) triple "
+        "(semantics model)",
+        "serEntry_execution_absSim: at every fuel, "
+        "under fDstBoundOk, the fast execution from "
+        "the fast entry state and the semantics "
+        "execution from the semantics entry state end "
+        "in related outcomes with identical pc traces, "
+        "and the buffer both started over deserializes "
+        "to the serialized triple (semantics model)",
+        "serEntry_runFuel_running_iff / "
+        "serEntry_runFuel_halted_iff / "
+        "serEntry_runFuel_fault_iff: two-way outcome "
+        "correspondence from the serialized entry "
+        "states, same halt value and same fault in "
+        "both layers, no running state reachable in "
+        "one layer only (semantics model)",
+        "serEntry_checkpoint_absSim: an arbitrary fast "
+        "checkpoint chain from the fast entry state "
+        "transfers across the simulation -- the "
+        "semantics run over the chain fuel ends "
+        "running in the abstracted chain end, again "
+        "AbsSim-related, every continuation "
+        "corresponds in outcome and trace, and the "
+        "semantics execution splits at the chain "
+        "boundary (semantics model)",
+        "parseEntries_length, "
+        "deserialize_entries_length_lt and "
+        "serEntry_of_deserialize: a successful parse "
+        "returns exactly the u64 count it read (below "
+        "2^64), and a buffer deserializing to a triple "
+        "yields well-formed entries whose "
+        "re-serialization has the buffer's length, "
+        "deserializes back to the same triple, and "
+        "executes correspondingly from its entry "
+        "states; not byte identity on arbitrary "
+        "buffers (semantics model)",
+        f"kernel decide (eight segment decides in "
+        "one process, joined by "
+        "siteCensus_segments): siteCensus of the "
+        "packed "
+        f"whole text ({c['slots']} slots) under the "
+        f"visited bitmap and the "
+        f"{c['jump_edge_count']} observed jump "
+        f"edges of the {c['total_cases']} "
+        f"kernel-decided executions equals "
+        f"{c['counts']}: {c['visited_count']} of "
+        f"{c['instruction_starts']} instruction "
+        f"starts visited "
+        f"({sc._pct(c['visited_count'], c['instruction_starts'])}), "
+        f"conditional jumps "
+        f"{c['conditional_jump_total']} with both "
+        f"successors observed {cond['both']}, taken "
+        f"only {cond['takenOnly']}, fallthrough "
+        f"only {cond['fallOnly']}, no successor "
+        f"{cond['noSuccessor']}, unvisited "
+        f"{cond['unvisited']}; ja {c['ja_total']} "
+        f"with taken observed "
+        f"{ja['takenOnly'] + ja['both']} and "
+        f"unvisited {ja['unvisited']}; internal "
+        f"call sites visited "
+        f"{call['internal_call_visited']} of "
+        f"{call['internal_call_total']}, syscall "
+        f"sites visited {call['syscall_visited']} "
+        f"of {call['syscall_total']} (abort "
+        f"{call['abort_visited']} of "
+        f"{call['abort_total']}, sol_log_ "
+        f"{call['sol_log_visited']} of "
+        f"{call['sol_log_total']}) (these "
+        "executions, this bitmap and edge list)",
+        "kernel decide: sitesBitmap of the "
+        f"{c['visited_count']}-site visited list "
+        "equals the bitmap literal the census "
+        "decide uses, so by testBit_sitesBitmap "
+        "its set bits are exactly the visited "
+        "sites (this list)",
+    ]
+    contributions = {
+        row["label"]: row
+        for row in c["new_case_contributions"]}
+    for case in cases:
+        interp = case["interpreter"]
+        row = contributions[case["label"]]
+        proved.append(
+            f"kernel decide over the {case['label']} "
+            f"execution in {len(case['chunks'])} "
+            f"chunk(s) of at most "
+            f"{case['chunk_steps']:,} steps: "
+            "runFastTraceFuel of the paged whole "
+            f"text on the paged serialized input "
+            f"({case['account']}) ends each chunk in "
+            "exactly the interpreter checkpoint "
+            "state (registers, pc, call stack, write "
+            "overlay, logs, return data) with the "
+            "exact interpreter pc-trace segment, "
+            f"halting with r0 {interp['r0']} at pc "
+            f"{interp['final_pc']} with logs "
+            f"{interp['logs']}; {interp['steps']:,} "
+            f"steps, {interp['trace_distinct_pcs']} "
+            "distinct pcs, of which "
+            f"{len(row['new_sites_vs_prior_and_earlier_new'])} "
+            "were visited by none of the prior "
+            "decided executions "
+            f"{row['new_sites_vs_prior_and_earlier_new']}, "
+            f"syscalls {interp['syscalls']}, model "
+            f"agrees {case['agree']} (this input, "
+            "this execution)")
+        boundaries = [
+            b for b in kernel.get("overlay", {})
+            .get("boundaries", [])
+            if b["case"] == case["label"]]
+        if boundaries:
+            proved.append(
+                f"kernel decide at each of the "
+                f"{len(boundaries)} chunk boundaries "
+                f"of {case['label']}: fOverlayEqBool "
+                "of the history-form end overlay "
+                "against the compacted checkpoint "
+                "overlay is true (history "
+                f"{min(b['history_entries'] for b in boundaries)}"
+                "-"
+                f"{max(b['history_entries'] for b in boundaries)} "
+                "entries compacting to "
+                f"{min(b['compact_entries'] for b in boundaries)}"
+                "-"
+                f"{max(b['compact_entries'] for b in boundaries)} "
+                "coalesced runs), so continuing from "
+                "the compacted form has the same "
+                "abstracted outcome and concatenated "
+                "trace as the unsegmented run (these "
+                "boundaries, this execution)")
+    proved.append(
+        f"the visited union grows from "
+        f"{before['visited_count']} sites over the "
+        f"{before['total_cases']} prior decided "
+        f"executions ({before['total_steps']:,} "
+        f"steps, conditional both-successors "
+        f"{bcond['both']}, taken only "
+        f"{bcond['takenOnly']}, fallthrough only "
+        f"{bcond['fallOnly']}, unvisited "
+        f"{bcond['unvisited']}) to "
+        f"{c['visited_count']} over "
+        f"{c['total_cases']} ({c['total_steps']:,} "
+        "steps) with the three new executions, "
+        "each contributing the new sites listed "
+        "above; every visited pc is an instruction "
+        "start (asserted in the census derivation "
+        "and re-derived in tests) (these "
+        "executions)")
+    return proved
+
+
+def build_receipt(elf=None):
+    elf = elf if elf is not None else FIXTURE.read_bytes()
+    elf_sha = hashlib.sha256(elf).hexdigest()
+    whole = wt.whole_text(elf)
+    bound = ss.dst_bound(elf)
+    all_slots = sc.sim.al.sb.ds.all_slot_dst_bound(elf)
+    cases = push_cases(elf)
+    data = census_data(elf, cases)
+    diffs = sc.differentials(elf, data, DIFFERENTIALS)
+    kernel = ss.kernel_check(elf, whole, cases)
+    overlay = sm.overlay_kernel_check(cases)
+    census_kernel = sc.census_kernel_check(
+        elf, data, generator="sbpf_serialized_entry.py")
+    kernel = {**kernel, "overlay": overlay,
+              "census": census_kernel,
+              "ok": bool(kernel.get("ok"))
+              and bool(overlay.get("ok"))
+              and bool(census_kernel.get("ok"))}
+    axioms = sbpf_slice.axiom_audit(
+        HERE / "Sbpf.lean", "MeridianSbpf",
+        AXIOM_THEOREMS)
+    escapes = proofseat.audit_lean([HERE / "Sbpf.lean"])
+    cond = data["conditional_jump_outcomes"]
+    proved = _proved(cases, data, kernel) if (
+        kernel.get("ok")
+        and axioms.get("standard_only")
+        and escapes["escapes"] == []
+        and bound["bound_holds"]
+        and all_slots["bound_holds"]
+        and all(case["agree"] for case in cases)
+        and whole["unsupported_starts"] == 0
+        and sum(cond.values())
+        == data["conditional_jump_total"]
+        and data["jump_offset_zero_sites"] == []
+        and len(data["counts"]) == 44) else []
+    return {
+        "kind": "memo-serialized-entry",
+        "program_id": mb.MEMO_PROGRAM_ID,
+        "elf_sha256": elf_sha,
+        "elf_len": len(elf),
+        "elf_pin_matches": elf_sha == mb.MEMO_ELF_SHA256,
+        "lean_files": ["proof/Sbpf.lean"],
+        "whole_text": {
+            k: whole[k] for k in (
+                "entry_pc", "slots",
+                "instruction_starts",
+                "unsupported_starts", "text_sha256",
+                "decoded_sha256", "syscall_counts")},
+        "dst_bound": bound,
+        "all_slot_dst_bound": all_slots,
+        "trace_base": ss.TRACE_BASE,
+        "page_size": ss.PAGE_SIZE,
+        "chunk_steps": ss.CHUNK_STEPS,
+        "cases": [ss._public_case(c) for c in cases],
+        "census": data,
+        "differentials": diffs,
+        "kernel_check": kernel,
+        "axiom_audit": axioms,
+        "escape_audit": {"escapes": escapes["escapes"]},
+        "proved": proved,
+        "proved_note": "proved is the Lean "
+                       "serialized-entry layer "
+                       "(deserialize/serialize "
+                       "composed with the "
+                       "simulation and checkpoint "
+                       "chains) plus "
+                       "kernel-decided facts: the "
+                       "siteCensus count list over "
+                       "the packed whole text, "
+                       "visited bitmap and "
+                       "jump-edge list of the "
+                       "seventy-four decided "
+                       "executions, the bitmap "
+                       "equality, and three "
+                       "further complete "
+                       "executions reaching "
+                       "previously unvisited "
+                       "conditional-jump "
+                       "successors; visited is "
+                       "not reachable in "
+                       "general, unvisited does "
+                       "not mean unreachable, and "
+                       "equivalence for all "
+                       "inputs is not proved",
+        "exercised": [
+            "interpreter differentials around the "
+            "decided cases: "
+            + "; ".join(
+                f"{d['label']} "
+                f"{d['interpreter']['steps']} steps "
+                f"halt={d['interpreter']['halt']} "
+                f"fault={d['interpreter']['fault']} "
+                f"syscalls={d['interpreter']['syscalls']} "
+                f"final_pc={d['interpreter']['final_pc']} "
+                f"model-agrees={d['agree']} "
+                "new-sites-vs-census="
+                f"{d['new_sites_vs_decided_census']}"
+                for d in diffs),
+            "tamper mutants on each decided case's "
+            "final chunk (packed trace segment + 1, "
+            "flipped halt r0) are rejected by the "
+            "kernel decide: "
+            + ", ".join(
+                f"{m['case']}/{m['tamper']} "
+                f"rejected={m['rejected']}"
+                for m in kernel.get("mutants", []))
+            + "; chunk-boundary overlay mutants "
+            "(none: each new case is a single chunk, "
+            "so there is no boundary to compact): "
+            + ", ".join(
+                f"{m['case']}/boundary"
+                f"{m['boundary']} "
+                f"rejected={m['rejected']}"
+                for m in overlay.get("mutants", []))
+            + "; census mutants (visited bit of pc 5 "
+            "cleared, jump edge (5, 6) rewritten to "
+            "(5, 7)) and the bitmap mutant (pc 5 bit "
+            "cleared in the expected bitmap) are "
+            "rejected: "
+            + ", ".join(
+                f"{m['name']} rejected={m['rejected']}"
+                for m in census_kernel.get(
+                    "mutants", [])),
+            "opcode-level census is Python-derived: "
+            f"{data['opcode_census_python_only']}",
+        ],
+        "unchecked": LIMITS,
+        "not_an_audit": True,
+    }
+
+
+def render_summary(receipt):
+    c = receipt["census"]
+    cond = c["conditional_jump_outcomes"]
+    ja = c["ja_outcomes"]
+    call = c["call_rows"]
+    before = c["prior_census"]
+    bcond = before["conditional_jump_outcomes"]
+    lines = [
+        "# Memo serialized-entry correspondence over "
+        "the kernel-decided executions",
+        "",
+        f"Program: `{receipt['program_id']}` (Memo), "
+        f"pinned ELF sha256 `{receipt['elf_sha256']}`, "
+        f"pin match {receipt['elf_pin_matches']}.",
+        "",
+        f"Visited by the {c['total_cases']} "
+        f"kernel-decided executions "
+        f"({c['prior_case_count']} prior + 3 new, "
+        f"{c['total_steps']:,} steps): "
+        f"{c['visited_count']} of "
+        f"{c['instruction_starts']} instruction "
+        f"starts "
+        f"({sc._pct(c['visited_count'], c['instruction_starts'])}), "
+        f"{c['unvisited_count']} unvisited, up from "
+        f"{before['visited_count']} over "
+        f"{before['total_cases']} executions. "
+        "Visited is not reachable in general and "
+        "unvisited does not mean unreachable.",
+        "",
+        "| kind | visited | total | share |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for row in c["kind_rows"]:
+        share = (sc._pct(row["visited"], row["total"])
+                 if row["total"] else "-")
+        lines.append(
+            f"| {row['kind']} | {row['visited']} | "
+            f"{row['total']} | {share} |")
+    lines += [
+        "",
+        f"Conditional jumps: "
+        f"{c['conditional_jump_total']} sites, both "
+        f"successors observed {cond['both']} (was "
+        f"{bcond['both']}), taken only "
+        f"{cond['takenOnly']} (was "
+        f"{bcond['takenOnly']}), fallthrough only "
+        f"{cond['fallOnly']} (was "
+        f"{bcond['fallOnly']}), no successor "
+        f"{cond['noSuccessor']}, unvisited "
+        f"{cond['unvisited']} (was "
+        f"{bcond['unvisited']}) ("
+        + sc._pct(
+            c['conditional_jump_total']
+            - cond['unvisited'],
+            c['conditional_jump_total'])
+        + " visited).",
+        f"ja (unconditional): {c['ja_total']} sites, "
+        f"taken observed {ja['takenOnly'] + ja['both']}, "
+        f"unvisited {ja['unvisited']}.",
+        f"Internal call sites visited "
+        f"{call['internal_call_visited']} of "
+        f"{call['internal_call_total']}; callImm "
+        f"visited {call['callImm_visited']} of "
+        f"{call['callImm_total']}; syscall sites "
+        f"visited {call['syscall_visited']} of "
+        f"{call['syscall_total']} (abort "
+        f"{call['abort_visited']} of "
+        f"{call['abort_total']}, sol_log_ "
+        f"{call['sol_log_visited']} of "
+        f"{call['sol_log_total']}).",
+        f"Distinct observed edges "
+        f"{c['distinct_edges']}, of which "
+        f"{c['jump_edge_count']} out of jump sites "
+        "(the edge list the census decide uses).",
+        "",
+    ]
+    contributions = {
+        row["label"]: row
+        for row in c["new_case_contributions"]}
+    for case in receipt["cases"]:
+        interp = case["interpreter"]
+        row = contributions[case["label"]]
+        data_hex = case["data_hex"]
+        data_desc = (
+            data_hex if len(data_hex) <= 64 else
+            f"{len(data_hex) // 2} bytes "
+            f"({data_hex[:16]}...{data_hex[-8:]})")
+        lines.append(
+            f"- {case['label']}: data {data_desc}, "
+            f"{interp['steps']} steps in "
+            f"{len(case['chunks'])} chunks, "
+            f"{interp['trace_distinct_pcs']} "
+            "distinct pcs, new sites "
+            f"{row['new_sites_vs_prior_and_earlier_new']}, "
+            f"halt {interp['halt']}, fault "
+            f"{interp['fault']}, final pc "
+            f"{interp['final_pc']}, logs "
+            f"{interp['logs']}, syscalls "
+            f"{interp['syscalls']}.")
+    census_kernel = receipt["kernel_check"]["census"]
+    lines.append(
+        "- census decides: "
+        + ", ".join(
+            f"{d['name']} ok {d['ok']} "
+            f"({d['seconds']}s)"
+            for d in census_kernel.get("decides", []))
+        + "; mutants rejected: "
+        + ", ".join(
+            f"{m['name']} {m['rejected']} "
+            f"({m['seconds']}s)"
+            for m in census_kernel.get("mutants", []))
+        + ".")
+    lines += [
+        "",
+        "## Proved (Lean model + kernel-decided facts)",
+        "",
+    ]
+    lines += [f"- {item}" for item in receipt["proved"]] or [
+        "- nothing: kernel or axiom audit did not pass"]
+    lines += ["", "## Exercised", ""]
+    lines += [f"- {item}" for item in receipt["exercised"]]
+    lines += ["", "## Unchecked / limits", ""]
+    lines += [f"- {item}" for item in receipt["unchecked"]]
+    lines += ["", "Not an audit. Whole-program "
+              "model-to-ELF equivalence is not proved.",
+              ""]
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(
+        description="Build the Memo serialized-entry "
+                    "receipt.")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--summary", required=True)
+    args = ap.parse_args(argv)
+    receipt = build_receipt()
+    Path(args.out).write_text(
+        json.dumps(receipt, indent=2) + "\n")
+    Path(args.summary).write_text(
+        render_summary(receipt))
+    c = receipt["census"]
+    for case in receipt["cases"]:
+        interp = case["interpreter"]
+        print(f"{case['label']}: {interp['steps']} "
+              f"steps, {len(case['chunks'])} chunks, "
+              f"halt {interp['halt']}, fault "
+              f"{interp['fault']}, agree "
+              f"{case['agree']}")
+    print(f"census: {c['visited_count']}/"
+          f"{c['instruction_starts']} starts visited "
+          f"over {c['total_cases']} decided "
+          f"executions, counts {c['counts']}")
+    print(f"proved {len(receipt['proved'])} theorem "
+          f"groups, kernel ok "
+          f"{receipt['kernel_check'].get('ok')}, "
+          "census ok "
+          f"{receipt['kernel_check']['census'].get('ok')}")
+    ok = (receipt["elf_pin_matches"]
+          and receipt["proved"]
+          and all(case["agree"]
+                  for case in receipt["cases"]))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

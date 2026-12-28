@@ -166,7 +166,8 @@ OWN_RECEIPT = "memo-site-census-2026-12-27.json"
 # Census is a snapshot over the 62 prior cases named in its receipt;
 # later bridge legs do not retroactively change that count.
 LATER_RECEIPTS = {"memo-deserialize-2026-12-27.json",
-                  "memo-census-push-2026-12-27.json"}
+                  "memo-census-push-2026-12-27.json",
+                  "memo-serialized-entry-2026-12-28.json"}
 
 NEW_THEOREMS = [
     "mem_distinctSites",
