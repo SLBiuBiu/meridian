@@ -1571,6 +1571,58 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_spl_account_compression_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "spl-account-compression-2026-12-28.json")
+        r = json.loads(path.read_text())
+        # ID verified in the official spl-account-compression
+        # crate source (docs.rs, version 1.0.0): declare_id!
+        # names this address and the security_txt name is
+        # "SPL Account Compression", source in
+        # solana-labs/solana-program-library. This pins
+        # deployed bytes and authority only; behavior is
+        # unchecked and this is not an audit.
+        self.assertEqual(r["label"],
+                         "SPL Account Compression")
+        self.assertEqual(
+            r["program_id"],
+            "cmtDvXumGCrqC1Age74AVPhSRVXJMd8PJS91L8KbNCK")
+        self.assertEqual(r["program"]["bytecode_len"],
+                         2349040)
+        self.assertEqual(r["elf"]["text_len"], 2056432)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         296189225)
+        self.assertEqual(r["staleness_at_issue"]["status"],
+                         "fresh")
+        # Live upgrade authority is an off-curve PDA: no
+        # private key can sign for it directly; which
+        # program derives it, and any threshold, members
+        # or timelock behind it, are not read.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "F3S4PD17Eo3FyCMropzDLCpBFuQuBmufUVBBdKEHbQFT")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        # No verified-build record under the authority;
+        # absence is pinned, so one appearing stales this
+        # receipt. No rebuild is run, so there is no
+        # recorded deploy slot to relate to the deployed
+        # slot, and source correspondence is unchecked.
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        self.assertEqual(
+            r["authority"]["verified_build"]["deployed_slot"],
+            296189225)
+        # Canonical IDL and security metadata both absent;
+        # absences pinned.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()

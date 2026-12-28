@@ -118,6 +118,9 @@ RECEIPTS = {
         "proof/receipts/mango-v4-2026-12-28.json",
     "spl-name-service":
         "proof/receipts/spl-name-service-2026-12-28.json",
+    "spl-account-compression":
+        "proof/receipts/"
+        "spl-account-compression-2026-12-28.json",
 }
 
 COLORS = {
