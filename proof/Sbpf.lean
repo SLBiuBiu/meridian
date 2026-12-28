@@ -10955,6 +10955,1198 @@ theorem serEntry_wholeSlice_outcome_trace_of_class_ne_fault
       hclass)
 
 
+/- Pc characterization of traces. The previous legs
+   left the remaining slice hypothesis as a statement
+   about trace pcs (guard avoidance for the whole-text
+   slice, the exact agreement set for a proper slice)
+   without characterizing which pcs a trace can
+   contain or where a halt/fault pc sits in it. This
+   leg pins that down in both layers: a terminal
+   step faults or halts in place
+   (`step_pc_of_ne_running`, `fStep_pc_of_ne_running`),
+   a trace at positive fuel starts at the entry pc,
+   a still-running execution's trace length is its
+   fuel, a halted/faulted execution's last trace pc
+   is its outcome pc, every trace pc has an
+   instruction or is the final pcOutOfText fault pc
+   (fast form: below the slot count or that fault
+   pc), pcOutOfText fault at a pc is equivalent to
+   that pc occurring in the trace with no instruction
+   there (guard membership equivalence for the
+   whole-text guard pc), terminal traces are stable
+   under extra fuel, and smaller-fuel traces are
+   prefixes of larger-fuel traces. Composed at the
+   serialized entry (`serEntry_pc_trace_correspondence`,
+   `serEntry_wholeSlice_pc_of_class_ne_fault`): fast,
+   whole-program and (non-fault) whole-text-slice
+   executions share trace and outcome pc, head pc is
+   the entry pc, and a non-fault outcome bounds every
+   trace pc below the slot count. What remains
+   assumed is unchanged and stated exactly: for a
+   proper slice, trace pcs in the
+   `fpSlice_agreeAt_iff` agreement set; no theorem
+   here shows a trace stays in a proper slice (the
+   decided traces leave the entrypoint slice at step
+   4), a faulting whole-text execution still needs
+   guard avoidance, unvisited does not mean
+   unreachable, and whole-program equivalence is not
+   proved. proof/sbpf_pc_trace.py kernel-decides the
+   census over ninety-eight executions. -/
+
+/-- Pc of the state an outcome carries, in all three
+    classes: for a halt or fault this is the pc of
+    the instruction that halted or faulted
+    (`step_pc_of_ne_running`); for a running outcome
+    at a fuel boundary it is the next pc to execute,
+    which is not in the trace yet. -/
+def outcomeStatePc : Outcome → Nat
+  | .running s => s.pc
+  | .halted _ s => s.pc
+  | .fault _ s => s.pc
+/-- Fast-layer form of `outcomeStatePc`. -/
+def fOutcomeStatePc : FOutcome → Nat
+  | .running s => s.pc
+  | .halted _ s => s.pc
+  | .fault _ s => s.pc
+/-- A non-running load step faults in place: its
+    outcome pc is the load pc. -/
+theorem loadStep_pc_of_ne_running {s : State}
+    {size dst addr : Nat}
+    (h : outcomeClass (loadStep s size dst addr)
+      ≠ .running) :
+    outcomeStatePc (loadStep s size dst addr) = s.pc := by
+  by_cases hc : accessOk s.regions addr size false
+  · simp [loadStep, hc, outcomeClass] at h
+  · simp [loadStep, hc, outcomeStatePc]
+/-- A non-running store step faults in place. -/
+theorem storeStep_pc_of_ne_running {s : State}
+    {size addr value : Nat}
+    (h : outcomeClass (storeStep s size addr value)
+      ≠ .running) :
+    outcomeStatePc (storeStep s size addr value)
+      = s.pc := by
+  by_cases hc : accessOk s.regions addr size true
+  · simp [storeStep, hc, outcomeClass] at h
+  · by_cases hc2 : accessOk s.regions addr size false
+    · simp [storeStep, hc, hc2, outcomeStatePc]
+    · simp [storeStep, hc, hc2, outcomeStatePc]
+/-- A non-running call push is the call-depth fault
+    in place. -/
+theorem callTo_pc_of_ne_running {s : State}
+    {target : Nat}
+    (h : outcomeClass (callTo s target) ≠ .running) :
+    outcomeStatePc (callTo s target) = s.pc := by
+  by_cases hc : maxCallDepth ≤ s.stack.length
+  · simp [callTo, hc, outcomeStatePc]
+  · simp [callTo, hc, outcomeClass] at h
+/-- A non-running syscall step faults in place
+    (abort, unknown syscall, unmapped log/copy). -/
+theorem syscallStep_pc_of_ne_running {s : State}
+    {sys : Syscall}
+    (h : outcomeClass (syscallStep s sys) ≠ .running) :
+    outcomeStatePc (syscallStep s sys) = s.pc := by
+  cases sys <;> unfold syscallStep at h ⊢ <;>
+    simp only [] at h ⊢ <;> (try split) <;>
+    simp_all [outcomeStatePc, outcomeClass]
+/-- Terminal step pc: a halted or faulted step's
+    outcome state is at the pc of the instruction
+    that halted or faulted, in every instruction
+    case. No running-step pc claim is made here:
+    a running successor pc is pc + 1, pc + 2, a
+    jump/call target or a frame return pc by case. -/
+theorem step_pc_of_ne_running {prog : Prog} {s : State}
+    (h : outcomeClass (step prog s) ≠ .running) :
+    outcomeStatePc (step prog s) = s.pc := by
+  cases hinsn : prog.insnAt s.pc with
+  | none =>
+      have hstep : step prog s
+          = .fault (.pcOutOfText s.pc) s := by
+        unfold step; rw [hinsn]
+      rw [hstep]; rfl
+  | some insn =>
+      cases insn with
+      | unsupported op =>
+          have hstep : step prog s
+              = .fault (.unsupportedOpcode op) s := by
+            unfold step; rw [hinsn]
+          rw [hstep]; rfl
+      | exit =>
+          cases hstack : s.stack with
+          | nil =>
+              have hstep : step prog s
+                  = .halted (s.regs 0) s := by
+                unfold step; rw [hinsn, hstack]
+              rw [hstep]; rfl
+          | cons frame rest =>
+              simp [step, hinsn, hstack, outcomeClass] at h
+      | alu wide code dst src imm useReg =>
+          by_cases hcode : code = 8
+          · simp [step, hinsn, hcode, outcomeClass] at h
+          · cases halu : aluOp wide code (s.regs dst)
+                (if useReg then s.regs src else u64 imm) with
+            | none =>
+                have hstep : step prog s
+                    = .fault (.unsupportedAlu code) s := by
+                  unfold step; rw [hinsn]
+                  simp [hcode, halu]
+                rw [hstep]; rfl
+            | some value =>
+                simp [step, hinsn, hcode, halu,
+                  outcomeClass] at h
+      | jump code dst src imm off useReg =>
+          cases htaken : jumpTaken code (s.regs dst)
+              (if useReg then s.regs src else u64 imm) with
+          | none =>
+              have hstep : step prog s
+                  = .fault (.unsupportedJump code) s := by
+                unfold step; rw [hinsn]; simp [htaken]
+              rw [hstep]; rfl
+          | some taken =>
+              cases taken with
+              | false =>
+                  simp [step, hinsn, htaken,
+                    outcomeClass] at h
+              | true =>
+                  cases hrel : relPc s.pc off with
+                  | none =>
+                      have hstep : step prog s
+                          = .fault .badJump s := by
+                        unfold step; rw [hinsn]
+                        simp [htaken, hrel]
+                      rw [hstep]; rfl
+                  | some target =>
+                      simp [step, hinsn, htaken, hrel,
+                        outcomeClass] at h
+      | load size dst src off =>
+          have hstep : step prog s = loadStep s size dst
+              ((s.regs src : Int) + off).toNat := by
+            unfold step; rw [hinsn]
+          rw [hstep] at h ⊢
+          exact loadStep_pc_of_ne_running h
+      | storeImm size dst off imm =>
+          have hstep : step prog s = storeStep s size
+              ((s.regs dst : Int) + off).toNat
+              (u64 imm) := by
+            unfold step; rw [hinsn]
+          rw [hstep] at h ⊢
+          exact storeStep_pc_of_ne_running h
+      | storeReg size dst src off =>
+          have hstep : step prog s = storeStep s size
+              ((s.regs dst : Int) + off).toNat
+              (s.regs src) := by
+            unfold step; rw [hinsn]
+          rw [hstep] at h ⊢
+          exact storeStep_pc_of_ne_running h
+      | lddw dst imm64 =>
+          simp [step, hinsn, outcomeClass] at h
+      | callImm imm =>
+          cases hsys : prog.syscallAt s.pc with
+          | some sys =>
+              have hstep : step prog s
+                  = syscallStep s sys := by
+                unfold step; rw [hinsn, hsys]
+              rw [hstep] at h ⊢
+              exact syscallStep_pc_of_ne_running h
+          | none =>
+              cases hrel : relPc s.pc imm with
+              | none =>
+                  have hstep : step prog s
+                      = .fault .badJump s := by
+                    unfold step; rw [hinsn]
+                    simp [hsys, hrel]
+                  rw [hstep]; rfl
+              | some target =>
+                  have hstep : step prog s
+                      = callTo s target := by
+                    unfold step; rw [hinsn]
+                    simp [hsys, hrel]
+                  rw [hstep] at h ⊢
+                  exact callTo_pc_of_ne_running h
+      | callx reg =>
+          by_cases h1 : programBase ≤ s.regs reg
+              ∧ s.regs reg
+                < programBase + prog.imageLen
+          · have hstep : step prog s = callTo s
+                ((s.regs reg - programBase
+                  - prog.textOffset) / 8) := by
+              unfold step; rw [hinsn]; simp [h1]
+            rw [hstep] at h ⊢
+            exact callTo_pc_of_ne_running h
+          · by_cases h2 : s.regs reg < prog.textLen
+            · have hstep : step prog s
+                  = callTo s (s.regs reg / 8) := by
+                unfold step; rw [hinsn]; simp [h1, h2]
+              rw [hstep] at h ⊢
+              exact callTo_pc_of_ne_running h
+            · have hstep : step prog s
+                  = .fault (.badCallx (s.regs reg)) s := by
+                unfold step; rw [hinsn]; simp [h1, h2]
+              rw [hstep]; rfl
+
+/-- Fast load step faults in place. -/
+theorem fLoadStep_pc_of_ne_running {s : FState}
+    {size dst addr : Nat}
+    (h : fOutcomeClass (fLoadStep s size dst addr)
+      ≠ .running) :
+    fOutcomeStatePc (fLoadStep s size dst addr)
+      = s.pc := by
+  by_cases hc : accessOk s.regions addr size false
+  · simp [fLoadStep, hc, fOutcomeClass] at h
+  · simp [fLoadStep, hc, fOutcomeStatePc]
+/-- Fast store step faults in place. -/
+theorem fStoreStep_pc_of_ne_running {s : FState}
+    {size addr value : Nat}
+    (h : fOutcomeClass (fStoreStep s size addr value)
+      ≠ .running) :
+    fOutcomeStatePc (fStoreStep s size addr value)
+      = s.pc := by
+  by_cases hc : accessOk s.regions addr size true
+  · simp [fStoreStep, hc, fOutcomeClass] at h
+  · by_cases hc2 : accessOk s.regions addr size false
+    · simp [fStoreStep, hc, hc2, fOutcomeStatePc]
+    · simp [fStoreStep, hc, hc2, fOutcomeStatePc]
+/-- Fast call-depth fault is in place. -/
+theorem fCallTo_pc_of_ne_running {s : FState}
+    {target : Nat}
+    (h : fOutcomeClass (fCallTo s target) ≠ .running) :
+    fOutcomeStatePc (fCallTo s target) = s.pc := by
+  by_cases hc : maxCallDepth ≤ s.stack.length
+  · simp [fCallTo, hc, fOutcomeStatePc]
+  · simp [fCallTo, hc, fOutcomeClass] at h
+/-- Fast syscall step faults in place. -/
+theorem fSyscallStep_pc_of_ne_running {s : FState}
+    {sys : Syscall}
+    (h : fOutcomeClass (fSyscallStep s sys)
+      ≠ .running) :
+    fOutcomeStatePc (fSyscallStep s sys) = s.pc := by
+  cases sys <;> unfold fSyscallStep at h ⊢ <;>
+    simp only [] at h ⊢ <;> (try split) <;>
+    simp_all [fOutcomeStatePc, fOutcomeClass]
+/-- Fast terminal step pc, the `fStep` form of
+    `step_pc_of_ne_running`. -/
+theorem fStep_pc_of_ne_running {fp : FProg} {s : FState}
+    (h : fOutcomeClass (fStep fp s) ≠ .running) :
+    fOutcomeStatePc (fStep fp s) = s.pc := by
+  cases hinsn : fInsnAt fp s.pc with
+  | none =>
+      have hstep : fStep fp s
+          = .fault (.pcOutOfText s.pc) s := by
+        unfold fStep; rw [hinsn]
+      rw [hstep]; rfl
+  | some insn =>
+      cases insn with
+      | unsupported op =>
+          have hstep : fStep fp s
+              = .fault (.unsupportedOpcode op) s := by
+            unfold fStep; rw [hinsn]
+          rw [hstep]; rfl
+      | exit =>
+          cases hstack : s.stack with
+          | nil =>
+              have hstep : fStep fp s
+                  = .halted (fReg s 0) s := by
+                unfold fStep; rw [hinsn, hstack]
+              rw [hstep]; rfl
+          | cons frame rest =>
+              simp [fStep, hinsn, hstack, fOutcomeClass] at h
+      | alu wide code dst src imm useReg =>
+          by_cases hcode : code = 8
+          · simp [fStep, hinsn, hcode, fOutcomeClass] at h
+          · cases halu : aluOp wide code (fReg s dst)
+                (if useReg then fReg s src else u64 imm) with
+            | none =>
+                have hstep : fStep fp s
+                    = .fault (.unsupportedAlu code) s := by
+                  unfold fStep; rw [hinsn]
+                  simp [hcode, halu]
+                rw [hstep]; rfl
+            | some value =>
+                simp [fStep, hinsn, hcode, halu,
+                  fOutcomeClass] at h
+      | jump code dst src imm off useReg =>
+          cases htaken : jumpTaken code (fReg s dst)
+              (if useReg then fReg s src else u64 imm) with
+          | none =>
+              have hstep : fStep fp s
+                  = .fault (.unsupportedJump code) s := by
+                unfold fStep; rw [hinsn]; simp [htaken]
+              rw [hstep]; rfl
+          | some taken =>
+              cases taken with
+              | false =>
+                  simp [fStep, hinsn, htaken,
+                    fOutcomeClass] at h
+              | true =>
+                  cases hrel : relPc s.pc off with
+                  | none =>
+                      have hstep : fStep fp s
+                          = .fault .badJump s := by
+                        unfold fStep; rw [hinsn]
+                        simp [htaken, hrel]
+                      rw [hstep]; rfl
+                  | some target =>
+                      simp [fStep, hinsn, htaken, hrel,
+                        fOutcomeClass] at h
+      | load size dst src off =>
+          have hstep : fStep fp s = fLoadStep s size dst
+              ((fReg s src : Int) + off).toNat := by
+            unfold fStep; rw [hinsn]
+          rw [hstep] at h ⊢
+          exact fLoadStep_pc_of_ne_running h
+      | storeImm size dst off imm =>
+          have hstep : fStep fp s = fStoreStep s size
+              ((fReg s dst : Int) + off).toNat
+              (u64 imm) := by
+            unfold fStep; rw [hinsn]
+          rw [hstep] at h ⊢
+          exact fStoreStep_pc_of_ne_running h
+      | storeReg size dst src off =>
+          have hstep : fStep fp s = fStoreStep s size
+              ((fReg s dst : Int) + off).toNat
+              (fReg s src) := by
+            unfold fStep; rw [hinsn]
+          rw [hstep] at h ⊢
+          exact fStoreStep_pc_of_ne_running h
+      | lddw dst imm64 =>
+          simp [fStep, hinsn, fOutcomeClass] at h
+      | callImm imm =>
+          cases hsys : fSyscallAt fp.syscalls s.pc with
+          | some sys =>
+              have hstep : fStep fp s
+                  = fSyscallStep s sys := by
+                unfold fStep; rw [hinsn, hsys]
+              rw [hstep] at h ⊢
+              exact fSyscallStep_pc_of_ne_running h
+          | none =>
+              cases hrel : relPc s.pc imm with
+              | none =>
+                  have hstep : fStep fp s
+                      = .fault .badJump s := by
+                    unfold fStep; rw [hinsn]
+                    simp [hsys, hrel]
+                  rw [hstep]; rfl
+              | some target =>
+                  have hstep : fStep fp s
+                      = fCallTo s target := by
+                    unfold fStep; rw [hinsn]
+                    simp [hsys, hrel]
+                  rw [hstep] at h ⊢
+                  exact fCallTo_pc_of_ne_running h
+      | callx reg =>
+          by_cases h1 : programBase ≤ fReg s reg
+              ∧ fReg s reg
+                < programBase + fp.imageLen
+          · have hstep : fStep fp s = fCallTo s
+                ((fReg s reg - programBase
+                  - fp.textOffset) / 8) := by
+              unfold fStep; rw [hinsn]; simp [h1]
+            rw [hstep] at h ⊢
+            exact fCallTo_pc_of_ne_running h
+          · by_cases h2 : fReg s reg < fp.textLen
+            · have hstep : fStep fp s
+                  = fCallTo s (fReg s reg / 8) := by
+                unfold fStep; rw [hinsn]; simp [h1, h2]
+              rw [hstep] at h ⊢
+              exact fCallTo_pc_of_ne_running h
+            · have hstep : fStep fp s
+                  = .fault (.badCallx (fReg s reg)) s := by
+                unfold fStep; rw [hinsn]; simp [h1, h2]
+              rw [hstep]; rfl
+
+/-- Trace head: at positive fuel the first trace pc
+    is the entry state's pc. -/
+theorem traceFuel_head? {prog : Prog} {n : Nat}
+    (hn : 0 < n) (s : State) :
+    (traceFuel prog n s).head? = some s.pc := by
+  cases n with
+  | zero => omega
+  | succ n => rw [traceFuel_succ]; rfl
+/-- A still-running outcome at fuel `n` took all
+    `n` steps: its trace has length exactly `n`.
+    The converse is false as stated (a halt or
+    fault on the last fuel step also has trace
+    length `n`); terminal traces are pinned by
+    `traceFuel_getLast?_of_ne_running` instead. -/
+theorem runFuel_running_trace_length {prog : Prog} :
+    ∀ (n : Nat) (s : State),
+      outcomeClass (runFuel prog n s) = .running →
+      (traceFuel prog n s).length = n := by
+  intro n
+  induction n with
+  | zero => intro s _; rfl
+  | succ n ih =>
+      intro s hclass
+      rw [traceFuel_succ]
+      cases hstep : step prog s with
+      | running s' =>
+          have hrun : runFuel prog (n + 1) s
+              = runFuel prog n s' := by
+            show (match step prog s with
+                  | .running t => runFuel prog n t
+                  | o => o) = _
+            rw [hstep]
+          rw [hrun] at hclass
+          simp [ih s' hclass]
+      | halted r s' =>
+          have hrun : runFuel prog (n + 1) s
+              = .halted r s' := by
+            show (match step prog s with
+                  | .running t => runFuel prog n t
+                  | o => o) = _
+            rw [hstep]
+          rw [hrun] at hclass
+          simp [outcomeClass] at hclass
+      | fault f s' =>
+          have hrun : runFuel prog (n + 1) s
+              = .fault f s' := by
+            show (match step prog s with
+                  | .running t => runFuel prog n t
+                  | o => o) = _
+            rw [hstep]
+          rw [hrun] at hclass
+          simp [outcomeClass] at hclass
+/-- Trace last pc: a halted or faulted execution's
+    last trace pc is its outcome pc, the pc of the
+    halting/faulting instruction. -/
+theorem traceFuel_getLast?_of_ne_running
+    {prog : Prog} :
+    ∀ (n : Nat) (s : State),
+      outcomeClass (runFuel prog n s) ≠ .running →
+      (traceFuel prog n s).getLast?
+        = some (outcomeStatePc (runFuel prog n s)) := by
+  intro n
+  induction n with
+  | zero =>
+      intro s hclass
+      simp [runFuel, outcomeClass] at hclass
+  | succ n ih =>
+      intro s hclass
+      rw [traceFuel_succ]
+      cases hstep : step prog s with
+      | running s' =>
+          have hrun : runFuel prog (n + 1) s
+              = runFuel prog n s' := by
+            show (match step prog s with
+                  | .running t => runFuel prog n t
+                  | o => o) = _
+            rw [hstep]
+          rw [hrun] at hclass ⊢
+          rw [List.getLast?_cons, ih s' hclass]
+          rfl
+      | halted r s' =>
+          have hrun : runFuel prog (n + 1) s
+              = .halted r s' := by
+            show (match step prog s with
+                  | .running t => runFuel prog n t
+                  | o => o) = _
+            rw [hstep]
+          have hpc : s'.pc = s.pc := by
+            have h1 := step_pc_of_ne_running
+              (prog := prog) (s := s) (by
+                rw [hstep]; simp [outcomeClass])
+            rw [hstep] at h1
+            exact h1
+          rw [hrun]
+          simp [hpc, outcomeStatePc]
+      | fault f s' =>
+          have hrun : runFuel prog (n + 1) s
+              = .fault f s' := by
+            show (match step prog s with
+                  | .running t => runFuel prog n t
+                  | o => o) = _
+            rw [hstep]
+          have hpc : s'.pc = s.pc := by
+            have h1 := step_pc_of_ne_running
+              (prog := prog) (s := s) (by
+                rw [hstep]; simp [outcomeClass])
+            rw [hstep] at h1
+            exact h1
+          rw [hrun]
+          simp [hpc, outcomeStatePc]
+/-- A trace pc with no instruction is the
+    pcOutOfText fault pc: reaching it ends the
+    execution in that fault, in a state at that pc.
+    This generalizes `guard_mem_trace_fault` from
+    the whole-text guard pc to any program and pc. -/
+theorem mem_traceFuel_none_fault {prog : Prog} :
+    ∀ (n : Nat) (s : State) (pc : Nat),
+      pc ∈ traceFuel prog n s →
+      prog.insnAt pc = none →
+      ∃ s', runFuel prog n s
+          = .fault (.pcOutOfText pc) s'
+        ∧ s'.pc = pc := by
+  intro n
+  induction n with
+  | zero => intro s pc hmem _; simp [traceFuel] at hmem
+  | succ n ih =>
+      intro s pc hmem hnone
+      rw [traceFuel_succ] at hmem
+      cases hstep : step prog s with
+      | running s' =>
+          rw [hstep] at hmem
+          rcases List.mem_cons.mp hmem with heq | htail
+          · exfalso
+            have hfault : step prog s
+                = .fault (.pcOutOfText s.pc) s := by
+              unfold step; rw [← heq, hnone]
+            rw [hstep] at hfault
+            simp at hfault
+          · obtain ⟨s'', hrun, hpc⟩ := ih s' pc htail hnone
+            refine ⟨s'', ?_, hpc⟩
+            show (match step prog s with
+                  | .running t => runFuel prog n t
+                  | o => o) = _
+            rw [hstep]; exact hrun
+      | halted r s' =>
+          rw [hstep] at hmem
+          rcases List.mem_cons.mp hmem with heq | htail
+          · exfalso
+            have hfault : step prog s
+                = .fault (.pcOutOfText s.pc) s := by
+              unfold step; rw [← heq, hnone]
+            rw [hstep] at hfault
+            simp at hfault
+          · cases htail
+      | fault f s' =>
+          rw [hstep] at hmem
+          rcases List.mem_cons.mp hmem with heq | htail
+          · have hfault : step prog s
+                = .fault (.pcOutOfText s.pc) s := by
+              unfold step; rw [← heq, hnone]
+            rw [hstep] at hfault
+            injection hfault with hf hs
+            refine ⟨s', ?_, ?_⟩
+            · show (match step prog s with
+                    | .running t => runFuel prog n t
+                    | o => o) = _
+              rw [hstep]; simp [hf, heq]
+            · rw [hs, heq]
+          · cases htail
+/-- Every trace pc either has an instruction or is
+    the final pcOutOfText fault pc (last in the
+    trace). No other out-of-text pc can occur in
+    a trace, and no pc after a fault occurs. -/
+theorem mem_traceFuel_insn_or_pcOutOfText
+    {prog : Prog} {n : Nat} {s : State} {pc : Nat}
+    (hmem : pc ∈ traceFuel prog n s) :
+    (∃ insn, prog.insnAt pc = some insn)
+      ∨ (∃ s', runFuel prog n s
+            = .fault (.pcOutOfText pc) s'
+          ∧ s'.pc = pc
+          ∧ (traceFuel prog n s).getLast? = some pc) := by
+  cases hinsn : prog.insnAt pc with
+  | some insn => exact Or.inl ⟨insn, rfl⟩
+  | none =>
+      obtain ⟨s', hrun, hpc⟩ :=
+        mem_traceFuel_none_fault n s pc hmem hinsn
+      refine Or.inr ⟨s', hrun, hpc, ?_⟩
+      have hlast := traceFuel_getLast?_of_ne_running
+        n s (by rw [hrun]; simp [outcomeClass])
+      rw [hrun] at hlast
+      simpa [outcomeStatePc, hpc] using hlast
+
+/-- A pcOutOfText step fault identifies its pc:
+    it is the stepping state's pc, the fault state
+    is at that pc, and the program has no
+    instruction there. -/
+theorem step_pcOutOfText {prog : Prog} {s s' : State}
+    {pc : Nat}
+    (hstep : step prog s
+      = .fault (.pcOutOfText pc) s') :
+    pc = s.pc ∧ s'.pc = s.pc
+      ∧ prog.insnAt pc = none := by
+  cases hinsn : prog.insnAt s.pc with
+  | none =>
+      have h1 : step prog s
+          = .fault (.pcOutOfText s.pc) s := by
+        unfold step; rw [hinsn]
+      rw [h1] at hstep
+      injection hstep with hf hs
+      injection hf with hpc
+      exact ⟨hpc.symm, by rw [← hs],
+        by rw [← hpc, hinsn]⟩
+  | some insn =>
+      exfalso
+      cases insn <;>
+        simp [step, hinsn, loadStep, storeStep,
+          syscallStep, callTo] at hstep <;>
+        (try split at hstep) <;> (try split at hstep) <;>
+        (try split at hstep) <;> (try split at hstep) <;>
+        (try split at hstep) <;> (try split at hstep) <;>
+        cases hstep
+/-- A pcOutOfText fault outcome identifies its pc
+    in the trace: fault state at that pc, no
+    instruction there, and that pc occurs in the
+    trace (as its last pc, by
+    `traceFuel_getLast?_of_ne_running`). -/
+theorem runFuel_pcOutOfText_spec {prog : Prog} :
+    ∀ (n : Nat) (s s' : State) (pc : Nat),
+      runFuel prog n s
+        = .fault (.pcOutOfText pc) s' →
+      s'.pc = pc ∧ prog.insnAt pc = none
+        ∧ pc ∈ traceFuel prog n s := by
+  intro n
+  induction n with
+  | zero => intro s s' pc hrun; simp [runFuel] at hrun
+  | succ n ih =>
+      intro s s' pc hrun
+      cases hstep : step prog s with
+      | running t =>
+          have hrun' : runFuel prog n t
+              = .fault (.pcOutOfText pc) s' := by
+            have h1 : runFuel prog (n + 1) s
+                = runFuel prog n t := by
+              show (match step prog s with
+                    | .running u => runFuel prog n u
+                    | o => o) = _
+              rw [hstep]
+            rw [h1] at hrun; exact hrun
+          obtain ⟨hpc, hnone, hmem⟩ := ih t s' pc hrun'
+          refine ⟨hpc, hnone, ?_⟩
+          rw [traceFuel_succ, hstep]
+          exact List.mem_cons_of_mem s.pc hmem
+      | halted r t =>
+          have h1 : runFuel prog (n + 1) s
+              = .halted r t := by
+            show (match step prog s with
+                  | .running u => runFuel prog n u
+                  | o => o) = _
+            rw [hstep]
+          rw [h1] at hrun; simp at hrun
+      | fault f t =>
+          have h1 : runFuel prog (n + 1) s
+              = .fault f t := by
+            show (match step prog s with
+                  | .running u => runFuel prog n u
+                  | o => o) = _
+            rw [hstep]
+          rw [h1] at hrun
+          injection hrun with hf hs
+          subst hf; subst hs
+          obtain ⟨hpc1, hpc2, hnone⟩ :=
+            step_pcOutOfText hstep
+          refine ⟨hpc2.trans hpc1.symm, hnone, ?_⟩
+          rw [traceFuel_succ]
+          simp [hpc1]
+/-- Guard membership equivalence, general form:
+    the execution faults pcOutOfText at `pc` iff
+    `pc` occurs in its trace and has no
+    instruction. For the whole-text guard pc the
+    second condition is automatic, so guard
+    membership in the trace is exactly the guard
+    fault (composed in
+    `serEntry_pc_trace_correspondence`). -/
+theorem runFuel_pcOutOfText_iff {prog : Prog}
+    {n : Nat} {s : State} {pc : Nat} :
+    (∃ s', runFuel prog n s
+        = .fault (.pcOutOfText pc) s')
+      ↔ pc ∈ traceFuel prog n s
+        ∧ prog.insnAt pc = none := by
+  constructor
+  · rintro ⟨s', hrun⟩
+    obtain ⟨-, hnone, hmem⟩ :=
+      runFuel_pcOutOfText_spec n s s' pc hrun
+    exact ⟨hmem, hnone⟩
+  · rintro ⟨hmem, hnone⟩
+    obtain ⟨s', hrun, -⟩ :=
+      mem_traceFuel_none_fault n s pc hmem hnone
+    exact ⟨s', hrun⟩
+/-- Terminal trace stability: once halted or
+    faulted within `m` fuel, extra fuel appends
+    no trace pcs. -/
+theorem traceFuel_append_terminal {prog : Prog} :
+    ∀ (m k : Nat) (s : State),
+      outcomeClass (runFuel prog m s) ≠ .running →
+      traceFuel prog (m + k) s = traceFuel prog m s := by
+  intro m
+  induction m with
+  | zero =>
+      intro k s hclass
+      simp [runFuel, outcomeClass] at hclass
+  | succ m ih =>
+      intro k s hclass
+      cases hstep : step prog s with
+      | running t =>
+          have hrun : runFuel prog (m + 1) s
+              = runFuel prog m t := by
+            show (match step prog s with
+                  | .running u => runFuel prog m u
+                  | o => o) = _
+            rw [hstep]
+          rw [hrun] at hclass
+          have h1 : m + 1 + k = (m + k) + 1 := by omega
+          rw [h1, traceFuel_succ, traceFuel_succ, hstep]
+          simp [ih k t hclass]
+      | halted r t =>
+          have h1 : m + 1 + k = (m + k) + 1 := by omega
+          rw [h1, traceFuel_succ, traceFuel_succ, hstep]
+      | fault f t =>
+          have h1 : m + 1 + k = (m + k) + 1 := by omega
+          rw [h1, traceFuel_succ, traceFuel_succ, hstep]
+/-- Trace prefix monotonicity: the fuel-`m` trace
+    is a prefix of every larger-fuel trace, by
+    checkpoint append while running and by
+    terminal stability after a halt or fault. -/
+theorem traceFuel_prefix_of_le {prog : Prog}
+    {m n : Nat} (hmn : m ≤ n) (s : State) :
+    ∃ suffix, traceFuel prog n s
+      = traceFuel prog m s ++ suffix := by
+  obtain ⟨k, rfl⟩ : ∃ k, n = m + k :=
+    ⟨n - m, by omega⟩
+  cases hrun : runFuel prog m s with
+  | running t =>
+      exact ⟨traceFuel prog k t,
+        traceFuel_append_running prog m k s t hrun⟩
+  | halted r t =>
+      refine ⟨[], ?_⟩
+      rw [traceFuel_append_terminal m k s (by
+        rw [hrun]; simp [outcomeClass])]
+      simp
+  | fault f t =>
+      refine ⟨[], ?_⟩
+      rw [traceFuel_append_terminal m k s (by
+        rw [hrun]; simp [outcomeClass])]
+      simp
+
+/-- Fast trace head at positive fuel is the entry
+    pc. -/
+theorem runFastTraceFuel_head? {fp : FProg} {n : Nat}
+    (hn : 0 < n) (s : FState) :
+    (runFastTraceFuel fp n s).2.head? = some s.pc := by
+  cases n with
+  | zero => omega
+  | succ n =>
+      cases hfstep : fStep fp s <;>
+        simp [runFastTraceFuel, hfstep]
+/-- Fast still-running outcome took all its fuel:
+    trace length equals fuel. -/
+theorem runFastTraceFuel_running_length {fp : FProg} :
+    ∀ (n : Nat) (s : FState),
+      fOutcomeClass (runFastTraceFuel fp n s).1
+        = .running →
+      (runFastTraceFuel fp n s).2.length = n := by
+  intro n
+  induction n with
+  | zero => intro s _; rfl
+  | succ n ih =>
+      intro s hclass
+      cases hfstep : fStep fp s with
+      | running t =>
+          have h1 : runFastTraceFuel fp (n + 1) s
+              = ((runFastTraceFuel fp n t).1,
+                  s.pc :: (runFastTraceFuel fp n t).2) := by
+            simp [runFastTraceFuel, hfstep]
+          rw [h1] at hclass ⊢
+          simp [ih t hclass]
+      | halted r t =>
+          have h1 : (runFastTraceFuel fp (n + 1) s).1
+              = .halted r t := by
+            simp [runFastTraceFuel, hfstep]
+          rw [h1] at hclass
+          simp [fOutcomeClass] at hclass
+      | fault f t =>
+          have h1 : (runFastTraceFuel fp (n + 1) s).1
+              = .fault f t := by
+            simp [runFastTraceFuel, hfstep]
+          rw [h1] at hclass
+          simp [fOutcomeClass] at hclass
+/-- Fast halted/faulted execution's last trace pc
+    is its outcome pc. -/
+theorem runFastTraceFuel_getLast?_of_ne_running
+    {fp : FProg} :
+    ∀ (n : Nat) (s : FState),
+      fOutcomeClass (runFastTraceFuel fp n s).1
+        ≠ .running →
+      (runFastTraceFuel fp n s).2.getLast?
+        = some (fOutcomeStatePc
+            (runFastTraceFuel fp n s).1) := by
+  intro n
+  induction n with
+  | zero =>
+      intro s hclass
+      simp [runFastTraceFuel, fOutcomeClass] at hclass
+  | succ n ih =>
+      intro s hclass
+      cases hfstep : fStep fp s with
+      | running t =>
+          have h1 : runFastTraceFuel fp (n + 1) s
+              = ((runFastTraceFuel fp n t).1,
+                  s.pc :: (runFastTraceFuel fp n t).2) := by
+            simp [runFastTraceFuel, hfstep]
+          rw [h1] at hclass ⊢
+          rw [List.getLast?_cons, ih t hclass]
+          rfl
+      | halted r t =>
+          have h1 : runFastTraceFuel fp (n + 1) s
+              = (.halted r t, [s.pc]) := by
+            simp [runFastTraceFuel, hfstep]
+          have hpc : t.pc = s.pc := by
+            have h2 := fStep_pc_of_ne_running
+              (fp := fp) (s := s) (by
+                rw [hfstep]; simp [fOutcomeClass])
+            rw [hfstep] at h2
+            exact h2
+          rw [h1]
+          simp [hpc, fOutcomeStatePc]
+      | fault f t =>
+          have h1 : runFastTraceFuel fp (n + 1) s
+              = (.fault f t, [s.pc]) := by
+            simp [runFastTraceFuel, hfstep]
+          have hpc : t.pc = s.pc := by
+            have h2 := fStep_pc_of_ne_running
+              (fp := fp) (s := s) (by
+                rw [hfstep]; simp [fOutcomeClass])
+            rw [hfstep] at h2
+            exact h2
+          rw [h1]
+          simp [hpc, fOutcomeStatePc]
+/-- A fast trace pc at or past the slot count is
+    the pcOutOfText fault pc, in a state at that
+    pc. In particular the guard pc `fp.slotCount`
+    can occur in a fast trace only as that fault. -/
+theorem mem_runFastTraceFuel_none_fault {fp : FProg} :
+    ∀ (n : Nat) (s : FState) (pc : Nat),
+      pc ∈ (runFastTraceFuel fp n s).2 →
+      ¬ pc < fp.slotCount →
+      ∃ s', (runFastTraceFuel fp n s).1
+          = .fault (.pcOutOfText pc) s'
+        ∧ s'.pc = pc := by
+  intro n
+  induction n with
+  | zero =>
+      intro s pc hmem _
+      simp [runFastTraceFuel] at hmem
+  | succ n ih =>
+      intro s pc hmem hlt
+      cases hfstep : fStep fp s with
+      | running t =>
+          have h1 : runFastTraceFuel fp (n + 1) s
+              = ((runFastTraceFuel fp n t).1,
+                  s.pc :: (runFastTraceFuel fp n t).2) := by
+            simp [runFastTraceFuel, hfstep]
+          rw [h1] at hmem ⊢
+          rcases List.mem_cons.mp hmem with heq | htail
+          · exfalso
+            have hfault : fStep fp s
+                = .fault (.pcOutOfText s.pc) s := by
+              unfold fStep
+              rw [fInsnAt_none (by omega)]
+            rw [hfstep] at hfault
+            simp at hfault
+          · obtain ⟨s'', hrun, hpc⟩ := ih t pc htail hlt
+            exact ⟨s'', hrun, hpc⟩
+      | halted r t =>
+          have h1 : runFastTraceFuel fp (n + 1) s
+              = (.halted r t, [s.pc]) := by
+            simp [runFastTraceFuel, hfstep]
+          rw [h1] at hmem
+          rcases List.mem_cons.mp hmem with heq | htail
+          · exfalso
+            have hfault : fStep fp s
+                = .fault (.pcOutOfText s.pc) s := by
+              unfold fStep
+              rw [fInsnAt_none (by omega)]
+            rw [hfstep] at hfault
+            simp at hfault
+          · cases htail
+      | fault f t =>
+          have h1 : runFastTraceFuel fp (n + 1) s
+              = (.fault f t, [s.pc]) := by
+            simp [runFastTraceFuel, hfstep]
+          rw [h1] at hmem ⊢
+          rcases List.mem_cons.mp hmem with heq | htail
+          · have hfault : fStep fp s
+                = .fault (.pcOutOfText s.pc) s := by
+              unfold fStep
+              rw [fInsnAt_none (by omega)]
+            rw [hfstep] at hfault
+            injection hfault with hf hs
+            exact ⟨t, by simp [hf, heq],
+              by rw [hs, heq]⟩
+          · cases htail
+/-- Fast trace pc bound: every pc in a fast trace
+    is below the slot count, or is the final
+    pcOutOfText fault pc at or past it. There is
+    no unconditional slot-count bound on trace
+    pcs: a jump or call out of the text puts its
+    target pc in the trace as the fault pc. -/
+theorem mem_runFastTraceFuel_lt_or_pcOutOfText
+    {fp : FProg} {n : Nat} {s : FState} {pc : Nat}
+    (hmem : pc ∈ (runFastTraceFuel fp n s).2) :
+    pc < fp.slotCount
+      ∨ (∃ s', (runFastTraceFuel fp n s).1
+            = .fault (.pcOutOfText pc) s'
+          ∧ s'.pc = pc
+          ∧ (runFastTraceFuel fp n s).2.getLast?
+              = some pc) := by
+  by_cases hlt : pc < fp.slotCount
+  · exact Or.inl hlt
+  · obtain ⟨s', hrun, hpc⟩ :=
+      mem_runFastTraceFuel_none_fault n s pc hmem hlt
+    refine Or.inr ⟨s', hrun, hpc, ?_⟩
+    have hlast :=
+      runFastTraceFuel_getLast?_of_ne_running n s (by
+        rw [hrun]; simp [fOutcomeClass])
+    rw [hrun] at hlast
+    simpa [fOutcomeStatePc, hpc] using hlast
+/-- Related fast/semantics outcomes carry states
+    at the same pc, in all three classes. -/
+theorem absOutcomeSim_outcomePc {o : FOutcome}
+    {a : Outcome} (hsim : AbsOutcomeSim o a) :
+    fOutcomeStatePc o = outcomeStatePc a := by
+  cases o with
+  | running s =>
+      cases a with
+      | running a =>
+          obtain ⟨-, rfl⟩ := hsim; rfl
+      | halted r a => simp [AbsOutcomeSim] at hsim
+      | fault f a => simp [AbsOutcomeSim] at hsim
+  | halted r s =>
+      cases a with
+      | running a => simp [AbsOutcomeSim] at hsim
+      | halted r' a =>
+          obtain ⟨-, rfl⟩ := hsim; rfl
+      | fault f a => simp [AbsOutcomeSim] at hsim
+  | fault f s =>
+      cases a with
+      | running a => simp [AbsOutcomeSim] at hsim
+      | halted r a => simp [AbsOutcomeSim] at hsim
+      | fault f' a =>
+          obtain ⟨-, rfl⟩ := hsim; rfl
+
+/-- Serialized-entry pc correspondence across the
+    fast and whole-program executions at every
+    fuel: identical pc traces, identical outcome
+    pc, head pc is the entry pc at positive fuel,
+    every trace pc is below the slot count or the
+    final pcOutOfText fault pc, guard-pc trace
+    membership is exactly the guard pcOutOfText
+    fault, and a non-fault outcome bounds every
+    trace pc below the slot count. The remaining
+    slice hypothesis is unchanged: this bounds
+    trace pcs against the whole text, it does not
+    show a trace stays in a proper slice, and
+    whole-program equivalence is not proved. -/
+theorem serEntry_pc_trace_correspondence {fp : FProg}
+    {imageLen entryPc : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ ∀ n : Nat,
+          (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).2
+            = traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog)
+          ∧ fOutcomeStatePc
+              (runFastTraceFuel fp n
+                (serFastEntry imageLen entryPc entries ix
+                  prog)).1
+            = outcomeStatePc
+                (runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog))
+          ∧ (0 < n →
+              (runFastTraceFuel fp n
+                  (serFastEntry imageLen entryPc entries
+                    ix prog)).2.head?
+                = some entryPc
+              ∧ (traceFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)).head?
+                = some entryPc)
+          ∧ (∀ pc,
+              pc ∈ (runFastTraceFuel fp n
+                  (serFastEntry imageLen entryPc entries
+                    ix prog)).2 →
+              pc < fp.slotCount
+                ∨ (∃ s',
+                    (runFastTraceFuel fp n
+                        (serFastEntry imageLen entryPc
+                          entries ix prog)).1
+                      = .fault (.pcOutOfText pc) s'
+                    ∧ s'.pc = pc
+                    ∧ (runFastTraceFuel fp n
+                        (serFastEntry imageLen entryPc
+                          entries ix prog)).2.getLast?
+                      = some pc))
+          ∧ (fp.slotCount ∈ traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog)
+              ↔ ∃ s', runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                = .fault (.pcOutOfText fp.slotCount) s')
+          ∧ (outcomeClass
+                (runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog))
+              ≠ .fault →
+              ∀ pc,
+                pc ∈ (runFastTraceFuel fp n
+                    (serFastEntry imageLen entryPc entries
+                      ix prog)).2 →
+                pc < fp.slotCount) := by
+  obtain ⟨hdeser, hcorr⟩ :=
+    serEntry_execution_absSim hbound hWF hcount hix hprog
+  refine ⟨hdeser, fun n => ?_⟩
+  obtain ⟨hsim, htrace⟩ := hcorr n
+  refine ⟨htrace, absOutcomeSim_outcomePc hsim,
+    fun hn => ⟨?_, ?_⟩,
+    fun pc hmem =>
+      mem_runFastTraceFuel_lt_or_pcOutOfText hmem,
+    ?_, ?_⟩
+  · have h := runFastTraceFuel_head? (fp := fp) hn
+      (serFastEntry imageLen entryPc entries ix prog)
+    exact h
+  · have h := traceFuel_head? (prog := absProg fp) hn
+      (serAbsEntry imageLen entryPc entries ix prog)
+    exact h
+  · have hnone : (absProg fp).insnAt fp.slotCount
+        = none := by
+      simp [absProg, fInsnAt]
+    constructor
+    · intro hmem
+      exact (runFuel_pcOutOfText_iff).mpr ⟨hmem, hnone⟩
+    · intro hfault
+      exact ((runFuel_pcOutOfText_iff).mp hfault).1
+  · intro hclass pc hmem
+    rcases mem_runFastTraceFuel_lt_or_pcOutOfText hmem
+      with hlt | ⟨s', hrun, -, -⟩
+    · exact hlt
+    · exfalso
+      apply hclass
+      have hclassEq := absOutcomeSim_class hsim
+      rw [hrun] at hclassEq
+      simp [fOutcomeClass] at hclassEq
+      exact hclassEq.symm
+/-- Whole-text slice pc correspondence with the
+    guard hypothesis discharged by a non-fault
+    outcome: fast, whole-text-slice and
+    whole-program executions share the pc trace
+    and the outcome pc, every trace pc is below
+    the slot count, and the head pc is the entry
+    pc at positive fuel. A faulting execution is
+    covered only under guard avoidance
+    (`serEntry_wholeSlice_outcome_trace_of_guard_not_mem`);
+    equivalence for all inputs is not proved. -/
+theorem serEntry_wholeSlice_pc_of_class_ne_fault
+    {fp : FProg}
+    {imageLen entryPc n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hclass :
+      outcomeClass
+          (runFuel (absProg fp) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog))
+        ≠ .fault) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ (runFastTraceFuel fp n
+            (serFastEntry imageLen entryPc entries ix
+              prog)).2
+          = traceFuel
+              (progOfSlice 0
+                (fpSliceSlots fp 0 (fp.slotCount + 1))
+                fp.syscalls fp.textOffset fp.imageLen
+                fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+      ∧ traceFuel
+              (progOfSlice 0
+                (fpSliceSlots fp 0 (fp.slotCount + 1))
+                fp.syscalls fp.textOffset fp.imageLen
+                fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+          = traceFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+      ∧ fOutcomeStatePc
+            (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+          = outcomeStatePc
+              (runFuel
+                (progOfSlice 0
+                  (fpSliceSlots fp 0 (fp.slotCount + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog))
+      ∧ outcomeStatePc
+              (runFuel
+                (progOfSlice 0
+                  (fpSliceSlots fp 0 (fp.slotCount + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog))
+          = outcomeStatePc
+              (runFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries ix
+                  prog))
+      ∧ (∀ pc,
+          pc ∈ (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).2 →
+          pc < fp.slotCount)
+      ∧ (0 < n →
+          (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).2.head?
+            = some entryPc) := by
+  obtain ⟨hdeser, -, htraceSlice, -⟩ :=
+    serEntry_wholeSlice_outcome_trace_of_class_ne_fault
+      hbound hWF hcount hix hprog hclass
+  obtain ⟨-, hcorr⟩ :=
+    serEntry_pc_trace_correspondence hbound hWF hcount
+      hix hprog
+  obtain ⟨htraceFast, hpcFast, hhead, -, -, hlt⟩ :=
+    hcorr n
+  have hguard : fp.slotCount ∉
+      traceFuel (absProg fp) n
+        (serAbsEntry imageLen entryPc entries ix prog) :=
+    wholeSlice_guard_not_mem_of_class_ne_fault hclass
+  have hagree : AgreeUpTo (absProg fp)
+      (progOfSlice 0
+        (fpSliceSlots fp 0 (fp.slotCount + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) n
+      (serAbsEntry imageLen entryPc entries ix prog) :=
+    (wholeSlice_agreeUpTo_iff_guard_not_mem n _).mpr
+      hguard
+  have houtcome : runFuel (absProg fp) n
+        (serAbsEntry imageLen entryPc entries ix prog)
+      = runFuel
+          (progOfSlice 0
+            (fpSliceSlots fp 0 (fp.slotCount + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) :=
+    runFuel_congr_of_agreeUpTo (p := absProg fp)
+      (q := progOfSlice 0
+        (fpSliceSlots fp 0 (fp.slotCount + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) rfl rfl rfl n _ hagree
+  refine ⟨hdeser, ?_, htraceSlice, ?_, ?_,
+    hlt hclass, fun hn => (hhead hn).1⟩
+  · rw [htraceFast, htraceSlice]
+  · rw [hpcFast, houtcome]
+  · rw [houtcome]
+
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
 -- decide it; they pin the semantics to the interpreter's

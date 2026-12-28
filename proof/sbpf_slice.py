@@ -482,13 +482,13 @@ def axiom_audit(lean_file, namespace, names):
                              timeout=600)
     footprints = {}
     for match in re.finditer(
-            r"'([\w.]+)' depends on axioms: \[([^\]]*)\]",
+            r"'([\w.?]+)' depends on axioms: \[([^\]]*)\]",
             run.stdout):
         footprints[match.group(1).rsplit(".", 1)[-1]] = [
             a.strip() for a in match.group(2).split(",")
             if a.strip()]
     for match in re.finditer(
-            r"'([\w.]+)' does not depend on any axioms",
+            r"'([\w.?]+)' does not depend on any axioms",
             run.stdout):
         footprints[match.group(1).rsplit(".", 1)[-1]] = []
     seen = set()
