@@ -1198,3 +1198,23 @@ build record predates deployment, verified fresh. Outreach: starter
 issues and awesome/Up For Grabs PRs open unclaimed, quantum-escrow
 trial no reply, stars/forks rate-limited.
 750 tests.
+
+## 2026-12-27 iteration 32
+Validator: Token-2022 group/member pointer multisig leg, 56 cases,
+pointer authorities threshold-operable, TokenGroup update authority
+cannot be filled by a multisig in the pinned bytes (one, duplicate,
+member+nonmember, and two members beside unsigned multisig refused
+MissingRequiredSignature, group stuck once rotated there), no
+remove-member instruction exists, refusals unchanged; filtered local
+Surfpool run passed. Bridge: census push over 71 kernel-decided Memo
+executions, 3,339/7,024 instruction starts visited (47.5%),
+conditional jumps 129 both-successors of 629, census monotonicity and
+reachable-site restriction theorems proved in Lean, three new-site
+invalid-UTF-8 executions kernel decided, equivalence not proved,
+unvisited is not unreachable. Receipt: Metaplex Core Candy Machine
+thirty-fifth, ID verified official docs, off-curve PDA authority, no
+verified build record, behavior unchecked, verified fresh. Outreach:
+0 stars, 2 forks, starter issues unclaimed, awesome/Up For Grabs PRs
+open, quantum-escrow trial no reply, georgijecerovic45 fork clean
+(v0 lookup doc only, no token/coin signals, no upstream PR yet).
+765 tests.
