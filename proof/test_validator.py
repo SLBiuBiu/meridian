@@ -702,6 +702,30 @@ extensions are not exercised. Every refusal leaves
 every watched account's bytes and lamports unchanged,
 exact modeled bytes after every case.
 
+Then the Token-2022 CPI-guard freeze/thaw/close leg: a
+176-byte source and spare owned by a 2-of-3 multisig on a
+mint whose freeze authority is a separate key. Freeze and
+thaw land under the lock; frozen-and-locked transfer,
+mint-to, and approve refuse; the guard lock still moves
+while frozen (disable and re-enable both land); owner
+rotation refuses locked at threshold while
+close-authority set lands direct, clearing it takes the
+close authority itself rather than the owner, and the
+owner then re-sets it; closing a
+frozen locked zero account and a drained locked account
+lands direct with rent to a non-owner, threshold forms
+sampled throughout. Outgoing CPI blocking is not
+exercised: the only pinned CPI transfer/close source is
+RecoverNested's nested ATA, whose owner-ATA PDA owner no
+key signs for, so enabling or reallocating its guard
+refuses unchanged; Reallocate instead grows the wallet
+destination ATA from 170 to 175 bytes, the wallet
+guard-locks it, and the RecoverNested CPI into it still
+lands, because the lock guards the source, not the
+destination. Every refusal leaves every watched account's
+bytes and lamports unchanged, exact modeled bytes after
+every case.
+
 Then the Token-2022 group/member multisig leg: one
 mint carries GroupPointer and TokenGroup, two member
 mints carry GroupMemberPointer and TokenGroupMember,
@@ -1737,6 +1761,7 @@ LEG_NAMES = (
     "token_2022_multisig_metadata_pointer",
     "token_2022_multisig_metadata_emit",
     "token_2022_multisig_memo_cpi_guard",
+    "token_2022_multisig_cpi_guard_freeze_close",
     "token_2022_multisig_group_member",
     "token_2022_multisig_transfer_fee_lifecycle",
     "token_2022_multisig_extension_authority_rotation",
@@ -1819,6 +1844,8 @@ LEG_RESULT_VARS = {
         "multisig_metadata_emit",
     "token_2022_multisig_memo_cpi_guard":
         "multisig_memo_cpi_guard",
+    "token_2022_multisig_cpi_guard_freeze_close":
+        "multisig_cpi_guard_freeze_close",
     "token_2022_multisig_group_member":
         "multisig_group_member",
     "token_2022_multisig_transfer_fee_lifecycle":
@@ -19089,6 +19116,815 @@ def _multisig_memo_cpi_guard_leg(url, payer):
     return leg
 
 
+# --- pinned Token-2022 CPI-guard freeze/thaw/close leg ------------
+# The memo/CPI-guard leg above sampled the lock direct on
+# transfer, approve, delegate transfer, burn, and owner
+# rotation, and left freeze/thaw/close under the lock and
+# outgoing CPI blocking unexercised. This leg takes those:
+# a 176-byte source and a 176-byte spare, both owned by a
+# 2-of-3 multisig, on an extension-free mint whose freeze
+# authority is a separate keypair, so the guard lock (owner
+# side) and the freeze state (mint side) are independent
+# controls. Freeze and thaw under the lock, transfer/mint/
+# approve refusals while frozen and locked, guard
+# enable/disable while frozen (both land: the lock moves
+# under a freeze), close-authority set under the lock,
+# clearing it only by the close authority itself and
+# re-setting it by the owner, closing a frozen locked zero account and
+# a drained locked account (rent to a non-owner, direct),
+# and the threshold forms of each multisig-owner action.
+# Outgoing CPI blocking itself still cannot be sampled in
+# this harness: the only pinned program that CPIs a token
+# transfer or close out of an account is the Associated
+# Token program's RecoverNested, and its source is the
+# nested ATA, owned by the owner-ATA PDA -- no key can sign
+# EnableCpiGuard or Reallocate for that owner, and the
+# 170-byte ATA carries no space for the extension anyway,
+# both sampled as refusals. What the CPI shape can show is
+# the other direction: Reallocate (data [29] plus u16
+# extension types) grows the wallet's 170-byte destination
+# ATA to 175 bytes, the wallet guard-locks it, and the
+# RecoverNested transfer/close CPI into it still lands --
+# the lock guards the source account, not the destination.
+# A custom CPI-calling program is not pinned here, so
+# owner-authority transfer/burn/approve/close through CPI
+# out of a locked account remains unexercised, stated
+# plainly rather than inferred from the direct cases.
+CGF_ACCOUNT_LEN = 176
+CGF_DST_LEN = 165
+CGF_ATA_LEN = 170
+CGF_DEST_ATA_LEN_AFTER = 175
+CGF_SRC_AMOUNT = 1_000_000
+CGF_DST_AMOUNT_BEFORE = 7
+CGF_REFUSAL_AMOUNT = 111_111
+CGF_TRANSFER_OUT_AMOUNT = 123_457
+CGF_APPROVED_AMOUNT = 50_000
+CGF_MINT_TO_AMOUNT = 500
+CGF_OWNER_ATA_AMOUNT = 111
+CGF_NESTED_AMOUNT = 424_242
+CGF_DEST_ATA_AMOUNT_BEFORE = 7
+CGF_DEST_TRANSFER_OUT_AMOUNT = 3
+
+
+def reallocate_instruction(account, payer, owner,
+                           signer_accounts,
+                           extension_types,
+                           owner_signer=False):
+    """Reallocate instruction tuple. Pure. Data [29]
+    plus the new extension types as u16 little-endian;
+    accounts are the token account writable, the payer
+    signer writable, the system program, the owner
+    authority, then the multisig signer accounts.
+    owner_signer is the single-key form."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(account, False, True),
+             (payer, True, True),
+             (chain.b58decode(SYSTEM_PROGRAM), False, False),
+             (owner, owner_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([29]) + b"".join(
+                struct.pack("<H", kind)
+                for kind in extension_types))
+
+
+def cpi_guard_freeze_account_bytes(mint, owner, amount,
+                                   state, close_authority,
+                                   guard):
+    """Exact modeled bytes of a 176-byte account. Pure.
+    The 165-byte base account (state 1 initialized or 2
+    frozen, close authority as named), account type 2,
+    then the CpiGuard one-byte bool TLV when guard is
+    not None, zero-padded to 176 bytes."""
+    out = (behavior.encode_account({
+               "initialized": True, "mint": mint,
+               "owner": owner, "amount": amount,
+               "delegate": None, "state": state,
+               "is_native": None, "delegated_amount": 0,
+               "close_authority": close_authority})
+           + bytes([2])
+           + (struct.pack("<HH", 11, 1)
+              + bytes([1 if guard else 0])
+              if guard is not None else b""))
+    return out + bytes(CGF_ACCOUNT_LEN - len(out))
+
+
+def multisig_cpi_guard_freeze_close_cases(addresses):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries member_a..c,
+    mallory, holder, delegate, new_holder, freeze_key,
+    close_key, wallet, payer, multisig, mint, src,
+    spare, dst, owner_mint, owner_ata, nested, and
+    dest_ata. The multisig is already initialized 2-of-3
+    and owns src (funded) and spare (empty); freeze_key
+    is the mint's freeze authority, the payer its mint
+    authority, holder owns dst, and the nested ATA is
+    funded with its destination ATA pre-created, as in
+    the memo/CPI-guard leg. Model is the exact state
+    after the case: amounts and supply, src/spare state
+    and guard flags (None before the first enable writes
+    the TLV), the src close-authority role, closures,
+    how many 176-byte rents mallory has received, and
+    the nested/destination ATA amounts, destination ATA
+    length and guard flag, and wallet rent. Each refusal
+    differs from a succeeding instruction in one respect
+    -- threshold, repetition, signer set, authority
+    account, frozen state, the guard lock, a nonzero
+    balance, account space, or an unsigned PDA owner."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig, mint = addresses["multisig"], addresses["mint"]
+    src, spare, dst = (addresses["src"], addresses["spare"],
+                       addresses["dst"])
+    mallory = addresses["mallory"]
+    delegate = addresses["delegate"]
+    new_holder = addresses["new_holder"]
+    freeze_key = addresses["freeze_key"]
+    close_key = addresses["close_key"]
+    wallet, payer = addresses["wallet"], addresses["payer"]
+    nested, dest_ata = addresses["nested"], addresses["dest_ata"]
+    owner_ata = addresses["owner_ata"]
+    owner_mint = addresses["owner_mint"]
+    token2022 = behavior.TOKEN_2022_PROGRAM_ID
+
+    before = {
+        "src_amount": CGF_SRC_AMOUNT,
+        "dst_amount": CGF_DST_AMOUNT_BEFORE,
+        "supply": (CGF_SRC_AMOUNT + CGF_DST_AMOUNT_BEFORE
+                   + CGF_NESTED_AMOUNT
+                   + CGF_DEST_ATA_AMOUNT_BEFORE),
+        "src_state": 1, "cpi_src": None,
+        "src_close_authority": None, "src_closed": False,
+        "spare_state": 1, "cpi_spare": None,
+        "spare_closed": False, "mallory_rents": 0,
+        "nested_amount": CGF_NESTED_AMOUNT,
+        "dest_ata_amount": CGF_DEST_ATA_AMOUNT_BEFORE,
+        "dest_ata_len": CGF_ATA_LEN, "cpi_dest": None,
+        "nested_closed": False, "wallet_rent": False}
+    guard_src = {**before, "cpi_src": True}
+    frozen = {**guard_src, "src_state": 2}
+    frozen_unlocked = {**frozen, "cpi_src": False}
+    thawed = {**frozen, "src_state": 1}
+    after_out = {
+        **thawed,
+        "src_amount": CGF_SRC_AMOUNT
+        - CGF_TRANSFER_OUT_AMOUNT,
+        "dst_amount": CGF_DST_AMOUNT_BEFORE
+        + CGF_TRANSFER_OUT_AMOUNT}
+    close_set = {**after_out,
+                 "src_close_authority": "close_key"}
+    close_cleared = {**after_out,
+                     "src_close_authority": None}
+    guard_spare = {**close_set, "cpi_spare": True}
+    spare_frozen = {**guard_spare, "spare_state": 2}
+    spare_closed = {**spare_frozen, "spare_closed": True,
+                    "mallory_rents": 1}
+    drained = {
+        **spare_closed, "src_amount": 0,
+        "supply": spare_closed["supply"]
+        - after_out["src_amount"]}
+    src_closed = {**drained, "src_closed": True,
+                  "mallory_rents": 2}
+    dest_reallocated = {**src_closed,
+                        "dest_ata_len":
+                            CGF_DEST_ATA_LEN_AFTER}
+    guard_dest = {**dest_reallocated, "cpi_dest": True}
+    recovered = {
+        **guard_dest, "nested_amount": 0,
+        "dest_ata_amount": CGF_DEST_ATA_AMOUNT_BEFORE
+        + CGF_NESTED_AMOUNT,
+        "nested_closed": True, "wallet_rent": True}
+    dest_out = {
+        **recovered,
+        "dest_ata_amount": recovered["dest_ata_amount"]
+        - CGF_DEST_TRANSFER_OUT_AMOUNT,
+        "dst_amount": recovered["dst_amount"]
+        + CGF_DEST_TRANSFER_OUT_AMOUNT}
+    guard_dest_off = {**dest_out, "cpi_dest": False}
+
+    def guard(account, signer_accounts, enable=True):
+        return cpi_guard_instruction(
+            account, multisig, signer_accounts, enable)
+
+    def freeze(account, authority, thaw=False,
+               signer_accounts=()):
+        return multisig_freeze_instruction(
+            account, mint, authority, list(signer_accounts),
+            token2022, thaw=thaw, authority_signer=True)
+
+    def set_authority(authority_type, new_authority,
+                      signer_accounts):
+        return multisig_set_authority_instruction(
+            src, multisig, signer_accounts, authority_type,
+            new_authority, token2022)
+
+    threshold = "one member is below the 2-of-3 threshold"
+    frozen_reason = ("a frozen account refuses this even "
+                     "guard-locked at threshold")
+    return [
+        ("enable-guard-one-member",
+         guard(src, [(a, True)]),
+         False, threshold, ("member_a",), before),
+        ("enable-guard-duplicate-member",
+         guard(src, [(a, True), (a, True)]),
+         False, "one member listed twice is still one "
+                "distinct member",
+         ("member_a",), before),
+        ("enable-guard-member-and-nonmember",
+         guard(src, [(a, True), (mallory, True)]),
+         False, "a nonmember signature does not count "
+                "toward the threshold",
+         ("member_a", "mallory"), before),
+        ("enable-guard-two-members",
+         guard(src, [(a, True), (b, True)]),
+         True, None, ("member_a", "member_b"), guard_src),
+        ("freeze-by-mallory-under-lock",
+         freeze(src, mallory),
+         False, "the signer is not the mint freeze "
+                "authority",
+         ("mallory",), guard_src),
+        ("freeze-under-lock",
+         freeze(src, freeze_key),
+         True, None, ("freeze_key",), frozen),
+        ("freeze-again-under-lock",
+         freeze(src, freeze_key),
+         False, "the account is already frozen",
+         ("freeze_key",), frozen),
+        ("transfer-out-frozen-locked-two-members",
+         extension_transfer_checked_instruction(
+             src, mint, dst, multisig,
+             [(a, True), (b, True)], CGF_REFUSAL_AMOUNT),
+         False, frozen_reason,
+         ("member_a", "member_b"), frozen),
+        ("mint-to-frozen-locked",
+         (chain.b58decode(token2022),
+          [(mint, False, True), (src, False, True),
+           (payer, True, False)],
+          bytes([7]) + struct.pack("<Q", CGF_MINT_TO_AMOUNT)),
+         False, frozen_reason, (), frozen),
+        ("approve-frozen-locked-two-members",
+         multisig_approve_instruction(
+             src, delegate, multisig, CGF_APPROVED_AMOUNT,
+             token2022,
+             signer_accounts=[(a, True), (b, True)],
+             owner_signer=False),
+         False, frozen_reason,
+         ("member_a", "member_b"), frozen),
+        ("disable-guard-while-frozen-two-members",
+         guard(src, [(b, True), (c, True)], enable=False),
+         True, None, ("member_b", "member_c"),
+         frozen_unlocked),
+        ("enable-guard-while-frozen-two-members",
+         guard(src, [(a, True), (c, True)]),
+         True, None, ("member_a", "member_c"), frozen),
+        ("thaw-by-mallory-under-lock",
+         freeze(src, mallory, thaw=True),
+         False, "the signer is not the mint freeze "
+                "authority",
+         ("mallory",), frozen),
+        ("thaw-under-lock",
+         freeze(src, freeze_key, thaw=True),
+         True, None, ("freeze_key",), thawed),
+        ("thaw-again-under-lock",
+         freeze(src, freeze_key, thaw=True),
+         False, "the account is not frozen",
+         ("freeze_key",), thawed),
+        ("transfer-out-locked-two-members",
+         extension_transfer_checked_instruction(
+             src, mint, dst, multisig,
+             [(b, True), (c, True)],
+             CGF_TRANSFER_OUT_AMOUNT),
+         True, None, ("member_b", "member_c"), after_out),
+        ("rotate-owner-locked-two-members",
+         set_authority(2, new_holder,
+                       [(a, True), (b, True)]),
+         False, "the CPI guard lock refuses owner "
+                "rotation even direct at threshold",
+         ("member_a", "member_b"), after_out),
+        ("set-close-authority-locked-one-member",
+         set_authority(3, close_key, [(c, True)]),
+         False, threshold, ("member_c",), after_out),
+        ("set-close-authority-locked-two-members",
+         set_authority(3, close_key, [(a, True), (c, True)]),
+         True, None, ("member_a", "member_c"), close_set),
+        ("clear-close-authority-by-owner-locked",
+         set_authority(3, None, [(b, True), (c, True)]),
+         False, "once set, only the close authority "
+                "itself can clear it, not the owner",
+         ("member_b", "member_c"), close_set),
+        ("clear-close-authority-by-close-authority-locked",
+         multisig_set_authority_instruction(
+             src, close_key, [], 3, None, token2022,
+             authority_signer=True),
+         True, None, ("close_key",), close_cleared),
+        ("set-close-authority-again-locked-two-members",
+         set_authority(3, close_key, [(a, True), (b, True)]),
+         True, None, ("member_a", "member_b"), close_set),
+        ("enable-guard-spare-two-members",
+         guard(spare, [(a, True), (b, True)]),
+         True, None, ("member_a", "member_b"), guard_spare),
+        ("freeze-spare-under-lock",
+         freeze(spare, freeze_key),
+         True, None, ("freeze_key",), spare_frozen),
+        ("close-spare-frozen-locked-one-member",
+         multisig_close_instruction(
+             spare, mallory, multisig, [(a, True)], token2022),
+         False, threshold, ("member_a",), spare_frozen),
+        ("close-spare-frozen-locked-two-members",
+         multisig_close_instruction(
+             spare, mallory, multisig,
+             [(b, True), (c, True)], token2022),
+         True, None, ("member_b", "member_c"), spare_closed),
+        ("close-spare-again-two-members",
+         multisig_close_instruction(
+             spare, mallory, multisig,
+             [(a, True), (b, True)], token2022),
+         False, "the spare account is already closed",
+         ("member_a", "member_b"), spare_closed),
+        ("close-src-nonzero-by-close-authority",
+         multisig_close_instruction(
+             src, mallory, close_key, [], token2022,
+             authority_signer=True),
+         False, "a nonzero balance refuses close even "
+                "guard-locked",
+         ("close_key",), spare_closed),
+        ("burn-src-locked-two-members",
+         multisig_burn_instruction(
+             src, mint, multisig, [(a, True), (c, True)],
+             after_out["src_amount"], token2022),
+         True, None, ("member_a", "member_c"), drained),
+        ("close-src-zero-by-owner-multisig",
+         multisig_close_instruction(
+             src, mallory, multisig,
+             [(a, True), (b, True)], token2022),
+         False, "a close authority is set, so the owner "
+                "cannot close",
+         ("member_a", "member_b"), drained),
+        ("close-src-zero-by-close-authority-locked",
+         multisig_close_instruction(
+             src, mallory, close_key, [], token2022,
+             authority_signer=True),
+         True, None, ("close_key",), src_closed),
+        ("close-src-again-by-close-authority",
+         multisig_close_instruction(
+             src, mallory, close_key, [], token2022,
+             authority_signer=True),
+         False, "the source account is already closed",
+         ("close_key",), src_closed),
+        ("enable-guard-nested-ata-owner-unsigned",
+         cpi_guard_instruction(
+             nested, owner_ata, [(wallet, True)], True),
+         False, "the nested ATA owner is the owner-ATA "
+                "PDA, which no key signs for, so its "
+                "guard cannot be enabled",
+         ("wallet",), src_closed),
+        ("reallocate-nested-ata-owner-unsigned",
+         reallocate_instruction(
+             nested, payer, owner_ata, [(wallet, True)],
+             [11]),
+         False, "the nested ATA owner is the owner-ATA "
+                "PDA, which no key signs for, so it "
+                "cannot be grown for the extension",
+         ("wallet",), src_closed),
+        ("enable-guard-destination-ata-no-space",
+         cpi_guard_instruction(
+             dest_ata, wallet, [], True,
+             authority_signer=True),
+         False, "the 170-byte ATA carries no space for "
+                "the extension TLV and the enable does "
+                "not reallocate",
+         ("wallet",), src_closed),
+        ("reallocate-destination-ata-wrong-owner",
+         reallocate_instruction(
+             dest_ata, payer, mallory, [], [11],
+             owner_signer=True),
+         False, "the signer is not the account owner",
+         ("mallory",), src_closed),
+        ("reallocate-destination-ata",
+         reallocate_instruction(
+             dest_ata, payer, wallet, [], [11],
+             owner_signer=True),
+         True, None, ("wallet",), dest_reallocated),
+        ("reallocate-destination-ata-again",
+         reallocate_instruction(
+             dest_ata, payer, wallet, [], [11],
+             owner_signer=True),
+         True, None, ("wallet",), dest_reallocated),
+        ("enable-guard-destination-ata-by-mallory",
+         cpi_guard_instruction(
+             dest_ata, mallory, [], True,
+             authority_signer=True),
+         False, "the signer is not the account owner",
+         ("mallory",), dest_reallocated),
+        ("enable-guard-destination-ata",
+         cpi_guard_instruction(
+             dest_ata, wallet, [], True,
+             authority_signer=True),
+         True, None, ("wallet",), guard_dest),
+        ("recover-nested-into-guard-locked-destination",
+         recover_nested_instruction(
+             nested, mint, dest_ata, owner_ata,
+             owner_mint, wallet, token2022),
+         True, None, ("wallet",), recovered),
+        ("recover-nested-again",
+         recover_nested_instruction(
+             nested, mint, dest_ata, owner_ata,
+             owner_mint, wallet, token2022),
+         False, "the nested account is already closed",
+         ("wallet",), recovered),
+        ("transfer-out-of-guard-locked-destination-ata",
+         extension_transfer_checked_instruction(
+             dest_ata, mint, dst, wallet, [],
+             CGF_DEST_TRANSFER_OUT_AMOUNT,
+             authority_signer=True),
+         True, None, ("wallet",), dest_out),
+        ("disable-guard-destination-ata",
+         cpi_guard_instruction(
+             dest_ata, wallet, [], False,
+             authority_signer=True),
+         True, None, ("wallet",), guard_dest_off),
+        ("disable-guard-destination-ata-again",
+         cpi_guard_instruction(
+             dest_ata, wallet, [], False,
+             authority_signer=True),
+         True, None, ("wallet",), guard_dest_off),
+    ]
+
+
+def _multisig_cpi_guard_freeze_close_leg(url, payer):
+    """Token-2022 CpiGuard freeze/thaw/close under a
+    2-of-3 multisig account owner.
+
+    Setup creates and initializes the multisig, the
+    extension-free mint (the validator payer is mint
+    authority, a separate keypair freeze authority), the
+    176-byte multisig-owned source and spare and a
+    165-byte holder destination, a second mint whose ATA
+    owns the nested ATA for the first mint, and the
+    wallet's destination ATA; balances are funded to the
+    modeled amounts. The
+    multisig_cpi_guard_freeze_close_cases sequence then
+    runs as signed transactions with the validator payer
+    as fee payer; bytes and lamports of every watched
+    account are read back after every case and compared
+    to the exact modeled state, refusals included.
+    Genesis preload of the pinned Token-2022 and
+    Associated Token bytes, as in the other legs; not an
+    audit."""
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    ata_key = chain.b58decode(ATA_PROGRAM_ID)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-cpi-guard-freeze-close-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    holder = throwaway("holder")
+    mallory = throwaway("mallory")
+    delegate = throwaway("delegate")
+    new_holder = throwaway("new-holder")
+    freeze_key = throwaway("freeze-key")
+    close_key = throwaway("close-key")
+    wallet = throwaway("wallet")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint", "src", "spare",
+                     "dst", "owner_mint")}
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    spare = account_kps["spare"].pubkey
+    dst = account_kps["dst"].pubkey
+    owner_mint = account_kps["owner_mint"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    owner_ata, _bump = ata_address(
+        wallet.pubkey, owner_mint,
+        behavior.TOKEN_2022_PROGRAM_ID)
+    nested, _bump = ata_address(
+        owner_ata, mint, behavior.TOKEN_2022_PROGRAM_ID)
+    dest_ata, _bump = ata_address(
+        wallet.pubkey, mint, behavior.TOKEN_2022_PROGRAM_ID)
+    addresses = {
+        "multisig": multisig, "mint": mint, "src": src,
+        "spare": spare, "dst": dst, "owner_mint": owner_mint,
+        "owner_ata": owner_ata, "nested": nested,
+        "dest_ata": dest_ata, "holder": holder.pubkey,
+        "mallory": mallory.pubkey,
+        "delegate": delegate.pubkey,
+        "new_holder": new_holder.pubkey,
+        "freeze_key": freeze_key.pubkey,
+        "close_key": close_key.pubkey,
+        "wallet": wallet.pubkey, "payer": payer.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              "src": CGF_ACCOUNT_LEN,
+              "spare": CGF_ACCOUNT_LEN,
+              "dst": CGF_DST_LEN,
+              "owner_mint": behavior.MINT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    ata_rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [CGF_ATA_LEN])
+    dest_ata_rent = _rpc(
+        url, "getMinimumBalanceForRentExemption",
+        [CGF_DEST_ATA_LEN_AFTER])
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, payer.pubkey,
+            freeze_key.pubkey,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-owner-mint", [payer], [
+        initialize_mint2_instruction(
+            owner_mint, behavior.DECIMALS, payer.pubkey,
+            None, behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account, owner in (
+            ("initialize-src", src, multisig),
+            ("initialize-spare", spare, multisig),
+            ("initialize-dst", dst, holder.pubkey)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, owner,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, address, owner, ata_mint in (
+            ("create-owner-ata", owner_ata, wallet.pubkey,
+             owner_mint),
+            ("create-nested-ata", nested, owner_ata, mint),
+            ("create-destination-ata", dest_ata,
+             wallet.pubkey, mint)):
+        send_step(step, [payer], [(
+            ata_key,
+            [(payer.pubkey, True, True),
+             (address, False, True), (owner, False, False),
+             (ata_mint, False, False),
+             (system_key, False, False),
+             (token_key, False, False)],
+            b"\x00")])
+
+    def mint_to(step, mint_pubkey, dest, amount):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint_pubkey, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+
+    mint_to("mint-src", mint, src, CGF_SRC_AMOUNT)
+    mint_to("mint-dst", mint, dst, CGF_DST_AMOUNT_BEFORE)
+    mint_to("mint-owner-ata", owner_mint, owner_ata,
+            CGF_OWNER_ATA_AMOUNT)
+    mint_to("mint-nested", mint, nested, CGF_NESTED_AMOUNT)
+    mint_to("mint-destination-ata", mint, dest_ata,
+            CGF_DEST_ATA_AMOUNT_BEFORE)
+
+    def ata_bytes(ata_mint, owner, amount):
+        return (behavior.encode_account({
+                    "initialized": True, "mint": ata_mint,
+                    "owner": owner, "amount": amount,
+                    "delegate": None, "state": 1,
+                    "is_native": None, "delegated_amount": 0,
+                    "close_authority": None})
+                + bytes([2]) + struct.pack("<HH", 7, 0))
+
+    def dest_ata_bytes(model):
+        out = ata_bytes(mint, wallet.pubkey,
+                        model["dest_ata_amount"])
+        if model["cpi_dest"] is not None:
+            out += (struct.pack("<HH", 11, 1)
+                    + bytes([1 if model["cpi_dest"] else 0]))
+        return out + bytes(model["dest_ata_len"] - len(out))
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": model["supply"],
+                "mint_authority": payer.pubkey,
+                "freeze_authority": freeze_key.pubkey}),
+            "src": None if model["src_closed"] else
+                cpi_guard_freeze_account_bytes(
+                    mint, multisig, model["src_amount"],
+                    model["src_state"],
+                    close_key.pubkey
+                    if model["src_close_authority"]
+                    else None,
+                    model["cpi_src"]),
+            "spare": None if model["spare_closed"] else
+                cpi_guard_freeze_account_bytes(
+                    mint, multisig, 0, model["spare_state"],
+                    None, model["cpi_spare"]),
+            "dst": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": holder.pubkey,
+                "amount": model["dst_amount"],
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None}),
+            "owner_mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": CGF_OWNER_ATA_AMOUNT,
+                "mint_authority": payer.pubkey,
+                "freeze_authority": None}),
+            "owner_ata": ata_bytes(owner_mint, wallet.pubkey,
+                                   CGF_OWNER_ATA_AMOUNT),
+            "nested": None if model["nested_closed"]
+                      else ata_bytes(mint, owner_ata,
+                                     model["nested_amount"]),
+            "dest_ata": dest_ata_bytes(model),
+            "wallet": b"" if model["wallet_rent"] else None,
+            "mallory": b"" if model["mallory_rents"] else None,
+        }
+
+    def modeled_lamports(model):
+        return {**rents,
+                "src": 0 if model["src_closed"]
+                       else rents["src"],
+                "spare": 0 if model["spare_closed"]
+                         else rents["spare"],
+                "owner_ata": ata_rent,
+                "nested": 0 if model["nested_closed"]
+                          else ata_rent,
+                "dest_ata": ata_rent
+                    if model["dest_ata_len"] == CGF_ATA_LEN
+                    else dest_ata_rent,
+                "wallet": ata_rent if model["wallet_rent"]
+                          else 0,
+                "mallory": model["mallory_rents"]
+                    * rents["src"]}
+
+    watched = {"multisig": multisig, "mint": mint, "src": src,
+               "spare": spare, "dst": dst,
+               "owner_mint": owner_mint,
+               "owner_ata": owner_ata, "nested": nested,
+               "dest_ata": dest_ata, "wallet": wallet.pubkey,
+               "mallory": mallory.pubkey}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    cases = multisig_cpi_guard_freeze_close_cases(addresses)
+    pre_model = cases[0][5]
+    signer_kps = {**member_kps, "holder": holder,
+                  "mallory": mallory, "delegate": delegate,
+                  "new_holder": new_holder,
+                  "freeze_key": freeze_key,
+                  "close_key": close_key, "wallet": wallet}
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "instruction_count": 1,
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    leg = {
+        "note": "pinned Token-2022 and Associated Token "
+                "bytes preloaded at their canonical ids, "
+                "as in the token legs; a 176-byte source "
+                "and spare owned by a 2-of-3 multisig "
+                "carry the CpiGuard (type 11) one-byte "
+                "bool TLV, the mint freeze authority a "
+                "separate keypair. Freeze and thaw land "
+                "under the lock, frozen-and-locked "
+                "transfer, mint-to, and approve refuse, "
+                "the guard lock still moves while "
+                "frozen, owner rotation refuses locked "
+                "at threshold while close-authority "
+                "set lands direct, clearing takes the "
+                "close authority itself, and closing "
+                "a frozen locked zero account and a "
+                "drained locked account lands direct "
+                "with rent to a non-owner. Outgoing CPI "
+                "blocking is not exercised: the only "
+                "pinned CPI transfer/close source is "
+                "RecoverNested's nested ATA, whose "
+                "owner-ATA PDA owner no key signs for, "
+                "so enabling or reallocating its guard "
+                "refuses; Reallocate instead grows the "
+                "wallet destination ATA 170 to 175 "
+                "bytes, the wallet guard-locks it, and "
+                "the RecoverNested CPI into it still "
+                "lands, because the lock guards the "
+                "source account, not the destination. "
+                "Other extensions are not exercised; "
+                "not an audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "ata_program_id": ATA_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "spare": chain.b58encode(spare),
+        "dst": chain.b58encode(dst),
+        "freeze_authority": freeze_key.address,
+        "close_authority": close_key.address,
+        "account_len": CGF_ACCOUNT_LEN,
+        "dst_len": CGF_DST_LEN,
+        "ata_len": CGF_ATA_LEN,
+        "dest_ata_len_after": final_model["dest_ata_len"],
+        "src_closed": final_model["src_closed"],
+        "spare_closed": final_model["spare_closed"],
+        "dst_amount_after": final_model["dst_amount"],
+        "supply_after": final_model["supply"],
+        "cpi_dest_after": final_model["cpi_dest"],
+        "dest_tail_hex": (final["dest_ata"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "nested_closed": final_model["nested_closed"],
+        "dest_ata_amount_after":
+            final_model["dest_ata_amount"],
+        "wallet_lamports_after": final["wallet"][0],
+        "mallory_lamports_after": final["mallory"][0],
+        "account_rent_lamports": rents["src"],
+        "ata_rent_lamports": ata_rent,
+        "dest_ata_rent_lamports": dest_ata_rent,
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1]),
+        "dst_decoded": behavior.decode_account(final["dst"][1]),
+        "dest_ata_decoded":
+            behavior.decode_account(final["dest_ata"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
 # --- pinned RecoverNested extension-mint leg ----------------------
 # The RecoverNested legs above run extension-free mints; this
 # leg carries the interaction they cannot express: both mints
@@ -22960,6 +23796,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 multisig_memo_cpi_guard = \
                     _multisig_memo_cpi_guard_leg(url, payer)
                 multisig_memo_cpi_guard["preload"] = preload
+            if "token_2022_multisig_cpi_guard_freeze_close" \
+                    in selected:
+                multisig_cpi_guard_freeze_close = \
+                    _multisig_cpi_guard_freeze_close_leg(
+                        url, payer)
+                multisig_cpi_guard_freeze_close["preload"] = \
+                    preload
             if "token_2022_multisig_group_member" \
                     in selected:
                 multisig_group_member = \
@@ -26945,6 +27788,254 @@ def _multisig_memo_cpi_guard_leg_ok(leg):
             == leg.get("multisig_account"))
 
 
+def _multisig_cpi_guard_freeze_close_leg_ok(leg):
+    """Main-gate shape for the Token-2022 CPI-guard
+    freeze/thaw/close multisig leg. Pure. The
+    multisig-owned source and spare both end closed
+    guard-locked (the spare frozen), mallory holds both
+    176-byte rents, the destination ATA ends reallocated
+    to 175 bytes with its guard disabled after the
+    RecoverNested CPI into it landed, and the nested ATA
+    is closed with its rent in the wallet."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    mint = leg.get("mint_decoded") or {}
+    dst = leg.get("dst_decoded") or {}
+    dest = leg.get("dest_ata_decoded") or {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("ata_program_id") == ATA_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("account_len") == CGF_ACCOUNT_LEN
+        and leg.get("dst_len") == CGF_DST_LEN
+        and leg.get("ata_len") == CGF_ATA_LEN
+        and leg.get("dest_ata_len_after")
+            == CGF_DEST_ATA_LEN_AFTER
+        and leg.get("src_closed")
+        and leg.get("spare_closed")
+        and leg.get("dst_amount_after") == 123467
+        and leg.get("supply_after") == 547713
+        and leg.get("cpi_dest_after") is False
+        and leg.get("dest_tail_hex")
+            == "02070000000b00010000"
+        and leg.get("nested_closed")
+        and leg.get("dest_ata_amount_after") == 424246
+        and isinstance(leg.get("account_rent_lamports"), int)
+        and leg.get("account_rent_lamports") > 0
+        and leg.get("mallory_lamports_after")
+            == 2 * leg.get("account_rent_lamports")
+        and isinstance(leg.get("ata_rent_lamports"), int)
+        and leg.get("wallet_lamports_after")
+            == leg.get("ata_rent_lamports") > 0
+        and isinstance(leg.get("dest_ata_rent_lamports"), int)
+        and leg.get("dest_ata_rent_lamports")
+            > leg.get("ata_rent_lamports")
+        and [c.get("label") for c in cases] == ['enable-guard-one-member',
+             'enable-guard-duplicate-member',
+             'enable-guard-member-and-nonmember',
+             'enable-guard-two-members',
+             'freeze-by-mallory-under-lock',
+             'freeze-under-lock',
+             'freeze-again-under-lock',
+             'transfer-out-frozen-locked-two-members',
+             'mint-to-frozen-locked',
+             'approve-frozen-locked-two-members',
+             'disable-guard-while-frozen-two-members',
+             'enable-guard-while-frozen-two-members',
+             'thaw-by-mallory-under-lock',
+             'thaw-under-lock',
+             'thaw-again-under-lock',
+             'transfer-out-locked-two-members',
+             'rotate-owner-locked-two-members',
+             'set-close-authority-locked-one-member',
+             'set-close-authority-locked-two-members',
+             'clear-close-authority-by-owner-locked',
+             'clear-close-authority-by-close-authority-locked',
+             'set-close-authority-again-locked-two-members',
+             'enable-guard-spare-two-members',
+             'freeze-spare-under-lock',
+             'close-spare-frozen-locked-one-member',
+             'close-spare-frozen-locked-two-members',
+             'close-spare-again-two-members',
+             'close-src-nonzero-by-close-authority',
+             'burn-src-locked-two-members',
+             'close-src-zero-by-owner-multisig',
+             'close-src-zero-by-close-authority-locked',
+             'close-src-again-by-close-authority',
+             'enable-guard-nested-ata-owner-unsigned',
+             'reallocate-nested-ata-owner-unsigned',
+             'enable-guard-destination-ata-no-space',
+             'reallocate-destination-ata-wrong-owner',
+             'reallocate-destination-ata',
+             'reallocate-destination-ata-again',
+             'enable-guard-destination-ata-by-mallory',
+             'enable-guard-destination-ata',
+             'recover-nested-into-guard-locked-destination',
+             'recover-nested-again',
+             'transfer-out-of-guard-locked-destination-ata',
+             'disable-guard-destination-ata',
+             'disable-guard-destination-ata-again']
+        and [c.get("actual_ok") for c in cases] == [False,
+             False,
+             False,
+             True,
+             False,
+             True,
+             False,
+             False,
+             False,
+             False,
+             True,
+             True,
+             False,
+             True,
+             False,
+             True,
+             False,
+             False,
+             True,
+             False,
+             True,
+             True,
+             True,
+             True,
+             False,
+             True,
+             False,
+             False,
+             True,
+             False,
+             True,
+             False,
+             False,
+             False,
+             False,
+             False,
+             True,
+             True,
+             False,
+             True,
+             True,
+             False,
+             True,
+             True,
+             True]
+        and [c.get("error_kind") for c in cases] == ['MissingRequiredSignature',
+             'MissingRequiredSignature',
+             'MissingRequiredSignature',
+             None,
+             'Custom',
+             None,
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             None,
+             None,
+             'Custom',
+             None,
+             'Custom',
+             None,
+             'Custom',
+             'MissingRequiredSignature',
+             None,
+             'Custom',
+             None,
+             None,
+             None,
+             None,
+             'MissingRequiredSignature',
+             None,
+             'IncorrectProgramId',
+             'Custom',
+             None,
+             'Custom',
+             None,
+             'IncorrectProgramId',
+             'MissingRequiredSignature',
+             'MissingRequiredSignature',
+             'InvalidAccountData',
+             'Custom',
+             None,
+             None,
+             'Custom',
+             None,
+             None,
+             'IllegalOwner',
+             None,
+             None,
+             None]
+        and [c.get("signers") for c in cases] == [['member_a'],
+             ['member_a'],
+             ['member_a', 'mallory'],
+             ['member_a', 'member_b'],
+             ['mallory'],
+             ['freeze_key'],
+             ['freeze_key'],
+             ['member_a', 'member_b'],
+             [],
+             ['member_a', 'member_b'],
+             ['member_b', 'member_c'],
+             ['member_a', 'member_c'],
+             ['mallory'],
+             ['freeze_key'],
+             ['freeze_key'],
+             ['member_b', 'member_c'],
+             ['member_a', 'member_b'],
+             ['member_c'],
+             ['member_a', 'member_c'],
+             ['member_b', 'member_c'],
+             ['close_key'],
+             ['member_a', 'member_b'],
+             ['member_a', 'member_b'],
+             ['freeze_key'],
+             ['member_a'],
+             ['member_b', 'member_c'],
+             ['member_a', 'member_b'],
+             ['close_key'],
+             ['member_a', 'member_c'],
+             ['member_a', 'member_b'],
+             ['close_key'],
+             ['close_key'],
+             ['wallet'],
+             ['wallet'],
+             ['wallet'],
+             ['mallory'],
+             ['wallet'],
+             ['wallet'],
+             ['mallory'],
+             ['wallet'],
+             ['wallet'],
+             ['wallet'],
+             ['wallet'],
+             ['wallet'],
+             ['wallet']]
+        and [c.get("instruction_count") for c in cases]
+            == [1] * 45
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 11
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and mint.get("supply") == 547713
+        and mint.get("decimals") == behavior.DECIMALS
+        and mint.get("freeze_authority")
+            == leg.get("freeze_authority")
+        and dst.get("amount") == 123467
+        and dest.get("amount") == 424246
+        and dest.get("owner") not in (None, leg.get("multisig_account")))
+
+
 def _multisig_transfer_fee_lifecycle_leg_ok(leg):
     """Main-gate shape for the Token-2022 transfer-fee
     lifecycle multisig leg. Pure. The 278-byte mint
@@ -28016,6 +29107,11 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_memo_cpi_guard") or {}),
+        "token_2022_multisig_cpi_guard_freeze_close":
+            lambda: _multisig_cpi_guard_freeze_close_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_cpi_guard_freeze_close") or {}),
         "token_2022_multisig_group_member":
             lambda: _multisig_group_member_leg_ok(
                 out.get(
