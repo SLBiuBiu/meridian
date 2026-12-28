@@ -98,6 +98,9 @@ RECEIPTS = {
         "proof/receipts/meteora-damm-v2-2026-12-27.json",
     "metaplex-core":
         "proof/receipts/metaplex-core-2026-12-27.json",
+    "metaplex-core-candy-machine":
+        "proof/receipts/"
+        "metaplex-core-candy-machine-2026-12-27.json",
 }
 
 COLORS = {
