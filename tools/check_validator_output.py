@@ -3112,6 +3112,250 @@ def check_token_2022_multisig_metadata_emit(out):
     ), me
 
 
+
+def check_token_2022_multisig_cpi_guard_freeze_close(out):
+    cg = out["token_2022_multisig_cpi_guard_freeze_close"]
+    assert (
+        cg["preload"] == "agave genesis --bpf-program"
+    ), cg
+    assert cg["all_agree"] and cg["pre_state_match"], cg
+    assert (
+        cg["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        and cg["ata_program_id"] ==
+        "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+    ), cg
+    assert (
+        cg["multisig_len"] == 355 and
+        len(set(cg["members"])) == 3
+    ), cg
+    assert (
+        cg["account_len"] == 176 and cg["dst_len"] == 165
+        and cg["ata_len"] == 170
+        and cg["dest_ata_len_after"] == 175
+    ), cg
+    assert cg["src_closed"] and cg["spare_closed"], cg
+    assert (
+        cg["dst_amount_after"] == 123467
+        and cg["supply_after"] == 547713
+        and cg["dest_ata_amount_after"] == 424246
+    ), cg
+    assert (
+        cg["cpi_dest_after"] is False
+        and cg["dest_tail_hex"] == "02070000000b00010000"
+        and cg["nested_closed"]
+    ), cg
+    assert (
+        cg["mallory_lamports_after"] ==
+        2 * cg["account_rent_lamports"] > 0
+        and cg["wallet_lamports_after"] ==
+        cg["ata_rent_lamports"] > 0
+        and cg["dest_ata_rent_lamports"] >
+        cg["ata_rent_lamports"]
+    ), cg
+    assert (
+        [c["label"] for c in cg["cases"]] ==
+        ['enable-guard-one-member',
+         'enable-guard-duplicate-member',
+         'enable-guard-member-and-nonmember',
+         'enable-guard-two-members',
+         'freeze-by-mallory-under-lock',
+         'freeze-under-lock',
+         'freeze-again-under-lock',
+         'transfer-out-frozen-locked-two-members',
+         'mint-to-frozen-locked',
+         'approve-frozen-locked-two-members',
+         'disable-guard-while-frozen-two-members',
+         'enable-guard-while-frozen-two-members',
+         'thaw-by-mallory-under-lock',
+         'thaw-under-lock',
+         'thaw-again-under-lock',
+         'transfer-out-locked-two-members',
+         'rotate-owner-locked-two-members',
+         'set-close-authority-locked-one-member',
+         'set-close-authority-locked-two-members',
+         'clear-close-authority-by-owner-locked',
+         'clear-close-authority-by-close-authority-locked',
+         'set-close-authority-again-locked-two-members',
+         'enable-guard-spare-two-members',
+         'freeze-spare-under-lock',
+         'close-spare-frozen-locked-one-member',
+         'close-spare-frozen-locked-two-members',
+         'close-spare-again-two-members',
+         'close-src-nonzero-by-close-authority',
+         'burn-src-locked-two-members',
+         'close-src-zero-by-owner-multisig',
+         'close-src-zero-by-close-authority-locked',
+         'close-src-again-by-close-authority',
+         'enable-guard-nested-ata-owner-unsigned',
+         'reallocate-nested-ata-owner-unsigned',
+         'enable-guard-destination-ata-no-space',
+         'reallocate-destination-ata-wrong-owner',
+         'reallocate-destination-ata',
+         'reallocate-destination-ata-again',
+         'enable-guard-destination-ata-by-mallory',
+         'enable-guard-destination-ata',
+         'recover-nested-into-guard-locked-destination',
+         'recover-nested-again',
+         'transfer-out-of-guard-locked-destination-ata',
+         'disable-guard-destination-ata',
+         'disable-guard-destination-ata-again']
+    ), cg
+    assert (
+        [c["actual_ok"] for c in cg["cases"]] ==
+        [False,
+         False,
+         False,
+         True,
+         False,
+         True,
+         False,
+         False,
+         False,
+         False,
+         True,
+         True,
+         False,
+         True,
+         False,
+         True,
+         False,
+         False,
+         True,
+         False,
+         True,
+         True,
+         True,
+         True,
+         False,
+         True,
+         False,
+         False,
+         True,
+         False,
+         True,
+         False,
+         False,
+         False,
+         False,
+         False,
+         True,
+         True,
+         False,
+         True,
+         True,
+         False,
+         True,
+         True,
+         True]
+    ), cg
+    assert (
+        [c["error_kind"] for c in cg["cases"]] ==
+        ['MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         None,
+         'Custom',
+         None,
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         None,
+         None,
+         'Custom',
+         None,
+         'Custom',
+         None,
+         'Custom',
+         'MissingRequiredSignature',
+         None,
+         'Custom',
+         None,
+         None,
+         None,
+         None,
+         'MissingRequiredSignature',
+         None,
+         'IncorrectProgramId',
+         'Custom',
+         None,
+         'Custom',
+         None,
+         'IncorrectProgramId',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'InvalidAccountData',
+         'Custom',
+         None,
+         None,
+         'Custom',
+         None,
+         None,
+         'IllegalOwner',
+         None,
+         None,
+         None]
+    ), cg
+    assert (
+        [c["signers"] for c in cg["cases"]] ==
+        [['member_a'],
+         ['member_a'],
+         ['member_a', 'mallory'],
+         ['member_a', 'member_b'],
+         ['mallory'],
+         ['freeze_key'],
+         ['freeze_key'],
+         ['member_a', 'member_b'],
+         [],
+         ['member_a', 'member_b'],
+         ['member_b', 'member_c'],
+         ['member_a', 'member_c'],
+         ['mallory'],
+         ['freeze_key'],
+         ['freeze_key'],
+         ['member_b', 'member_c'],
+         ['member_a', 'member_b'],
+         ['member_c'],
+         ['member_a', 'member_c'],
+         ['member_b', 'member_c'],
+         ['close_key'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_b'],
+         ['freeze_key'],
+         ['member_a'],
+         ['member_b', 'member_c'],
+         ['member_a', 'member_b'],
+         ['close_key'],
+         ['member_a', 'member_c'],
+         ['member_a', 'member_b'],
+         ['close_key'],
+         ['close_key'],
+         ['wallet'],
+         ['wallet'],
+         ['wallet'],
+         ['mallory'],
+         ['wallet'],
+         ['wallet'],
+         ['mallory'],
+         ['wallet'],
+         ['wallet'],
+         ['wallet'],
+         ['wallet'],
+         ['wallet'],
+         ['wallet']]
+    ), cg
+    assert all(
+        c["state_match"] and c["lamports_match"]
+        for c in cg["cases"]
+    ), cg
+    assert all(
+        c["unchanged"] for c in cg["cases"]
+        if not c["actual_ok"]
+    ), cg
+    assert all(cg["bytes_match"].values()), cg
+    assert len(cg["bytes_match"]) == 11, cg
+
 def check_token_2022_multisig_group_member(out):
     gm = out["token_2022_multisig_group_member"]
     assert (
@@ -4852,6 +5096,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_metadata_emit,
     "token_2022_multisig_memo_cpi_guard":
         check_token_2022_multisig_memo_cpi_guard,
+    "token_2022_multisig_cpi_guard_freeze_close":
+        check_token_2022_multisig_cpi_guard_freeze_close,
     "token_2022_multisig_group_member":
         check_token_2022_multisig_group_member,
     "token_2022_multisig_transfer_fee_lifecycle":

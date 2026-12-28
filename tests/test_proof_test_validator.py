@@ -8532,6 +8532,306 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertFalse(gate(
             {**leg, "dest_ata_amount_after": 424242}))
 
+    def _multisig_cpi_guard_freeze_close_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "delegate",
+                 "new_holder", "freeze_key", "close_key",
+                 "wallet", "payer", "multisig", "mint",
+                 "src", "spare", "dst", "owner_mint",
+                 "owner_ata", "nested", "dest_ata")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=90)}
+
+    def test_multisig_cpi_guard_freeze_close_shapes(self):
+        addresses = \
+            self._multisig_cpi_guard_freeze_close_addresses()
+        cases = test_validator \
+            .multisig_cpi_guard_freeze_close_cases(addresses)
+        self.assertEqual(len(cases), 45)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False,
+            False,
+            False,
+            True,
+            False,
+            True,
+            False,
+            False,
+            False,
+            False,
+            True,
+            True,
+            False,
+            True,
+            False,
+            True,
+            False,
+            False,
+            True,
+            False,
+            True,
+            True,
+            True,
+            True,
+            False,
+            True,
+            False,
+            False,
+            True,
+            False,
+            True,
+            False,
+            False,
+            False,
+            False,
+            False,
+            True,
+            True,
+            False,
+            True,
+            True,
+            False,
+            True,
+            True,
+            True])
+        # Guard lock data [34, 0/1], freeze/thaw [10]/[11]
+        # naming the freeze key, owner rotation type 2
+        # and close-authority type 3 under the lock.
+        self.assertEqual(cases[3][1][2], bytes([34, 0]))
+        self.assertEqual(cases[10][1][2], bytes([34, 1]))
+        self.assertEqual(cases[5][1][2], bytes([10]))
+        self.assertEqual(cases[13][1][2], bytes([11]))
+        self.assertEqual(
+            cases[5][1][1][2][0], addresses["freeze_key"])
+        self.assertEqual(cases[16][1][2][:2], bytes([6, 2]))
+        self.assertEqual(cases[18][1][2][:2], bytes([6, 3]))
+        self.assertEqual(cases[20][1][2], bytes([6, 3, 0]))
+        self.assertEqual(
+            cases[20][1][1][1][0], addresses["close_key"])
+        # CloseAccount [9] with mallory as rent
+        # destination; Reallocate [29] plus the CpiGuard
+        # extension type as u16, payer and system program
+        # before the owner; RecoverNested is the ATA
+        # program's data [2].
+        self.assertEqual(cases[25][1][2], bytes([9]))
+        self.assertEqual(
+            cases[25][1][1][1][0], addresses["mallory"])
+        self.assertEqual(
+            cases[36][1][2], bytes([29, 11, 0]))
+        self.assertEqual(
+            [account for account, _s, _w in cases[36][1][1]],
+            [addresses["dest_ata"], addresses["payer"],
+             chain.b58decode(test_validator.SYSTEM_PROGRAM),
+             addresses["wallet"]])
+        self.assertEqual(
+            cases[32][1][1][0][0], addresses["nested"])
+        self.assertEqual(
+            cases[33][1][2], bytes([29, 11, 0]))
+        self.assertEqual(
+            cases[40][1][0],
+            chain.b58decode(test_validator.ATA_PROGRAM_ID))
+        self.assertEqual(cases[40][1][2], b"\x02")
+        # Refusals leave the model untouched; the guard
+        # moves while frozen, both multisig accounts end
+        # closed locked, and the destination ATA ends
+        # reallocated with its guard off.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        self.assertIs(cases[10][5]["cpi_src"], False)
+        self.assertEqual(cases[10][5]["src_state"], 2)
+        self.assertIs(cases[11][5]["cpi_src"], True)
+        final = cases[-1][5]
+        self.assertTrue(final["src_closed"])
+        self.assertTrue(final["spare_closed"])
+        self.assertEqual(final["dst_amount"], 123467)
+        self.assertEqual(final["supply"], 547713)
+        self.assertEqual(final["dest_ata_amount"], 424246)
+        self.assertEqual(final["dest_ata_len"], 175)
+        self.assertIs(final["cpi_dest"], False)
+        self.assertTrue(final["nested_closed"])
+        self.assertEqual(final["mallory_rents"], 2)
+
+    def test_multisig_cpi_guard_freeze_close_layout(self):
+        addresses = \
+            self._multisig_cpi_guard_freeze_close_addresses()
+        bare = test_validator.cpi_guard_freeze_account_bytes(
+            addresses["mint"], addresses["multisig"], 7, 1,
+            None, None)
+        self.assertEqual(len(bare), 176)
+        self.assertEqual(bare[165], 2)
+        self.assertEqual(bare[166:], bytes(10))
+        locked_frozen = test_validator \
+            .cpi_guard_freeze_account_bytes(
+                addresses["mint"], addresses["multisig"], 0,
+                2, addresses["close_key"], True)
+        # State byte 2 at offset 108, close authority
+        # COption at 129, CpiGuard TLV type 11 in the tail.
+        self.assertEqual(locked_frozen[108], 2)
+        self.assertEqual(
+            struct.unpack_from("<I", locked_frozen, 129),
+            (1,))
+        self.assertEqual(
+            locked_frozen[133:165], addresses["close_key"])
+        self.assertEqual(
+            locked_frozen[165:].hex(),
+            "020b000100010000000000")
+        decoded = behavior.decode_account(locked_frozen)
+        self.assertEqual(decoded["state"], 2)
+        self.assertEqual(
+            decoded["close_authority"],
+            chain.b58encode(addresses["close_key"]))
+
+    def _multisig_cpi_guard_freeze_close_leg(self):
+        cases = test_validator \
+            .multisig_cpi_guard_freeze_close_cases(
+                self._multisig_cpi_guard_freeze_close_addresses())
+        kinds = ['MissingRequiredSignature',
+                 'MissingRequiredSignature',
+                 'MissingRequiredSignature',
+                 None,
+                 'Custom',
+                 None,
+                 'Custom',
+                 'Custom',
+                 'Custom',
+                 'Custom',
+                 None,
+                 None,
+                 'Custom',
+                 None,
+                 'Custom',
+                 None,
+                 'Custom',
+                 'MissingRequiredSignature',
+                 None,
+                 'Custom',
+                 None,
+                 None,
+                 None,
+                 None,
+                 'MissingRequiredSignature',
+                 None,
+                 'IncorrectProgramId',
+                 'Custom',
+                 None,
+                 'Custom',
+                 None,
+                 'IncorrectProgramId',
+                 'MissingRequiredSignature',
+                 'MissingRequiredSignature',
+                 'InvalidAccountData',
+                 'Custom',
+                 None,
+                 None,
+                 'Custom',
+                 None,
+                 None,
+                 'IllegalOwner',
+                 None,
+                 None,
+                 None]
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "ata_program_id": test_validator.ATA_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "multisig_account": "multisig",
+            "mint": "mint",
+            "freeze_authority": "freeze-key",
+            "close_authority": "close-key",
+            "account_len": 176, "dst_len": 165,
+            "ata_len": 170, "dest_ata_len_after": 175,
+            "src_closed": True, "spare_closed": True,
+            "dst_amount_after": 123467,
+            "supply_after": 547713,
+            "cpi_dest_after": False,
+            "dest_tail_hex": "02070000000b00010000",
+            "nested_closed": True,
+            "dest_ata_amount_after": 424246,
+            "wallet_lamports_after": 767350,
+            "mallory_lamports_after": 1565600,
+            "account_rent_lamports": 782800,
+            "ata_rent_lamports": 767350,
+            "dest_ata_rent_lamports": 780225,
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": list(signers),
+                 "instruction_count": 1,
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True}
+                for (label, _ix, ok, _r, signers, _m), kind
+                in zip(cases, kinds, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(11)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "mint_decoded": {
+                "supply": 547713, "decimals": 6,
+                "freeze_authority": "freeze-key"},
+            "dst_decoded": {"amount": 123467},
+            "dest_ata_decoded": {
+                "amount": 424246, "owner": "wallet"}}
+
+    def test_multisig_cpi_guard_freeze_close_gate(self):
+        leg = self._multisig_cpi_guard_freeze_close_leg()
+        gate = test_validator \
+            ._multisig_cpi_guard_freeze_close_leg_ok
+        self.assertTrue(gate(leg))
+        self.assertFalse(gate(
+            {**leg, "token_program_id":
+             behavior.TOKEN_PROGRAM_ID}))
+        self.assertFalse(gate(
+            {**leg, "cpi_dest_after": True}))
+        self.assertFalse(gate(
+            {**leg, "src_closed": False}))
+        self.assertFalse(gate(
+            {**leg, "dest_ata_len_after": 170}))
+
+    def test_multisig_cpi_guard_freeze_close_mutations(self):
+        leg = self._multisig_cpi_guard_freeze_close_leg()
+        gate = test_validator \
+            ._multisig_cpi_guard_freeze_close_leg_ok
+        # A below-threshold enable, a frozen transfer, the
+        # locked owner rotation, the owner clearing the
+        # close authority, a nested-ATA guard enable, or
+        # the second recovery landing each fail.
+        for index in (0, 7, 16, 19, 32, 41):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None}
+                    if i == index else case
+                    for i, case in
+                    enumerate(leg["cases"])]}))
+        # The guard failing to move while frozen, a
+        # refusal that moved state, a tail drift, or a
+        # rent drift each fail.
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "actual_ok": False,
+                 "error_kind": "Custom"}
+                if i == 10 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 0 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg,
+             "dest_tail_hex": "02070000000b00010001"}))
+        self.assertFalse(gate(
+            {**leg, "mallory_lamports_after": 782800}))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32
