@@ -752,10 +752,35 @@ the clear is refused. The token-group interface has no
 remove-member instruction, so members cannot be
 removed and the group size only grows. Every refusal
 leaves every watched account's bytes and lamports
-unchanged, exact modeled bytes after every case. A
-pointer to an account another program owns, a multisig
-mint authority initializing the group or a member, and
-other extensions are not exercised.
+unchanged, exact modeled bytes after every case. Other
+extensions are not exercised.
+
+Then the Token-2022 group/member initialization
+multisig leg: a group mint and a member mint each carry
+their pointer (single-key holder authority, aiming at
+their own mint) with one 2-of-3 multisig as both mints'
+mint authority and the holder as group update
+authority. Initializing TokenGroup or TokenGroupMember
+requires the mint authority account itself to sign, so
+one member, a duplicate, a member plus a nonmember, two
+distinct members, and all three members beside the
+unsigned multisig are all refused
+MissingRequiredSignature on both instructions, and a
+member signing in the mint authority slot is refused as
+the wrong authority. SetAuthority type 0 does validate
+the multisig way, so two members rotate each mint
+authority to the holder, which initializes the group
+and the member and rotates each mint authority back to
+the multisig; the holder then raises max_size, the
+single-key control still working. Updating either
+pointer to a funded system-owned account lands, and
+initializing while the pointer aims there still lands
+on the mint: the pointed-at address and its owner are
+not checked. Updating the pointer back leaves a second
+initialization refused as already initialized. Every
+refusal leaves every watched account's bytes and
+lamports unchanged, exact modeled bytes after every
+case.
 
 Then the Token-2022 transfer-fee lifecycle multisig
 leg: one 2-of-3 multisig is both fee authorities of a
@@ -1763,6 +1788,7 @@ LEG_NAMES = (
     "token_2022_multisig_memo_cpi_guard",
     "token_2022_multisig_cpi_guard_freeze_close",
     "token_2022_multisig_group_member",
+    "token_2022_multisig_group_member_init",
     "token_2022_multisig_transfer_fee_lifecycle",
     "token_2022_multisig_extension_authority_rotation",
     "token_multisig_mint_authority_rotation",
@@ -1848,6 +1874,8 @@ LEG_RESULT_VARS = {
         "multisig_cpi_guard_freeze_close",
     "token_2022_multisig_group_member":
         "multisig_group_member",
+    "token_2022_multisig_group_member_init":
+        "multisig_group_member_init",
     "token_2022_multisig_transfer_fee_lifecycle":
         "multisig_transfer_fee_lifecycle",
     "token_2022_multisig_extension_authority_rotation":
@@ -14514,9 +14542,9 @@ def _multisig_metadata_emit_leg(url, payer):
 # ones above -- so a member, once initialized, cannot be
 # removed and the group size only grows; that absence is
 # labelled here rather than exercised. A pointer to a group
-# or member account another program owns, a multisig mint
-# authority initializing the group or a member, and other
-# extensions are not exercised.
+# or member account another program owns and a multisig
+# mint authority initializing the group or a member are
+# the next leg's; other extensions are not exercised.
 GM_MINT_LEN_BEFORE_GROUP = 234
 GM_GROUP_MINT_LEN_AFTER = 318
 GM_MEMBER_MINT_LEN_AFTER = 310
@@ -14599,17 +14627,21 @@ def update_group_member_pointer_instruction(
 
 def initialize_token_group_instruction(
         group, mint, mint_authority, mint_authority_signer,
-        update_authority, max_size):
+        update_authority, max_size, signer_accounts=()):
     """InitializeGroup tuple. Pure. The
     initialize_token_group discriminator plus the
     update authority as a plain OptionalNonZeroPubkey
     and max_size as u64; accounts are the group
     writable (the mint itself here), the mint, and the
-    mint authority."""
+    mint authority, then any extra signer accounts
+    (the multisig-threshold form beside an unsigned
+    multisig mint authority)."""
     return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
             [(group, False, True),
              (mint, False, False),
-             (mint_authority, mint_authority_signer, False)],
+             (mint_authority, mint_authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
             token_group_discriminator(
                 "initialize_token_group")
             + (update_authority or bytes(32))
@@ -14664,9 +14696,9 @@ def initialize_token_group_member_instruction(
     the member writable (the member mint itself here),
     the member mint, the member mint authority, the
     group writable, the group update authority, then
-    the multisig signer accounts for the group update
-    authority. group_authority_signer is the
-    single-key form."""
+    any extra signer accounts (beside an unsigned
+    multisig in either authority slot).
+    group_authority_signer is the single-key form."""
     return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
             [(member, False, True),
              (member_mint, False, False),
@@ -15536,10 +15568,11 @@ def _multisig_group_member_leg(url, payer):
                 "remove-member instruction, so members "
                 "cannot be removed and the size only "
                 "grows. A pointer to an account another "
-                "program owns, a multisig mint authority "
-                "initializing the group or a member, "
-                "and other extensions are not "
-                "exercised; not an audit",
+                "program owns and a multisig mint "
+                "authority initializing the group or a "
+                "member are the next leg's; other "
+                "extensions are not exercised; not an "
+                "audit",
         "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
         "multisig_len": MULTISIG_LEN,
         "members": [chain.b58encode(m) for m in members],
@@ -15636,6 +15669,666 @@ def _multisig_group_member_leg(url, payer):
     leg["all_agree"] = bool(
         all(s["err"] is None for s in setup)
         and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
+# --- pinned Token-2022 group/member init multisig leg ----------
+# The group/member leg above left one remainder: its mints'
+# mint authority was the payer, so a multisig mint authority
+# initializing TokenGroup or TokenGroupMember was not
+# exercised (the metadata leg pinned the same shape for
+# TokenMetadata: MissingRequiredSignature at any member
+# count). This leg maps it for the token-group interface.
+# One group mint carries GroupPointer and one member mint
+# GroupMemberPointer, each pointer authority the single-key
+# holder aiming at its own mint, and one 2-of-3 multisig is
+# both mints' mint authority; the group update authority
+# named at initialization is the holder, the single-key
+# control. Account order and discriminants are the
+# token-group interface's, as in the leg above (checked
+# against its source, not guessed): InitializeGroup reads
+# group writable, mint, mint authority; InitializeMember
+# reads member writable, member mint, member mint
+# authority, group writable, group update authority. The
+# threshold form lists the member signer accounts after
+# those accounts, beside the unsigned multisig in the mint
+# authority slot. The pinned processor requires the mint
+# authority account itself to sign on both instructions,
+# so one member, a duplicate, a member plus a nonmember,
+# two distinct members, and all three members beside the
+# unsigned multisig are all refused
+# MissingRequiredSignature, and a member (or a nonmember)
+# signing in the mint authority slot is refused as the
+# wrong authority: a multisig mint authority cannot
+# initialize the group or a member directly. Neither mint
+# is stuck, though: SetAuthority type 0 does validate the
+# multisig way, so two distinct members rotate each mint
+# authority to the holder, the holder initializes the
+# group and then the member (signing as group update
+# authority too), and the holder rotates each mint
+# authority back to the multisig. Between the rotation and
+# each initialization, the pointer is updated to an
+# account the system program owns (funded, zero data):
+# updating the pointer there lands, and initializing
+# while the pointer aims at that foreign-owned account
+# still lands on the mint -- the pinned processor does
+# not check the pointed-at address against the group or
+# member account, nor the target's owner. Updating the
+# pointer back to the mint then leaves a second
+# initialization refused as already initialized. The
+# group ends size 1 of max_size 3
+# (raised by the holder after the member lands, the
+# single-key control still working), member number 1,
+# both mint authorities the multisig again. Every refusal
+# leaves every watched account's bytes and lamports
+# unchanged, exact modeled bytes after every case. A
+# multisig group update authority is the leg above's, not
+# repeated; other extensions are not exercised.
+GMI_MAX_SIZE_BEFORE = 2
+GMI_MAX_SIZE_AFTER = 3
+
+
+def multisig_group_member_init_cases(addresses):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries member_a..c,
+    mallory, holder, multisig, group_mint, member_mint,
+    and external. The multisig is already initialized
+    2-of-3 and is both mints' mint authority; each
+    pointer authority is the holder, each pointer aims
+    at its own mint, the external account is funded and
+    system-owned, and no TokenGroup or TokenGroupMember
+    exists yet. Model is the exact state after the case:
+    each mint authority as a role, each pointed-at
+    address as a role, the group (None before
+    initialization, else its update-authority role,
+    size, and max_size), and the member (None before
+    initialization, else its member_number). Each
+    refusal differs from a succeeding instruction in
+    one respect -- signer set, repetition, the
+    authority account, the authority not signing
+    itself, or the extension already being initialized
+    after the foreign-owned pointer detour. The holder
+    signs as group update
+    authority on every InitializeMember case, so the
+    member mint authority is the only variable there.
+    """
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig = addresses["multisig"]
+    group_mint = addresses["group_mint"]
+    member_mint = addresses["member_mint"]
+    external = addresses["external"]
+    holder, mallory = addresses["holder"], addresses["mallory"]
+
+    def group(size, max_size):
+        return {"update_authority": "holder",
+                "size": size, "max_size": max_size}
+
+    def state(group_mint_authority="multisig",
+              group_address="group_mint", group_value=None,
+              member_mint_authority="multisig",
+              member_address="member_mint",
+              member_value=None):
+        return {
+            "group_mint_authority": group_mint_authority,
+            "group_address": group_address,
+            "group": group_value,
+            "member_mint_authority": member_mint_authority,
+            "member_address": member_address,
+            "member": member_value}
+
+    before = state()
+    group_rotated = state(group_mint_authority="holder")
+    group_pointed_out = state(
+        group_mint_authority="holder",
+        group_address="external")
+    group_live_foreign = state(
+        group_mint_authority="holder",
+        group_address="external",
+        group_value=group(0, GMI_MAX_SIZE_BEFORE))
+    group_live = state(
+        group_mint_authority="holder",
+        group_value=group(0, GMI_MAX_SIZE_BEFORE))
+    group_back = state(
+        group_value=group(0, GMI_MAX_SIZE_BEFORE))
+    member_rotated = state(
+        group_value=group(0, GMI_MAX_SIZE_BEFORE),
+        member_mint_authority="holder")
+    member_pointed_out = state(
+        group_value=group(0, GMI_MAX_SIZE_BEFORE),
+        member_mint_authority="holder",
+        member_address="external")
+    member_live_foreign = state(
+        group_value=group(1, GMI_MAX_SIZE_BEFORE),
+        member_mint_authority="holder",
+        member_address="external",
+        member_value={"member_number": 1})
+    member_live = state(
+        group_value=group(1, GMI_MAX_SIZE_BEFORE),
+        member_mint_authority="holder",
+        member_value={"member_number": 1})
+    member_back = state(
+        group_value=group(1, GMI_MAX_SIZE_BEFORE),
+        member_value={"member_number": 1})
+    raised = state(
+        group_value=group(1, GMI_MAX_SIZE_AFTER),
+        member_value={"member_number": 1})
+
+    def signers(*pubkeys):
+        return [(pubkey, True) for pubkey in pubkeys]
+
+    def init_group(authority, signer, signer_accounts=()):
+        return initialize_token_group_instruction(
+            group_mint, group_mint, authority, signer,
+            holder, GMI_MAX_SIZE_BEFORE,
+            signer_accounts=signer_accounts)
+
+    def init_member(authority, signer, signer_accounts=()):
+        return initialize_token_group_member_instruction(
+            member_mint, member_mint, authority, signer,
+            group_mint, holder, signer_accounts,
+            group_authority_signer=True)
+
+    def rotate(mint, authority, signer_accounts,
+               new_authority, authority_signer=False):
+        return multisig_set_authority_instruction(
+            mint, authority, signer_accounts, 0,
+            new_authority,
+            behavior.TOKEN_2022_PROGRAM_ID,
+            authority_signer=authority_signer)
+
+    unsigned = ("the mint authority account itself must "
+                "sign; members beside the unsigned "
+                "multisig do not count")
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    return [
+        ("initialize-group-one-member",
+         init_group(multisig, False, signers(a)), False,
+         unsigned, ("member_a",), before),
+        ("initialize-group-duplicate-member",
+         init_group(multisig, False, signers(a, a)), False,
+         duplicate + "; " + unsigned, ("member_a",),
+         before),
+        ("initialize-group-member-and-nonmember",
+         init_group(multisig, False, signers(a, mallory)),
+         False, nonmember + "; " + unsigned,
+         ("member_a", "mallory"), before),
+        ("initialize-group-two-members-unsigned-multisig",
+         init_group(multisig, False, signers(a, b)), False,
+         "two distinct members meet the threshold, but "
+         + unsigned, ("member_a", "member_b"), before),
+        ("initialize-group-three-members-unsigned-multisig",
+         init_group(multisig, False, signers(a, b, c)),
+         False,
+         "all three members signing still does not "
+         "substitute: " + unsigned,
+         ("member_a", "member_b", "member_c"), before),
+        ("initialize-group-member-as-mint-authority",
+         init_group(a, True), False,
+         "a member is not the mint authority account",
+         ("member_a",), before),
+        ("initialize-group-wrong-mint-authority",
+         init_group(mallory, True), False,
+         "the signer is not the mint authority",
+         ("mallory",), before),
+        ("rotate-group-mint-authority-one-member",
+         rotate(group_mint, multisig, signers(c), holder),
+         False, threshold, ("member_c",), before),
+        ("rotate-group-mint-authority-duplicate-member",
+         rotate(group_mint, multisig, signers(c, c),
+                holder),
+         False, duplicate, ("member_c",), before),
+        ("rotate-group-mint-authority-member-and-nonmember",
+         rotate(group_mint, multisig, signers(c, mallory),
+                holder),
+         False, nonmember, ("member_c", "mallory"), before),
+        ("rotate-group-mint-authority-two-members",
+         rotate(group_mint, multisig, signers(b, c),
+                holder),
+         True, None, ("member_b", "member_c"),
+         group_rotated),
+        ("initialize-group-by-former-multisig-two-members",
+         init_group(multisig, False, signers(a, b)), False,
+         "the multisig is no longer the mint authority, "
+         "and " + unsigned, ("member_a", "member_b"),
+         group_rotated),
+        ("update-group-pointer-to-foreign-owned",
+         update_group_pointer_instruction(
+             group_mint, holder, (), external,
+             authority_signer=True),
+         True, None, ("holder",), group_pointed_out),
+        ("initialize-group-pointer-foreign-owned",
+         init_group(holder, True), True, None,
+         ("holder",), group_live_foreign),
+        ("update-group-pointer-back",
+         update_group_pointer_instruction(
+             group_mint, holder, (), group_mint,
+             authority_signer=True),
+         True, None, ("holder",), group_live),
+        ("reinitialize-group-by-holder",
+         init_group(holder, True), False,
+         "the token group is already initialized",
+         ("holder",), group_live),
+        ("rotate-group-mint-authority-back-to-multisig",
+         rotate(group_mint, holder, (), multisig,
+                authority_signer=True),
+         True, None, ("holder",), group_back),
+        ("initialize-member-one-member",
+         init_member(multisig, False, signers(a)), False,
+         unsigned, ("holder", "member_a"), group_back),
+        ("initialize-member-duplicate-member",
+         init_member(multisig, False, signers(a, a)),
+         False, duplicate + "; " + unsigned,
+         ("holder", "member_a"), group_back),
+        ("initialize-member-member-and-nonmember",
+         init_member(multisig, False, signers(a, mallory)),
+         False, nonmember + "; " + unsigned,
+         ("holder", "member_a", "mallory"), group_back),
+        ("initialize-member-two-members-unsigned-multisig",
+         init_member(multisig, False, signers(a, b)),
+         False,
+         "two distinct members meet the threshold, but "
+         + unsigned, ("holder", "member_a", "member_b"),
+         group_back),
+        ("initialize-member-three-members-unsigned-multisig",
+         init_member(multisig, False, signers(a, b, c)),
+         False,
+         "all three members signing still does not "
+         "substitute: " + unsigned,
+         ("holder", "member_a", "member_b", "member_c"),
+         group_back),
+        ("initialize-member-member-as-mint-authority",
+         init_member(a, True), False,
+         "a member is not the mint authority account",
+         ("holder", "member_a"), group_back),
+        ("initialize-member-wrong-mint-authority",
+         init_member(mallory, True), False,
+         "the signer is not the mint authority",
+         ("holder", "mallory"), group_back),
+        ("rotate-member-mint-authority-one-member",
+         rotate(member_mint, multisig, signers(c), holder),
+         False, threshold, ("member_c",), group_back),
+        ("rotate-member-mint-authority-duplicate-member",
+         rotate(member_mint, multisig, signers(c, c),
+                holder),
+         False, duplicate, ("member_c",), group_back),
+        ("rotate-member-mint-authority-member-and-nonmember",
+         rotate(member_mint, multisig, signers(c, mallory),
+                holder),
+         False, nonmember, ("member_c", "mallory"),
+         group_back),
+        ("rotate-member-mint-authority-two-members",
+         rotate(member_mint, multisig, signers(a, c),
+                holder),
+         True, None, ("member_a", "member_c"),
+         member_rotated),
+        ("initialize-member-by-former-multisig-two-members",
+         init_member(multisig, False, signers(a, b)),
+         False,
+         "the multisig is no longer the mint authority, "
+         "and " + unsigned,
+         ("holder", "member_a", "member_b"),
+         member_rotated),
+        ("update-member-pointer-to-foreign-owned",
+         update_group_member_pointer_instruction(
+             member_mint, holder, (), external,
+             authority_signer=True),
+         True, None, ("holder",), member_pointed_out),
+        ("initialize-member-pointer-foreign-owned",
+         init_member(holder, True), True, None,
+         ("holder",), member_live_foreign),
+        ("update-member-pointer-back",
+         update_group_member_pointer_instruction(
+             member_mint, holder, (), member_mint,
+             authority_signer=True),
+         True, None, ("holder",), member_live),
+        ("reinitialize-member-by-holder",
+         init_member(holder, True), False,
+         "the token group member is already initialized",
+         ("holder",), member_live),
+        ("rotate-member-mint-authority-back-to-multisig",
+         rotate(member_mint, holder, (), multisig,
+                authority_signer=True),
+         True, None, ("holder",), member_back),
+        ("update-group-max-size-by-holder",
+         update_token_group_max_size_instruction(
+             group_mint, holder, (), GMI_MAX_SIZE_AFTER,
+             authority_signer=True),
+         True, None, ("holder",), raised),
+    ]
+
+
+def _multisig_group_member_init_leg(url, payer):
+    """Token-2022 TokenGroup and TokenGroupMember
+    initialization under a multisig mint authority.
+
+    Setup creates and initializes the 2-of-3 multisig,
+    creates the two 234-byte mints funded with the
+    rent-exempt lamports for their final sizes,
+    initializes each pointer naming the holder as
+    authority and its own mint as the pointed-at
+    address before InitializeMint2 naming the multisig
+    as mint authority (no freeze authority), and funds
+    the external account so the system program owns it
+    with zero data. The
+    multisig_group_member_init_cases sequence then runs
+    as signed transactions with the validator payer as
+    fee payer; bytes and lamports of the multisig, both
+    mints, and the external account are read back after
+    every case and compared to the exact modeled state,
+    refusals included. Genesis preload of the pinned
+    Token-2022 bytes, as in the other legs; not an
+    audit."""
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-group-member-init-"
+            f"{name}".encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    holder = throwaway("holder")
+    mallory = throwaway("mallory")
+    external = throwaway("external")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "group_mint",
+                     "member_mint")}
+    multisig = account_kps["multisig"].pubkey
+    group_mint = account_kps["group_mint"].pubkey
+    member_mint = account_kps["member_mint"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    addresses = {
+        "multisig": multisig, "group_mint": group_mint,
+        "member_mint": member_mint,
+        "external": external.pubkey,
+        "holder": holder.pubkey,
+        "mallory": mallory.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    role_pubkeys = {**addresses, None: None}
+
+    def modeled_group_mint(model):
+        group = model["group"]
+        return group_mint_bytes(
+            role_pubkeys[model["group_mint_authority"]],
+            group_mint, holder.pubkey,
+            role_pubkeys[model["group_address"]],
+            None if group is None else {
+                **group,
+                "update_authority": role_pubkeys[
+                    group["update_authority"]]})
+
+    def modeled_member_mint(model):
+        return member_mint_bytes(
+            role_pubkeys[model["member_mint_authority"]],
+            member_mint, group_mint, holder.pubkey,
+            role_pubkeys[model["member_address"]],
+            model["member"])
+
+    cases = multisig_group_member_init_cases(addresses)
+    pre_model = cases[0][5]
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    multisig_rent = _rpc(
+        url, "getMinimumBalanceForRentExemption",
+        [MULTISIG_LEN])
+    group_lamports = _rpc(
+        url, "getMinimumBalanceForRentExemption",
+        [GM_GROUP_MINT_LEN_AFTER])
+    member_lamports = _rpc(
+        url, "getMinimumBalanceForRentExemption",
+        [GM_MEMBER_MINT_LEN_AFTER])
+    external_lamports = _rpc(
+        url, "getMinimumBalanceForRentExemption", [0])
+    for role, space, lamports in (
+            ("multisig", MULTISIG_LEN, multisig_rent),
+            ("group_mint", GM_MINT_LEN_BEFORE_GROUP,
+             group_lamports),
+            ("member_mint", GM_MINT_LEN_BEFORE_GROUP,
+             member_lamports)):
+        kp = account_kps[role]
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, lamports, space)
+            + token_key)])
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-group-pointer", [payer], [
+        initialize_group_pointer_instruction(
+            group_mint, holder.pubkey, group_mint)])
+    send_step("initialize-group-mint", [payer], [
+        initialize_mint2_instruction(
+            group_mint, behavior.DECIMALS, multisig,
+            None, behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-member-pointer", [payer], [
+        initialize_group_member_pointer_instruction(
+            member_mint, holder.pubkey, member_mint)])
+    send_step("initialize-member-mint", [payer], [
+        initialize_mint2_instruction(
+            member_mint, behavior.DECIMALS, multisig,
+            None, behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("fund-external", [payer], [(
+        system_key,
+        [(payer.pubkey, True, True),
+         (external.pubkey, False, True)],
+        struct.pack("<IQ", 2, external_lamports))])
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "group_mint": modeled_group_mint(model),
+            "member_mint": modeled_member_mint(model),
+            "external": b"",
+        }
+
+    def modeled_lamports(model):
+        return {"multisig": multisig_rent,
+                "group_mint": group_lamports,
+                "member_mint": member_lamports,
+                "external": external_lamports}
+
+    watched = {"multisig": multisig,
+               "group_mint": group_mint,
+               "member_mint": member_mint,
+               "external": external.pubkey}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    signer_kps = {**member_kps, "holder": holder,
+                  "mallory": mallory}
+    previous = snapshot()
+    external_owner = _read_account_full(
+        url, external.pubkey)[1]
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "group_mint_len": len(expected["group_mint"]),
+            "member_mint_len":
+                len(expected["member_mint"]),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    group_decoded = group_mint_decode(
+        final["group_mint"][1]) or {}
+    group = group_decoded.get("group") or {}
+    member_decoded = member_mint_decode(
+        final["member_mint"][1]) or {}
+    member = member_decoded.get("member") or {}
+
+    def b58_or_none(pubkey):
+        return (None if pubkey is None
+                else chain.b58encode(pubkey))
+
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at its "
+                "canonical id, as in the token legs; one "
+                "group mint carries GroupPointer and "
+                "TokenGroup and one member mint "
+                "GroupMemberPointer and "
+                "TokenGroupMember, each pointer "
+                "authority the single-key holder aiming "
+                "at its own mint, with one 2-of-3 "
+                "multisig as both mints' mint "
+                "authority and the holder as group "
+                "update authority. Initializing the "
+                "group or the member requires the mint "
+                "authority account itself to sign, so "
+                "one member, a duplicate, a member "
+                "plus a nonmember, two distinct "
+                "members, and all three members beside "
+                "the unsigned multisig are all refused "
+                "on both instructions, and a member "
+                "signing in the mint authority slot is "
+                "refused as the wrong authority. "
+                "SetAuthority type 0 does validate the "
+                "multisig way, so two members rotate "
+                "each mint authority to the holder, "
+                "which initializes the group and the "
+                "member and rotates each mint "
+                "authority back to the multisig. "
+                "Updating either pointer to a funded "
+                "system-owned account lands, and "
+                "initializing while the pointer aims "
+                "there still lands on the mint: the "
+                "pointed-at address and its owner are "
+                "not checked. Updating the pointer "
+                "back then leaves a second "
+                "initialization refused as already "
+                "initialized. A multisig group "
+                "update authority is the group/member "
+                "leg's, not repeated, and other "
+                "extensions are not exercised; not an "
+                "audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "group_mint": chain.b58encode(group_mint),
+        "member_mint": chain.b58encode(member_mint),
+        "holder_address": holder.address,
+        "mint_len_before_group": GM_MINT_LEN_BEFORE_GROUP,
+        "group_mint_len_after":
+            len(final["group_mint"][1] or b""),
+        "member_mint_len_after":
+            len(final["member_mint"][1] or b""),
+        "group_mint_lamports": group_lamports,
+        "member_mint_lamports": member_lamports,
+        "external_address": external.address,
+        "external_owner": external_owner,
+        "external_lamports": external_lamports,
+        "group_mint_authority_after":
+            (behavior.decode_mint(final["group_mint"][1])
+             or {}).get("mint_authority"),
+        "member_mint_authority_after":
+            (behavior.decode_mint(final["member_mint"][1])
+             or {}).get("mint_authority"),
+        "group_pointer_authority_after": b58_or_none(
+            group_decoded.get("pointer_authority")),
+        "group_address_after": b58_or_none(
+            group_decoded.get("group_address")),
+        "group_update_authority_after": b58_or_none(
+            group.get("update_authority")),
+        "group_size_after": group.get("size"),
+        "group_max_size_after": group.get("max_size"),
+        "member_pointer_authority_after": b58_or_none(
+            member_decoded.get("pointer_authority")),
+        "member_address_after": b58_or_none(
+            member_decoded.get("member_address")),
+        "member_number_after": member.get("member_number"),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "group_mint_decoded":
+            behavior.decode_mint(final["group_mint"][1]),
+        "member_mint_decoded":
+            behavior.decode_mint(final["member_mint"][1]),
+        "group_decoded": {
+            "pointer_authority": b58_or_none(
+                group_decoded.get("pointer_authority")),
+            "group_address": b58_or_none(
+                group_decoded.get("group_address")),
+            "update_authority": b58_or_none(
+                group.get("update_authority")),
+            "mint": b58_or_none(group.get("mint")),
+            "size": group.get("size"),
+            "max_size": group.get("max_size")},
+        "member_decoded": {
+            "pointer_authority": b58_or_none(
+                member_decoded.get("pointer_authority")),
+            "member_address": b58_or_none(
+                member_decoded.get("member_address")),
+            "mint": b58_or_none(member.get("mint")),
+            "group": b58_or_none(member.get("group")),
+            "member_number": member.get("member_number")},
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and external_owner == SYSTEM_PROGRAM
         and all(r["actual_ok"] == r["expect_ok"]
                 and r["state_match"]
                 and r["lamports_match"] for r in rows)
@@ -23808,6 +24501,11 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 multisig_group_member = \
                     _multisig_group_member_leg(url, payer)
                 multisig_group_member["preload"] = preload
+            if "token_2022_multisig_group_member_init" \
+                    in selected:
+                multisig_group_member_init = \
+                    _multisig_group_member_init_leg(url, payer)
+                multisig_group_member_init["preload"] = preload
             if "token_2022_multisig_transfer_fee_lifecycle" \
                     in selected:
                 multisig_transfer_fee_lifecycle = \
@@ -27479,6 +28177,332 @@ def _multisig_group_member_leg_ok(leg):
         and member3.get("member_number") is None)
 
 
+def _multisig_group_member_init_leg_ok(leg):
+    """Main-gate shape for the Token-2022 group/member
+    initialization multisig leg. Pure. Both mints start
+    with the 2-of-3 multisig as mint authority and the
+    holder as pointer and group update authority; the
+    group mint grows 234 to 318 bytes when TokenGroup
+    lands and the member mint 234 to 310 when
+    TokenGroupMember lands, each only after two members
+    rotate the mint authority to the holder (the
+    threshold form beside the unsigned multisig is
+    refused on both initializations at every member
+    count), and both mint authorities end back on the
+    multisig. The group ends size 1 of max_size 3,
+    member number 1, each pointer back on its own mint
+    after the foreign-owned detour, and the external
+    account system-owned."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    group = leg.get("group_decoded") or {}
+    member = leg.get("member_decoded") or {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len_before_group")
+            == GM_MINT_LEN_BEFORE_GROUP
+        and leg.get("group_mint_len_after")
+            == GM_GROUP_MINT_LEN_AFTER
+        and leg.get("member_mint_len_after")
+            == GM_MEMBER_MINT_LEN_AFTER
+        and isinstance(leg.get("group_mint_lamports"), int)
+        and leg.get("group_mint_lamports") > 0
+        and isinstance(leg.get("member_mint_lamports"), int)
+        and leg.get("member_mint_lamports") > 0
+        and leg.get("external_owner") == SYSTEM_PROGRAM
+        and isinstance(leg.get("external_lamports"), int)
+        and leg.get("external_lamports") > 0
+        and leg.get("group_mint_authority_after")
+            == leg.get("multisig_account")
+        and leg.get("member_mint_authority_after")
+            == leg.get("multisig_account")
+        and leg.get("group_pointer_authority_after")
+            == leg.get("holder_address")
+        and leg.get("group_address_after")
+            == leg.get("group_mint")
+        and leg.get("group_update_authority_after")
+            == leg.get("holder_address")
+        and leg.get("group_size_after") == 1
+        and leg.get("group_max_size_after")
+            == GMI_MAX_SIZE_AFTER
+        and leg.get("member_pointer_authority_after")
+            == leg.get("holder_address")
+        and leg.get("member_address_after")
+            == leg.get("member_mint")
+        and leg.get("member_number_after") == 1
+        and leg.get("external_address")
+            not in (None, leg.get("group_mint"),
+                    leg.get("member_mint"),
+                    leg.get("multisig_account"),
+                    leg.get("holder_address"))
+        and [c.get("label") for c in cases] == [
+            'initialize-group-one-member',
+            'initialize-group-duplicate-member',
+            'initialize-group-member-and-nonmember',
+            'initialize-group-two-members-unsigned-multisig',
+            'initialize-group-three-members-unsigned-multisig',
+            'initialize-group-member-as-mint-authority',
+            'initialize-group-wrong-mint-authority',
+            'rotate-group-mint-authority-one-member',
+            'rotate-group-mint-authority-duplicate-member',
+            'rotate-group-mint-authority-member-and-nonmember',
+            'rotate-group-mint-authority-two-members',
+            'initialize-group-by-former-multisig-two-members',
+            'update-group-pointer-to-foreign-owned',
+            'initialize-group-pointer-foreign-owned',
+            'update-group-pointer-back',
+            'reinitialize-group-by-holder',
+            'rotate-group-mint-authority-back-to-multisig',
+            'initialize-member-one-member',
+            'initialize-member-duplicate-member',
+            'initialize-member-member-and-nonmember',
+            'initialize-member-two-members-unsigned-multisig',
+            'initialize-member-three-members-unsigned-multisig',
+            'initialize-member-member-as-mint-authority',
+            'initialize-member-wrong-mint-authority',
+            'rotate-member-mint-authority-one-member',
+            'rotate-member-mint-authority-duplicate-member',
+            'rotate-member-mint-authority-member-and-nonmember',
+            'rotate-member-mint-authority-two-members',
+            'initialize-member-by-former-multisig-two-members',
+            'update-member-pointer-to-foreign-owned',
+            'initialize-member-pointer-foreign-owned',
+            'update-member-pointer-back',
+            'reinitialize-member-by-holder',
+            'rotate-member-mint-authority-back-to-multisig',
+            'update-group-max-size-by-holder']
+        and [c.get("actual_ok") for c in cases] == [
+            False,
+            False,
+            False,
+            False,
+            False,
+            False,
+            False,
+            False,
+            False,
+            False,
+            True,
+            False,
+            True,
+            True,
+            True,
+            False,
+            True,
+            False,
+            False,
+            False,
+            False,
+            False,
+            False,
+            False,
+            False,
+            False,
+            False,
+            True,
+            False,
+            True,
+            True,
+            True,
+            False,
+            True,
+            True]
+        and [c.get("error_kind") for c in cases] == [
+            'MissingRequiredSignature',
+            'MissingRequiredSignature',
+            'MissingRequiredSignature',
+            'MissingRequiredSignature',
+            'MissingRequiredSignature',
+            'Custom',
+            'Custom',
+            'MissingRequiredSignature',
+            'MissingRequiredSignature',
+            'MissingRequiredSignature',
+            None,
+            'MissingRequiredSignature',
+            None,
+            None,
+            None,
+            'Custom',
+            None,
+            'MissingRequiredSignature',
+            'MissingRequiredSignature',
+            'MissingRequiredSignature',
+            'MissingRequiredSignature',
+            'MissingRequiredSignature',
+            'Custom',
+            'Custom',
+            'MissingRequiredSignature',
+            'MissingRequiredSignature',
+            'MissingRequiredSignature',
+            None,
+            'MissingRequiredSignature',
+            None,
+            None,
+            None,
+            'Custom',
+            None,
+            None]
+        and [c.get("signers") for c in cases] == [
+            ['member_a'],
+            ['member_a'],
+            ['member_a', 'mallory'],
+            ['member_a', 'member_b'],
+            ['member_a', 'member_b', 'member_c'],
+            ['member_a'],
+            ['mallory'],
+            ['member_c'],
+            ['member_c'],
+            ['member_c', 'mallory'],
+            ['member_b', 'member_c'],
+            ['member_a', 'member_b'],
+            ['holder'],
+            ['holder'],
+            ['holder'],
+            ['holder'],
+            ['holder'],
+            ['holder', 'member_a'],
+            ['holder', 'member_a'],
+            ['holder', 'member_a', 'mallory'],
+            ['holder', 'member_a', 'member_b'],
+            ['holder', 'member_a', 'member_b', 'member_c'],
+            ['holder', 'member_a'],
+            ['holder', 'mallory'],
+            ['member_c'],
+            ['member_c'],
+            ['member_c', 'mallory'],
+            ['member_a', 'member_c'],
+            ['holder', 'member_a', 'member_b'],
+            ['holder'],
+            ['holder'],
+            ['holder'],
+            ['holder'],
+            ['holder'],
+            ['holder']]
+        and [c.get("group_mint_len") for c in cases] == [
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318,
+            318]
+        and [c.get("member_mint_len") for c in cases] == [
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            234,
+            310,
+            310,
+            310,
+            310,
+            310]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 4
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and (leg.get("group_mint_decoded") or {}).get(
+            "mint_authority")
+            == leg.get("multisig_account")
+        and (leg.get("member_mint_decoded") or {}).get(
+            "mint_authority")
+            == leg.get("multisig_account")
+        and (leg.get("group_mint_decoded") or {}).get(
+            "supply") == 0
+        and (leg.get("member_mint_decoded") or {}).get(
+            "supply") == 0
+        and (leg.get("group_mint_decoded") or {}).get(
+            "decimals") == behavior.DECIMALS
+        and (leg.get("member_mint_decoded") or {}).get(
+            "decimals") == behavior.DECIMALS
+        and (leg.get("group_mint_decoded") or {}).get(
+            "freeze_authority") is None
+        and (leg.get("member_mint_decoded") or {}).get(
+            "freeze_authority") is None
+        and group.get("pointer_authority")
+            == leg.get("holder_address")
+        and group.get("group_address")
+            == leg.get("group_mint")
+        and group.get("update_authority")
+            == leg.get("holder_address")
+        and group.get("mint") == leg.get("group_mint")
+        and group.get("size") == 1
+        and group.get("max_size") == GMI_MAX_SIZE_AFTER
+        and member.get("pointer_authority")
+            == leg.get("holder_address")
+        and member.get("member_address")
+            == leg.get("member_mint")
+        and member.get("mint") == leg.get("member_mint")
+        and member.get("group") == leg.get("group_mint")
+        and member.get("member_number") == 1)
+
+
 def _multisig_memo_cpi_guard_leg_ok(leg):
     """Main-gate shape for the Token-2022 memo-transfer
     / CPI-guard multisig leg. Pure. The 176-byte
@@ -29117,6 +30141,11 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_group_member") or {}),
+        "token_2022_multisig_group_member_init":
+            lambda: _multisig_group_member_init_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_group_member_init") or {}),
         "token_2022_multisig_transfer_fee_lifecycle":
             lambda: _multisig_transfer_fee_lifecycle_leg_ok(
                 out.get(
