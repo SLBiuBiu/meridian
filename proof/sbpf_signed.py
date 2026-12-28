@@ -301,15 +301,24 @@ def _checkpoint(snapshot):
 
 
 def _run_case(loaded, program_key, layout, signers, data,
-              chunked=False, accounts=None):
+              chunked=False, accounts=None, buf_override=None):
     # accounts overrides the fixture layout accounts (for
     # flag variants the layout cannot express, e.g. a
     # readonly signer); signers still states the model's
     # effective signer flags for the agreement check.
+    # buf_override replaces the serialized input outright
+    # (malformed-serialization shapes the serializer cannot
+    # produce, e.g. an account count that lies about the
+    # accounts present); signers/data then describe the
+    # well-formed base the override was mutated from, and
+    # the acceptance-model agreement check is expected to
+    # disagree on those shapes, labelled by the caller.
     if accounts is None:
         accounts = mb._interp_accounts(layout, signers, {},
                                        None)
-    buf = validator.serialize_input(program_key, accounts, data)
+    buf = (buf_override if buf_override is not None
+           else validator.serialize_input(
+               program_key, accounts, data))
     out = sbpf.run_program(loaded, buf, trace=True)
     ok, kind = mb.interpreter_error_kind(out)
     model = mb.memo_model_full(signers, data)
@@ -347,8 +356,16 @@ def _run_case(loaded, program_key, layout, signers, data,
     if chunked:
         steps = out["steps"]
         boundaries = list(range(0, steps, CHUNK_STEPS))
+        # A faulting final step (abort) leaves the state
+        # exactly as it was before that step, so the final
+        # checkpoint is the snapshot one step before the
+        # end: same pc (the faulting call site), registers,
+        # call stack, logs and writes as the fault outcome.
+        want = list(boundaries)
+        if out["fault"] is not None and steps > 0:
+            want.append(steps - 1)
         snap = sbpf.run_program(
-            loaded, buf, trace=True, snapshots=boundaries)
+            loaded, buf, trace=True, snapshots=want)
         assert snap["trace"] == out["trace"]
         assert snap["steps"] == steps
         chunks = []
@@ -356,10 +373,22 @@ def _run_case(loaded, program_key, layout, signers, data,
             end = min(start + CHUNK_STEPS, steps)
             init = _checkpoint(snap["snapshots"][start])
             start_writes = snap["snapshots"][start]["writes"]
+            fault_tag, fault = 0, None
             if end < steps:
                 end_snapshot = snap["snapshots"][end]
                 end_state = _checkpoint(end_snapshot)
                 halted, r0 = False, 0
+            elif out["fault"] is not None:
+                end_snapshot = snap["snapshots"][steps - 1]
+                assert end_snapshot["pc"] == out["trace"][-1]
+                assert end_snapshot["regs"] == out["regs"]
+                assert end_snapshot["logs"] == out["logs"]
+                assert (end_snapshot["writes"]
+                        == snap["writes"])
+                end_state = _checkpoint(end_snapshot)
+                halted, r0 = False, out["r0"]
+                fault = out["fault"]
+                fault_tag = 1 if fault == "abort" else 2
             else:
                 end_snapshot = {
                     "pc": out["trace"][-1],
@@ -387,7 +416,8 @@ def _run_case(loaded, program_key, layout, signers, data,
                 "steps": end - start,
                 "init": init,
                 "end": {**end_state, "halted": halted,
-                        "r0": r0},
+                        "r0": r0, "fault": fault,
+                        "fault_tag": fault_tag},
                 "trace_segment_sha256": hashlib.sha256(
                     json.dumps(segment).encode()).hexdigest(),
                 "packed_segment_hex": hex(pack_trace(segment)),
@@ -555,6 +585,10 @@ def render_chunk_fragment(elf, whole, case, chunk,
         "private structure SignedChunkProj where",
         "  halted : Bool",
         "  r0 : Nat",
+        # 0 running/halted, 1 abort fault, 2 other fault:
+        # a faulting final chunk (abort) is decided as a
+        # fault, not as a halt or a still-running chunk.
+        "  faultTag : Nat",
         "  regs : List Nat",
         "  pc : Nat",
         "  stack : List Frame",
@@ -569,17 +603,20 @@ def render_chunk_fragment(elf, whole, case, chunk,
         "private def signedChunkProj",
         "    (r : FOutcome \u00d7 List Nat) : SignedChunkProj :=",
         "  match r.1 with",
-        "  | .running s => ⟨false, 0, s.regs, s.pc, s.stack,",
-        "      s.writes, s.logs, s.returnData, r.2.length,",
-        f"      packTrace {TRACE_BASE} r.2,",
-        f"      r.2.all (· < {TRACE_BASE})⟩",
-        "  | .halted r0 s => ⟨true, r0, s.regs, s.pc, s.stack,",
-        "      s.writes, s.logs, s.returnData, r.2.length,",
-        f"      packTrace {TRACE_BASE} r.2,",
-        f"      r.2.all (· < {TRACE_BASE})⟩",
-        "  | .fault _ s => ⟨false, 999999, s.regs, s.pc,",
+        "  | .running s => ⟨false, 0, 0, s.regs, s.pc,",
         "      s.stack, s.writes, s.logs, s.returnData,",
         "      r.2.length,",
+        f"      packTrace {TRACE_BASE} r.2,",
+        f"      r.2.all (· < {TRACE_BASE})⟩",
+        "  | .halted r0 s => ⟨true, r0, 0, s.regs, s.pc,",
+        "      s.stack, s.writes, s.logs, s.returnData,",
+        "      r.2.length,",
+        f"      packTrace {TRACE_BASE} r.2,",
+        f"      r.2.all (· < {TRACE_BASE})⟩",
+        "  | .fault f s => ⟨false, s.regs.getD 0 0,",
+        "      match f with | .abort => 1 | _ => 2,",
+        "      s.regs, s.pc, s.stack, s.writes, s.logs,",
+        "      s.returnData, r.2.length,",
         f"      packTrace {TRACE_BASE} r.2,",
         f"      r.2.all (· < {TRACE_BASE})⟩",
         "",
@@ -591,7 +628,7 @@ def render_chunk_fragment(elf, whole, case, chunk,
         f"example : signedChunkProj (runFastTraceFuel "
         f"signedFProg {chunk['steps']} {init_name})",
         f"    = ⟨{str(end['halted']).lower()}, "
-        f"{expected_r0}, "
+        f"{expected_r0}, {end.get('fault_tag', 0)}, "
         f"{end['regs']}, {end['pc']}, [{stack}], [{writes}], "
         f"{end['logs']}, {end['return_data']}, "
         f"{chunk['steps']}, {expected_packed}, "
@@ -911,6 +948,12 @@ def _public_case(case):
                 c["end"]["writes"]).encode()).hexdigest(),
             "logs": c["end"]["logs"],
             "return_data": c["end"]["return_data"],
+            # Fault fields only on a faulting final chunk,
+            # so halted/running chunk receipts from earlier
+            # legs re-derive byte-identically.
+            **({"fault": c["end"].get("fault"),
+                "fault_tag": c["end"].get("fault_tag", 0)}
+               if c["end"].get("fault_tag") else {}),
         },
         "trace_segment_sha256": c["trace_segment_sha256"],
         "packed_segment_hex": c["packed_segment_hex"],
