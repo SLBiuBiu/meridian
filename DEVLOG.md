@@ -1136,3 +1136,18 @@ thirtieth, ID verified official, off-curve PDA authority, verified
 build record predates deployment, verified fresh. Outreach unchanged
 (0 stars, 1 fork).
 695 tests.
+
+## 2026-12-27 iteration 28
+Validator: Token-2022 non-transferable/interest-bearing leg under
+multisig, 30 cases, transfers and owner reassignment refused,
+approve/mint/burn work, rate update and authority rotation
+threshold-gated, refusals unchanged; filtered local run ~76s.
+Bridge: sol_log_ outcome characterization proved in Lean (exact step
+equations, readable/unreadable dichotomy, snapshot append, checkpoint
+composition), three further abort Memo executions kernel decided
+(59 inputs), equivalence not proved; receipt gen 11m36s under
+parallel-lane contention. Receipt: Switchboard On-Demand
+thirty-first, ID verified from official published crate, off-curve
+PDA authority, no verified build record, verified fresh. Outreach:
+0 stars, 2 forks (up from 1), starter issues unclaimed.
+709 tests.
