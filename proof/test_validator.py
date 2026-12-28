@@ -777,11 +777,18 @@ the mint as a readonly one. Program ids and signers stay
 static keys, as v0 sanitization requires; a lookup index
 past the end of the table is refused before landing.
 Wrong-authority extension and extension after freeze are
-refused with the table bytes unchanged. Deactivation and
-close of a v0-resolved table are not exercised here (the
-close/cap leg above closes a table no v0 transaction
-resolved through). One table, three addresses, one v0
-transaction shape; not an audit.
+refused with the table bytes unchanged. A companion leg
+keeps the authority instead of freezing: v0 resolution
+before deactivation and during its SlotHashes cooldown,
+refusal at send time after the cooldown and after close,
+wrong-authority/double-deactivate/before-cooldown-close
+refusals, a re-create of the same PDA while deactivated
+(a no-op success), and close refunding the rent to the
+authority, modeled table/token bytes and exact lamports
+after every step; its table is deactivated at run start
+so the cooldown shares the other legs' blocks. One
+table, three addresses, one v0 transaction shape each;
+not an audit.
 
 Backends: Surfpool offline (default when present; LiteSVM-based
 local validator replacement, RPC transactions processed
@@ -1601,6 +1608,7 @@ LEG_NAMES = (
     "address_lookup_table",
     "address_lookup_table_close_cap",
     "v0_lookup_table",
+    "v0_lookup_table_deactivate_close",
 )
 LEG_DEPENDENCIES = {
     "associated_token": ("token",),
@@ -1680,6 +1688,8 @@ LEG_RESULT_VARS = {
     "address_lookup_table_close_cap":
         "lookup_table_close_cap",
     "v0_lookup_table": "v0_lookup_table",
+    "v0_lookup_table_deactivate_close":
+        "v0_lookup_table_deactivate_close",
 }
 
 
@@ -17576,6 +17586,24 @@ def freeze_lookup_table_instruction(table_pubkey,
             struct.pack("<I", 1))
 
 
+def deactivate_lookup_table_instruction(table_pubkey,
+                                        authority_pubkey):
+    return (chain.b58decode(ALT_PROGRAM_ID),
+            [(table_pubkey, False, True),
+             (authority_pubkey, True, False)],
+            struct.pack("<I", 3))
+
+
+def close_lookup_table_instruction(table_pubkey,
+                                   authority_pubkey,
+                                   recipient_pubkey):
+    return (chain.b58decode(ALT_PROGRAM_ID),
+            [(table_pubkey, False, True),
+             (authority_pubkey, True, False),
+             (recipient_pubkey, False, True)],
+            struct.pack("<I", 4))
+
+
 def parse_lookup_table(data):
     """Table account bytes -> metadata + addresses. Pure.
     Raises ValueError on a length the layout cannot produce,
@@ -18721,9 +18749,9 @@ def _v0_lookup_leg(url, payer):
     error with the table bytes unchanged; a v0 transaction
     naming a lookup index past the end of the table is
     refused at send time and never lands, with the token
-    bytes unchanged. Deactivation/close are not exercised
-    (a deactivated table stays usable through its cooldown,
-    so no same-run refusal could evidence them)."""
+    bytes unchanged. Deactivation/close are the companion
+    _v0_lookup_deactivate_close_leg (this table is frozen,
+    so it has no authority left to deactivate with)."""
     token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
     memo_key = chain.b58decode(memo_bridge.MEMO_PROGRAM_ID)
     system_key = chain.b58decode(SYSTEM_PROGRAM)
@@ -18921,10 +18949,9 @@ def _v0_lookup_leg(url, payer):
                 "readonly through the frozen table; program "
                 "ids and the signer are static keys, as v0 "
                 "sanitization requires. Deactivation and "
-                "close are not exercised: a deactivated "
-                "table stays usable through its cooldown, "
-                "so a same-run refusal would not evidence "
-                "them. One table, three addresses, one v0 "
+                "close are the companion deactivate/close "
+                "leg, whose table keeps its authority. "
+                "One table, three addresses, one v0 "
                 "shape; not an audit",
         "table_address": table_address,
         "table_bump": bump,
@@ -19005,6 +19032,548 @@ def _v0_lookup_leg(url, payer):
             and src_final == src_after
             and dst_final == dst_after
             and table_final_data == frozen_data),
+    }
+
+
+
+# --- v0 lookup table deactivate/close leg -------------------------
+# Companion to _v0_lookup_leg, which freezes its table (a
+# frozen table has no authority, so it can never deactivate).
+# This leg keeps the authority: a v0 TransferChecked resolves
+# src/dst writable and the mint readonly through the table
+# before deactivation, again while deactivated but still in
+# its SlotHashes cooldown, and is refused at send time once
+# the cooldown has elapsed but before close, and again after
+# close. Refusals (wrong-authority deactivate/close,
+# double-deactivate, close before cooldown) land and error
+# with the modeled table/token bytes and lamports unchanged;
+# the fee payer loses exactly the fee on a landed refusal
+# and nothing on a send-time v0 refusal. Re-creating the
+# same PDA while deactivated-but-not-closed is sampled too.
+# Setup runs at run start (see run()) so other legs produce
+# the cooldown blocks; a filtered run waits the remainder in
+# the finish phase. No time-travel: the wait is for the
+# deactivation slot to leave SlotHashes, as in the
+# close/cap leg.
+
+
+def _v0dc_snapshot(url, ctx):
+    """Lamports+data for table/src/dst/payer, processed."""
+    snap = {}
+    for name, pubkey in (
+            ("table", ctx["table_pubkey"]),
+            ("src", ctx["src_kp"].pubkey),
+            ("dst", ctx["dst_kp"].pubkey),
+            ("payer", ctx["payer"].pubkey)):
+        lamports, owner, data = _read_account_full(url, pubkey)
+        snap[name] = {"lamports": lamports, "owner": owner,
+                      "data": data}
+    return snap
+
+
+def _v0dc_token_bytes(ctx, amount):
+    return behavior.encode_account({
+        "initialized": True, "mint": ctx["mint_kp"].pubkey,
+        "owner": ctx["payer"].pubkey, "amount": amount,
+        "delegate": None, "state": 1, "is_native": None,
+        "delegated_amount": 0, "close_authority": None})
+
+
+def _v0dc_rent(url, ctx, data_len):
+    if data_len not in ctx["rent_by_len"]:
+        ctx["rent_by_len"][data_len] = _rpc(
+            url, "getMinimumBalanceForRentExemption",
+            [data_len])
+    return ctx["rent_by_len"][data_len]
+
+
+def _v0dc_step_row(ctx, name, before, after, evidence,
+                   expect_ok, actual_ok, err, rejected=None,
+                   model=None, payer_delta_expected=None):
+    """One recorded step: modeled table bytes/lamports/owner
+    and modeled token bytes against the read-back, plus the
+    exact payer lamport delta (fee, rent, close refund)."""
+    model_bytes = lookup_table_bytes(ctx["state"])
+    fee = evidence.get("fee") if evidence else None
+    if payer_delta_expected is None and fee is not None:
+        payer_delta_expected = -fee
+    payer_delta = (after["payer"]["lamports"]
+                   - before["payer"]["lamports"])
+    unchanged = all(
+        after[k]["data"] == before[k]["data"]
+        and after[k]["lamports"] == before[k]["lamports"]
+        for k in ("table", "src", "dst"))
+    state_match = (
+        after["table"]["data"] == model_bytes
+        and after["src"]["data"]
+        == _v0dc_token_bytes(ctx, ctx["src_amount"])
+        and after["dst"]["data"]
+        == _v0dc_token_bytes(ctx, ctx["dst_amount"]))
+    expected_table_lamports = (
+        0 if model_bytes is None else ctx["rent_by_len"].get(
+            len(model_bytes)))
+    lamports_match = (
+        expected_table_lamports is not None
+        and after["table"]["lamports"]
+        == expected_table_lamports
+        and after["src"]["lamports"] == ctx["src_lamports"]
+        and after["dst"]["lamports"] == ctx["dst_lamports"])
+    owner_match = after["table"]["owner"] == (
+        ALT_PROGRAM_ID if model_bytes is not None else None)
+    cpi_match = None
+    if model is not None and evidence \
+            and evidence.get("available"):
+        cpi = evidence["cpi"]
+        cpi_match = (
+            cpi["max_depth"] == model["cpi_depth"]
+            and cpi["inner_program_ids"]
+            == model["inner_program_ids"])
+    agree = bool(
+        actual_ok == expect_ok
+        and (model is None
+             or (model["ok"] == expect_ok
+                 and model["error_kind"]
+                 == instruction_error_kind(err)))
+        and state_match and lamports_match and owner_match
+        and cpi_match is not False
+        and (payer_delta_expected is None
+             or payer_delta == payer_delta_expected)
+        and (expect_ok or unchanged))
+    row = {
+        "step": name,
+        "expect_ok": expect_ok,
+        "actual_ok": actual_ok,
+        "err": err,
+        "error_kind": instruction_error_kind(err),
+        "rejected": rejected,
+        "model_ok": None if model is None else model["ok"],
+        "model_error_kind": (None if model is None
+                             else model["error_kind"]),
+        "state_match": state_match,
+        "lamports_match": lamports_match,
+        "owner_match": owner_match,
+        "cpi_match": cpi_match,
+        "unchanged": unchanged,
+        "fee": fee,
+        "payer_lamports_before": before["payer"]["lamports"],
+        "payer_lamports_after": after["payer"]["lamports"],
+        "payer_lamports_delta": payer_delta,
+        "payer_delta_expected": payer_delta_expected,
+        "table_lamports_before": before["table"]["lamports"],
+        "table_lamports_after": after["table"]["lamports"],
+        "src_amount_after": ctx["src_amount"],
+        "dst_amount_after": ctx["dst_amount"],
+        "model_sha256": (None if model_bytes is None else
+                         hashlib.sha256(
+                             model_bytes).hexdigest()),
+        "table_sha256": (None if after["table"]["data"]
+                         is None else hashlib.sha256(
+                             after["table"]["data"]
+                         ).hexdigest()),
+        "evidence": evidence,
+        "agree": agree,
+    }
+    ctx["steps"].append(row)
+    return row
+
+
+def _v0dc_alt_step(url, ctx, name, instruction, signers,
+                   expect_ok, model_kwargs, slot_hashes=None,
+                   payer_delta_extra=0):
+    """Send one lookup-table instruction, drive the model
+    with its execution slot, record exact read-back."""
+    payer = ctx["payer"]
+    before = _v0dc_snapshot(url, ctx)
+    slot_before = _rpc(url, "getSlot",
+                       [{"commitment": "processed"}])
+    sig, status = _send(url, payer, signers, [instruction])
+    err = status.get("err")
+    evidence = _tx_evidence(url, sig)
+    execution_slot = evidence["slot"] \
+        if evidence["available"] else slot_before
+    model = lookup_table_apply(
+        ctx["state"], execution_slot=execution_slot,
+        slot_hashes=slot_hashes, **model_kwargs)
+    ctx["state"] = model["state"]
+    model_bytes = lookup_table_bytes(ctx["state"])
+    if model_bytes is not None:
+        _v0dc_rent(url, ctx, len(model_bytes))
+    after = _v0dc_snapshot(url, ctx)
+    fee = evidence.get("fee")
+    row = _v0dc_step_row(
+        ctx, name, before, after, evidence, expect_ok,
+        err is None, err, model=model,
+        payer_delta_expected=(
+            None if fee is None
+            else -fee + payer_delta_extra))
+    row["sig"] = sig
+    row["execution_slot"] = execution_slot
+    row["slot_hashes_count"] = (None if slot_hashes is None
+                                else len(slot_hashes))
+    deactivation = ctx["state_before_deactivation"] \
+        if "state_before_deactivation" in ctx else None
+    row["deactivation_in_slot_hashes"] = (
+        deactivation in slot_hashes
+        if slot_hashes is not None
+        and deactivation is not None
+        and deactivation != LOOKUP_TABLE_NEVER_DEACTIVATED
+        else None)
+    row["recent_slot_in_slot_hashes"] = (
+        ctx["recent_slot"] in slot_hashes
+        if slot_hashes is not None
+        and model_kwargs["op"] == "create" else None)
+    return row
+
+
+def _v0dc_v0_step(url, ctx, name, amount, expect_ok):
+    """One v0 TransferChecked+Memo resolving src/dst
+    writable and the mint readonly through the table.
+    A refusal here is at send time (no signature, no fee),
+    captured as the exact RPC error string."""
+    payer = ctx["payer"]
+    token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+    memo_key = chain.b58decode(memo_bridge.MEMO_PROGRAM_ID)
+    instructions = [
+        (token_key,
+         [(ctx["src_kp"].pubkey, False, True),
+          (ctx["mint_kp"].pubkey, False, False),
+          (ctx["dst_kp"].pubkey, False, True),
+          (payer.pubkey, True, False)],
+         bytes([12]) + struct.pack("<Q", amount)
+         + bytes([behavior.DECIMALS])),
+        (memo_key, [(payer.pubkey, True, False)],
+         b"v0 deactivate close"),
+    ]
+    lookups = [(ctx["table_pubkey"],
+                [(0, ctx["src_kp"].pubkey),
+                 (1, ctx["dst_kp"].pubkey)],
+                [(2, ctx["mint_kp"].pubkey)])]
+    before = _v0dc_snapshot(url, ctx)
+    sig, err, rejected, evidence = None, None, None, None
+    try:
+        sig, status = _send_v0(url, payer, [payer],
+                               instructions, lookups)
+        err = status.get("err")
+        evidence = _tx_evidence(url, sig)
+    except RuntimeError as exc:
+        rejected = str(exc)
+    actual_ok = rejected is None and err is None
+    if actual_ok:
+        ctx["src_amount"] -= amount
+        ctx["dst_amount"] += amount
+    after = _v0dc_snapshot(url, ctx)
+    fee = evidence.get("fee") if evidence else None
+    row = _v0dc_step_row(
+        ctx, name, before, after, evidence, expect_ok,
+        actual_ok, err, rejected=rejected,
+        payer_delta_expected=(
+            0 if rejected is not None
+            else (None if fee is None else -fee)))
+    row["sig"] = sig
+    row["amount"] = amount
+    row["v0_version"] = (evidence.get("version")
+                         if evidence else None)
+    row["loaded_addresses"] = (
+        evidence.get("loaded_addresses") if evidence
+        else None)
+    row["loaded_match"] = (
+        row["loaded_addresses"] == {
+            "writable": [ctx["src_kp"].address,
+                         ctx["dst_kp"].address],
+            "readonly": [ctx["mint_kp"].address]})
+    if expect_ok:
+        row["agree"] = bool(
+            row["agree"] and row["v0_version"] == 0
+            and row["loaded_match"])
+    return row
+
+
+def _v0_lookup_deactivate_close_setup(
+        url, payer, exclude_recent_slot=None):
+    """Token setup, table create/extend, v0 transfer,
+    deactivate and its same-cooldown refusals. Internal
+    dict: carries keypairs, not JSON-able. run() calls
+    this at run start so other legs elapse the cooldown.
+    exclude_recent_slot keeps this table's PDA distinct
+    from the close/cap cooldown table's when both setups
+    run back to back under the same authority."""
+    token_key = chain.b58decode(behavior.TOKEN_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    mallory = Keypair()
+    mint_kp, src_kp, dst_kp = Keypair(), Keypair(), Keypair()
+    minted = 1_000_000
+    setup = []
+    for label, kp, space in (
+            ("create-mint", mint_kp, behavior.MINT_LEN),
+            ("create-src", src_kp, behavior.ACCOUNT_LEN),
+            ("create-dst", dst_kp, behavior.ACCOUNT_LEN)):
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [space])
+        sig, status = _send(url, payer, [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True),
+             (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, space) + token_key)])
+        setup.append({"step": label, "sig": sig,
+                      "err": status.get("err")})
+    for label, accounts, data in (
+            ("initialize-mint",
+             [(mint_kp.pubkey, False, True)],
+             bytes([20, behavior.DECIMALS]) + payer.pubkey
+             + b"\x01" + payer.pubkey),
+            ("initialize-src",
+             [(src_kp.pubkey, False, True),
+              (mint_kp.pubkey, False, False)],
+             bytes([18]) + payer.pubkey),
+            ("initialize-dst",
+             [(dst_kp.pubkey, False, True),
+              (mint_kp.pubkey, False, False)],
+             bytes([18]) + payer.pubkey),
+            ("mint-to-src",
+             [(mint_kp.pubkey, False, True),
+              (src_kp.pubkey, False, True),
+              (payer.pubkey, True, False)],
+             bytes([7]) + struct.pack("<Q", minted))):
+        sig, status = _send(url, payer, [payer],
+                            [(token_key, accounts, data)])
+        setup.append({"step": label, "sig": sig,
+                      "err": status.get("err")})
+    # Recent slot from SlotHashes, never the current slot
+    # (the iteration-24 race: a current-slot recent slot
+    # is absent from the pre-send sysvar read on Agave and
+    # enters it before execution).
+    recent_slot = lookup_table_recent_slot(
+        _slot_hashes(url), exclude=exclude_recent_slot)
+    table_pubkey, bump = lookup_table_address(
+        payer.pubkey, recent_slot)
+    ctx = {
+        "payer": payer, "mallory": mallory,
+        "mint_kp": mint_kp, "src_kp": src_kp,
+        "dst_kp": dst_kp, "table_pubkey": table_pubkey,
+        "bump": bump, "recent_slot": recent_slot,
+        "state": lookup_table_absent_state(),
+        "steps": [], "setup": setup, "minted": minted,
+        "src_amount": minted, "dst_amount": 0,
+        "rent_by_len": {},
+        "src_lamports": _read_account_full(
+            url, src_kp.pubkey)[0],
+        "dst_lamports": _read_account_full(
+            url, dst_kp.pubkey)[0],
+    }
+    addresses = [src_kp.pubkey, dst_kp.pubkey,
+                 mint_kp.pubkey]
+    ctx["addresses"] = addresses
+    empty_rent = _v0dc_rent(url, ctx, ALT_META_LEN)
+    full_rent = _v0dc_rent(
+        url, ctx, ALT_META_LEN + 32 * len(addresses))
+    _v0dc_alt_step(
+        url, ctx, "createLookupTable",
+        create_lookup_table_instruction(
+            table_pubkey, payer.pubkey, payer.pubkey,
+            recent_slot, bump),
+        [payer], True,
+        {"op": "create", "claimed_authority": payer.pubkey,
+         "authority_is_signer": True,
+         "recent_slot": recent_slot, "bump": bump,
+         "table_address": table_pubkey},
+        slot_hashes=_slot_hashes(url),
+        payer_delta_extra=-empty_rent)
+    _v0dc_alt_step(
+        url, ctx, "extendLookupTable",
+        extend_lookup_table_instruction(
+            table_pubkey, payer.pubkey, payer.pubkey,
+            addresses),
+        [payer], True,
+        {"op": "extend", "claimed_authority": payer.pubkey,
+         "authority_is_signer": True,
+         "addresses": tuple(addresses)},
+        payer_delta_extra=-(full_rent - empty_rent))
+    # Extended addresses are usable from the next slot;
+    # wait out activation before spending through them.
+    extended = parse_lookup_table(
+        _read_account_full(url, table_pubkey)[2])
+    activation_slot = None
+    for _ in range(60):
+        slot = _rpc(url, "getSlot",
+                    [{"commitment": "processed"}])
+        if slot > extended["last_extended_slot"]:
+            activation_slot = slot
+            break
+        time.sleep(0.5)
+    ctx["activation_slot"] = activation_slot
+    ctx["extended"] = extended
+    _v0dc_v0_step(url, ctx, "v0TransferBeforeDeactivate",
+                  250_000, True)
+    _v0dc_alt_step(
+        url, ctx, "deactivateWrongAuthority",
+        deactivate_lookup_table_instruction(
+            table_pubkey, mallory.pubkey),
+        [payer, mallory], False,
+        {"op": "deactivate",
+         "claimed_authority": mallory.pubkey,
+         "authority_is_signer": True})
+    row = _v0dc_alt_step(
+        url, ctx, "deactivateLookupTable",
+        deactivate_lookup_table_instruction(
+            table_pubkey, payer.pubkey),
+        [payer], True,
+        {"op": "deactivate",
+         "claimed_authority": payer.pubkey,
+         "authority_is_signer": True})
+    ctx["deactivation_slot"] = ctx["state"][
+        "deactivation_slot"]
+    ctx["state_before_deactivation"] = ctx[
+        "deactivation_slot"]
+    row["deactivation_slot"] = ctx["deactivation_slot"]
+    _v0dc_alt_step(
+        url, ctx, "deactivateAgain",
+        deactivate_lookup_table_instruction(
+            table_pubkey, payer.pubkey),
+        [payer], False,
+        {"op": "deactivate",
+         "claimed_authority": payer.pubkey,
+         "authority_is_signer": True})
+    # Re-create the same PDA while deactivated but not
+    # closed: the recent slot is still in SlotHashes, so
+    # the model predicts the live-table no-op success,
+    # bytes and lamports untouched, not a refusal.
+    _v0dc_alt_step(
+        url, ctx, "recreateWhileDeactivated",
+        create_lookup_table_instruction(
+            table_pubkey, payer.pubkey, payer.pubkey,
+            recent_slot, bump),
+        [payer], True,
+        {"op": "create", "claimed_authority": payer.pubkey,
+         "authority_is_signer": True,
+         "recent_slot": recent_slot, "bump": bump,
+         "table_address": table_pubkey},
+        slot_hashes=_slot_hashes(url))
+    # Close before cooldown: wait for the deactivation
+    # slot to enter SlotHashes first, so membership in
+    # the model read cannot flip before execution (the
+    # mirror race in _slot_hashes_stable_for_close).
+    hashes, polls = _slot_hashes_stable_for_close(
+        url, ctx["deactivation_slot"])
+    row = _v0dc_alt_step(
+        url, ctx, "closeBeforeCooldown",
+        close_lookup_table_instruction(
+            table_pubkey, payer.pubkey, payer.pubkey),
+        [payer], False,
+        {"op": "close", "claimed_authority": payer.pubkey,
+         "authority_is_signer": True},
+        slot_hashes=hashes)
+    row["slot_hashes_wait_polls"] = polls
+    # Deactivated but still in cooldown: sampled as-is;
+    # the step records whether v0 resolution still works
+    # in this window on this backend.
+    ctx["deactivation_in_hashes_before_cooldown_v0"] = (
+        ctx["deactivation_slot"] in _slot_hashes(url))
+    _v0dc_v0_step(url, ctx, "v0TransferDuringCooldown",
+                  100_000, True)
+    return ctx
+
+
+def _v0_lookup_deactivate_close_leg(
+        url, payer, setup=None, setup_at_run_start=False):
+    """Finish the deactivate/close leg after the cooldown:
+    v0 refused before close, wrong-authority close
+    refused, close refunds exactly the table rent to the
+    authority (minus the close fee), v0 refused after
+    close. Without a setup from run(), setup runs now
+    and this leg waits out the whole cooldown itself."""
+    if setup is None:
+        setup = _v0_lookup_deactivate_close_setup(url, payer)
+    ctx = setup
+    table_pubkey = ctx["table_pubkey"]
+    wait = _wait_deactivation_cooldown(
+        url, ctx["deactivation_slot"])
+    _v0dc_v0_step(url, ctx, "v0TransferAfterCooldown",
+                  50_000, False)
+    hashes = _slot_hashes(url)
+    _v0dc_alt_step(
+        url, ctx, "closeWrongAuthority",
+        close_lookup_table_instruction(
+            table_pubkey, ctx["mallory"].pubkey,
+            payer.pubkey),
+        [payer, ctx["mallory"]], False,
+        {"op": "close",
+         "claimed_authority": ctx["mallory"].pubkey,
+         "authority_is_signer": True},
+        slot_hashes=hashes)
+    table_lamports_before_close = _read_account_full(
+        url, table_pubkey)[0]
+    row = _v0dc_alt_step(
+        url, ctx, "closeLookupTable",
+        close_lookup_table_instruction(
+            table_pubkey, payer.pubkey, payer.pubkey),
+        [payer], True,
+        {"op": "close", "claimed_authority": payer.pubkey,
+         "authority_is_signer": True},
+        slot_hashes=_slot_hashes(url),
+        payer_delta_extra=table_lamports_before_close)
+    close_execution_slot = row["execution_slot"]
+    _v0dc_v0_step(url, ctx, "v0TransferAfterClose",
+                  50_000, False)
+    final_lamports, final_owner, final_data = \
+        _read_account_full(url, table_pubkey)
+    steps = ctx["steps"]
+    by_name = {s["step"]: s for s in steps}
+    return {
+        "program_id": ALT_PROGRAM_ID,
+        "note": "native runtime program at its canonical "
+                "id, as in the v0 lookup leg; no ELF is "
+                "preloaded or pinned for it. One table "
+                "(src/dst writable, mint readonly), one "
+                "v0 shape. Deactivation does not refuse "
+                "v0 resolution during the SlotHashes "
+                "cooldown on this backend; refusal starts "
+                "once the deactivation slot leaves "
+                "SlotHashes, before close, and continues "
+                "after close, both at send time with no "
+                "fee. Re-creating the same PDA while "
+                "deactivated-but-not-closed is a no-op "
+                "success, not a refusal. Close refunds "
+                "the table rent to the authority, which "
+                "is also the fee payer, so its exact "
+                "delta is rent minus the close fee. "
+                "Cooldown counts SlotHashes blocks, no "
+                "time-travel; not an audit",
+        "setup_at_run_start": setup_at_run_start,
+        "table_address": chain.b58encode(table_pubkey),
+        "table_bump": ctx["bump"],
+        "recent_slot": ctx["recent_slot"],
+        "activation_slot": ctx["activation_slot"],
+        "deactivation_slot": ctx["deactivation_slot"],
+        "close_execution_slot": close_execution_slot,
+        "cooldown_wait": wait,
+        "deactivation_in_hashes_before_cooldown_v0": ctx[
+            "deactivation_in_hashes_before_cooldown_v0"],
+        "setup": ctx["setup"],
+        "steps": steps,
+        "expected_addresses": [
+            chain.b58encode(a) for a in ctx["addresses"]],
+        "mint": ctx["mint_kp"].address,
+        "src": ctx["src_kp"].address,
+        "dst": ctx["dst_kp"].address,
+        "minted": ctx["minted"],
+        "src_amount_final": ctx["src_amount"],
+        "dst_amount_final": ctx["dst_amount"],
+        "table_lamports_before_close":
+            table_lamports_before_close,
+        "authority_lamports_delta_on_close": by_name[
+            "closeLookupTable"]["payer_lamports_delta"],
+        "close_fee": by_name["closeLookupTable"]["fee"],
+        "final_table_lamports": final_lamports,
+        "final_table_owner": final_owner,
+        "final_table_data_len": (None if final_data is None
+                                 else len(final_data)),
+        "all_agree": bool(
+            all(s["err"] is None for s in ctx["setup"])
+            and ctx["activation_slot"] is not None
+            and all(s["agree"] for s in steps)
+            and final_lamports == 0
+            and final_data is None
+            and table_lamports_before_close > 0),
     }
 
 
@@ -19333,6 +19902,21 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
             if "address_lookup_table_close_cap" in selected:
                 alt_cooldown_setup = \
                     _lookup_table_cooldown_setup(url, payer)
+            # Same run-start deactivation for the v0
+            # deactivate/close leg, so its cooldown shares
+            # the other legs' blocks (and the close/cap
+            # wait) instead of adding a second 512-block
+            # wait at the end. Its recent slot excludes
+            # the close/cap table's: same authority and
+            # recent slot would derive the same PDA.
+            v0_deactivate_close_setup = None
+            if "v0_lookup_table_deactivate_close" in selected:
+                v0_deactivate_close_setup = \
+                    _v0_lookup_deactivate_close_setup(
+                        url, payer,
+                        exclude_recent_slot=(
+                            alt_cooldown_setup["recent_slot"]
+                            if alt_cooldown_setup else None))
 
             if "lifecycle" in selected:
                 deploy_steps = deploy_program(
@@ -19905,6 +20489,12 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 lookup_table_close_cap["preload"] = preload
             if "v0_lookup_table" in selected:
                 v0_lookup_table = _v0_lookup_leg(url, payer)
+            if "v0_lookup_table_deactivate_close" in selected:
+                v0_lookup_table_deactivate_close = \
+                    _v0_lookup_deactivate_close_leg(
+                        url, payer,
+                        setup=v0_deactivate_close_setup,
+                        setup_at_run_start=True)
             if "lifecycle" in selected:
                 lifecycle = {
                     "variant_note": "same-length variant ELF, one "
@@ -24011,6 +24601,87 @@ def _v0_lookup_leg_ok(leg):
         and leg.get("unchanged_after_out_of_range"))
 
 
+def _v0_lookup_deactivate_close_leg_ok(leg):
+    """Main-gate shape for the v0 deactivate/close leg.
+    Pure. Every step agrees with the modeled table/token
+    bytes and exact lamports; deactivation alone does not
+    refuse v0 resolution during the cooldown, refusal at
+    send time starts after the cooldown and continues
+    after close, and close refunds the rent to the
+    authority minus its fee."""
+    steps = leg.get("steps") or []
+    by_name = {s.get("step"): s for s in steps}
+    wait = leg.get("cooldown_wait") or {}
+    close = by_name.get("closeLookupTable") or {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("program_id") == ALT_PROGRAM_ID
+        and [s.get("step") for s in steps] == [
+            "createLookupTable", "extendLookupTable",
+            "v0TransferBeforeDeactivate",
+            "deactivateWrongAuthority",
+            "deactivateLookupTable", "deactivateAgain",
+            "recreateWhileDeactivated",
+            "closeBeforeCooldown",
+            "v0TransferDuringCooldown",
+            "v0TransferAfterCooldown",
+            "closeWrongAuthority", "closeLookupTable",
+            "v0TransferAfterClose"]
+        and [s.get("actual_ok") for s in steps] == [
+            True, True, True, False, True, False, True,
+            False, True, False, False, True, False]
+        and [s.get("error_kind") for s in steps] == [
+            None, None, None, "IncorrectAuthority", None,
+            "InvalidArgument", None, "InvalidArgument",
+            None, None, "IncorrectAuthority", None, None]
+        and all(s.get("agree") and s.get("state_match")
+                and s.get("lamports_match")
+                and s.get("owner_match") for s in steps)
+        and all(by_name[name].get("unchanged")
+                for name in (
+                    "deactivateWrongAuthority",
+                    "deactivateAgain",
+                    "recreateWhileDeactivated",
+                    "closeBeforeCooldown",
+                    "v0TransferAfterCooldown",
+                    "closeWrongAuthority",
+                    "v0TransferAfterClose"))
+        and by_name["createLookupTable"].get(
+            "recent_slot_in_slot_hashes") is True
+        and by_name["recreateWhileDeactivated"].get(
+            "recent_slot_in_slot_hashes") is True
+        and by_name["closeBeforeCooldown"].get(
+            "deactivation_in_slot_hashes") is True
+        and leg.get(
+            "deactivation_in_hashes_before_cooldown_v0")
+            is True
+        and by_name["v0TransferBeforeDeactivate"].get(
+            "loaded_match")
+        and by_name["v0TransferDuringCooldown"].get(
+            "loaded_match")
+        and by_name["v0TransferAfterCooldown"].get(
+            "rejected")
+        and by_name["v0TransferAfterCooldown"].get(
+            "payer_lamports_delta") == 0
+        and by_name["v0TransferAfterClose"].get("rejected")
+        and by_name["v0TransferAfterClose"].get(
+            "payer_lamports_delta") == 0
+        and wait.get(
+            "deactivation_in_slot_hashes_after_wait")
+            is False
+        and (leg.get("close_execution_slot") or 0)
+            - (leg.get("deactivation_slot") or 0)
+            >= LOOKUP_TABLE_CLOSE_COOLDOWN_SLOTS
+        and leg.get("table_lamports_before_close", 0) > 0
+        and leg.get("authority_lamports_delta_on_close")
+            == leg.get("table_lamports_before_close")
+            - (leg.get("close_fee") or 0)
+        and close.get("table_lamports_after") == 0
+        and leg.get("final_table_lamports") == 0
+        and leg.get("final_table_data_len") is None
+        and leg.get("src_amount_final") == 650_000
+        and leg.get("dst_amount_final") == 350_000)
+
 
 def _lifecycle_ok(out):
     """Main-gate shape for the lifecycle core. Pure."""
@@ -24253,6 +24924,10 @@ def _run_ok(out):
                 or {}),
         "v0_lookup_table": lambda: _v0_lookup_leg_ok(
             out.get("v0_lookup_table") or {}),
+        "v0_lookup_table_deactivate_close": lambda:
+            _v0_lookup_deactivate_close_leg_ok(
+                out.get("v0_lookup_table_deactivate_close")
+                or {}),
     }
     return all(gates[name]() for name in selected)
 

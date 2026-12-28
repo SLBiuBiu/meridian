@@ -8080,6 +8080,19 @@ class LookupTableTest(unittest.TestCase):
         self.assertEqual(data, struct.pack("<I", 1))
         self.assertEqual(accounts, [(table, False, True),
                                     (authority, True, False)])
+        _pid, accounts, data = \
+            test_validator.deactivate_lookup_table_instruction(
+                table, authority)
+        self.assertEqual(data, struct.pack("<I", 3))
+        self.assertEqual(accounts, [(table, False, True),
+                                    (authority, True, False)])
+        _pid, accounts, data = \
+            test_validator.close_lookup_table_instruction(
+                table, authority, payer)
+        self.assertEqual(data, struct.pack("<I", 4))
+        self.assertEqual(accounts, [(table, False, True),
+                                    (authority, True, False),
+                                    (payer, False, True)])
 
     def test_parse_lookup_table(self):
         authority = bytes([7]) * 32
@@ -8262,6 +8275,92 @@ class LookupTableTest(unittest.TestCase):
                                    "active": True})
         self.assertFalse(
             test_validator._v0_lookup_leg_ok(broken))
+
+    def test_v0_lookup_deactivate_close_leg_ok_gate(self):
+        names = [
+            "createLookupTable", "extendLookupTable",
+            "v0TransferBeforeDeactivate",
+            "deactivateWrongAuthority",
+            "deactivateLookupTable", "deactivateAgain",
+            "recreateWhileDeactivated",
+            "closeBeforeCooldown",
+            "v0TransferDuringCooldown",
+            "v0TransferAfterCooldown",
+            "closeWrongAuthority", "closeLookupTable",
+            "v0TransferAfterClose"]
+        oks = [True, True, True, False, True, False, True,
+               False, True, False, False, True, False]
+        kinds = [None, None, None, "IncorrectAuthority",
+                 None, "InvalidArgument", None,
+                 "InvalidArgument", None, None,
+                 "IncorrectAuthority", None, None]
+        steps = [{
+            "step": name, "actual_ok": ok,
+            "error_kind": kind, "agree": True,
+            "state_match": True, "lamports_match": True,
+            "owner_match": True,
+            # Refusals and the re-create no-op leave the
+            # modeled bytes/lamports untouched.
+            "unchanged": not ok
+            or name == "recreateWhileDeactivated",
+            "loaded_match": True,
+            "recent_slot_in_slot_hashes": True,
+            "deactivation_in_slot_hashes": True,
+            "rejected": None if ok else "invalid index",
+            "payer_lamports_delta": 0,
+            "table_lamports_after": 0}
+            for name, ok, kind in zip(names, oks, kinds,
+                                      strict=True)]
+        leg = {
+            "all_agree": True,
+            "program_id": test_validator.ALT_PROGRAM_ID,
+            "steps": steps,
+            "deactivation_in_hashes_before_cooldown_v0":
+                True,
+            "cooldown_wait": {
+                "deactivation_in_slot_hashes_after_wait":
+                    False},
+            "deactivation_slot": 100,
+            "close_execution_slot": 700,
+            "table_lamports_before_close": 721000,
+            "close_fee": 5000,
+            "authority_lamports_delta_on_close": 716000,
+            "final_table_lamports": 0,
+            "final_table_data_len": None,
+            "src_amount_final": 650000,
+            "dst_amount_final": 350000}
+        self.assertTrue(
+            test_validator
+            ._v0_lookup_deactivate_close_leg_ok(leg))
+        # A v0 transfer refused during the cooldown (or
+        # landing after it), a re-create refused while
+        # deactivated, a close inside the cooldown, or a
+        # rent shortfall each fail the gate: those are the
+        # sampled behaviors, not assumptions.
+        for index, key, value in (
+                (8, "actual_ok", False),
+                (9, "actual_ok", True),
+                (9, "rejected", None),
+                (6, "actual_ok", False),
+                (12, "payer_lamports_delta", -5000)):
+            broken = [dict(step) for step in steps]
+            broken[index][key] = value
+            self.assertFalse(
+                test_validator
+                ._v0_lookup_deactivate_close_leg_ok(
+                    dict(leg, steps=broken)),
+                (index, key))
+        for key, value in (
+                ("authority_lamports_delta_on_close",
+                 715999),
+                ("close_execution_slot", 400),
+                ("final_table_lamports", 721000),
+                ("src_amount_final", 600000)):
+            self.assertFalse(
+                test_validator
+                ._v0_lookup_deactivate_close_leg_ok(
+                    dict(leg, **{key: value})), key)
+
 
 
 @unittest.skipUnless(
@@ -8527,6 +8626,29 @@ class TestValidatorIntegrationTest(unittest.TestCase):
             [lookup["mint"]])
         self.assertTrue(lookup["out_of_range_rejected"])
         self.assertTrue(lookup["unchanged_after_out_of_range"])
+
+        lookup = out["v0_lookup_table_deactivate_close"]
+        self.assertTrue(
+            test_validator
+            ._v0_lookup_deactivate_close_leg_ok(lookup),
+            lookup)
+        self.assertTrue(lookup["setup_at_run_start"], lookup)
+        self.assertEqual(
+            [s["actual_ok"] for s in lookup["steps"]],
+            [True, True, True, False, True, False, True,
+             False, True, False, False, True, False])
+        self.assertTrue(all(
+            s["agree"] and s["state_match"]
+            and s["lamports_match"] and s["owner_match"]
+            for s in lookup["steps"]), lookup["steps"])
+        self.assertEqual(
+            lookup["authority_lamports_delta_on_close"],
+            lookup["table_lamports_before_close"]
+            - lookup["close_fee"])
+        self.assertGreater(
+            lookup["table_lamports_before_close"], 0)
+        self.assertEqual(lookup["final_table_lamports"], 0)
+        self.assertIsNone(lookup["final_table_data_len"])
 
 
 if __name__ == "__main__":
