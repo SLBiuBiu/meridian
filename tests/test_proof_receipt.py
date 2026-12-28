@@ -1379,5 +1379,57 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertTrue(r["not_an_audit"])
 
 
+    def test_drift_vaults_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "drift-vaults-2026-12-28.json")
+        r = json.loads(path.read_text())
+        # Distinct from Drift v2 (receipt 18,
+        # dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH): this
+        # pins the separate vaults program's deployed bytes
+        # and authority only. It does not claim vault
+        # deposits, withdrawals or trading currently work;
+        # Drift's main protocol functions were suspended
+        # after the April 2026 exploit, and behavior is
+        # unchecked here.
+        self.assertEqual(
+            r["program_id"],
+            "vAuLTsyrvSfZRuRB3XgvkPwNGgYSs9YRYymVebLKoxR")
+        self.assertEqual(r["program"]["bytecode_len"], 2265120)
+        self.assertEqual(r["elf"]["text_len"], 1637176)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         410041556)
+        # Live off-curve PDA upgrade authority; which program
+        # derives it, and any threshold, members or timelock
+        # behind it, are not read.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "Ad21qwCb3C98M6UNqjGsZgR48549Spp7W1UWETV29cZ9")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        # Verified-build record is present but recorded
+        # before the current deployment, so as recorded it
+        # does not cover these bytes. No rebuild is run and
+        # source correspondence is unchecked.
+        vb = r["authority"]["verified_build"]
+        self.assertEqual(vb["status"], "present")
+        self.assertEqual(vb["deploy_slot_relation"],
+                         "recorded-before-deployment")
+        self.assertEqual(
+            vb["record"]["recorded_deploy_slot"], 405430173)
+        self.assertEqual(
+            vb["record"]["git_url"],
+            "https://github.com/drift-labs/drift-vaults/")
+        self.assertEqual(
+            vb["record"]["commit"],
+            "476fc3254f52bedec71b404b338aac2c9be6825a")
+        # Canonical IDL and security metadata both absent;
+        # absences pinned.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 if __name__ == "__main__":
     unittest.main()
