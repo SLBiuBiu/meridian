@@ -92,6 +92,26 @@
   executions still does not prove that every reachable
   log site in the ELF behaves as modelled, so
   equivalence is not proved.
+  The abstract/fast simulation relation at the end of
+  this file (AbsSim / AbsOutcomeSim) packages the
+  layer agreement as a preserved relation: field
+  characterization both ways, entry states related,
+  one-step and fuel simulation by induction through
+  the relation (running successors stay related),
+  two-way running/halted/fault outcome transfer, an
+  arbitrary RunningCheckpoints chain and a readable
+  sol_log_ segment prepended to one transferring to
+  the semantics execution (boundary state, trace
+  prefix of exactly the chain fuel, packed trace),
+  and the sol_log_ / abort steps as related outcomes
+  with their classifications. proof/sbpf_simulation.py
+  kernel-decides three further malformed-serialization
+  executions that log one line via sol_log_ then
+  abort. The simulation is between the two Lean
+  layers under the destination bound; it does not
+  prove that either layer matches the ELF, the
+  interpreter or Agave on any input, so equivalence
+  is not proved.
   No CPI, no CU metering, stack-gap
   accesses are not faulted (matching the interpreter's stated
   limits).
@@ -5036,6 +5056,619 @@ theorem syscallStep_log_abs {s : FState}
     syscallStep (absState s) .log
       = absOutcome (fSyscallStep s .log) :=
   fSyscallStep_abs hlen
+
+
+/-- Abstract/fast simulation relation between a fast
+    (kernel-executable) state and a semantics state:
+    the fast register list has the 11 registers the
+    semantics layer reads by index, and the semantics
+    state is exactly the abstraction of the fast state
+    (registers by list index, memory the overlay scan
+    over the base memory, pc / stack / regions / logs /
+    return data carried across). This is the relation
+    the step, fuel and checkpoint simulation theorems
+    below preserve; it is a relation between the two
+    Lean layers only and says nothing by itself about
+    the ELF, the interpreter or Agave. -/
+def AbsSim (s : FState) (a : State) : Prop :=
+  s.regs.length = 11 ∧ a = absState s
+
+/-- Simulation relation lifted to outcomes: running
+    outcomes relate by `AbsSim` (so the invariant is
+    available for the next step), halted outcomes agree
+    on the halt value and the abstracted final state,
+    fault outcomes agree on the fault and the
+    abstracted final state, and mismatched outcome
+    kinds do not relate. -/
+def AbsOutcomeSim : FOutcome → Outcome → Prop
+  | .running s, .running a => AbsSim s a
+  | .halted r s, .halted r' a => r = r' ∧ a = absState s
+  | .fault f s, .fault f' a => f = f' ∧ a = absState s
+  | _, _ => False
+
+theorem absSim_absState {s : FState}
+    (hlen : s.regs.length = 11) :
+    AbsSim s (absState s) := ⟨hlen, rfl⟩
+
+/-- Field reading of the simulation relation: a related
+    semantics state has the fast state's pc, stack,
+    regions, logs and return data, reads registers by
+    fast list index and memory by the fast overlay
+    scan, and the fast register list has length 11. -/
+theorem absSim_fields {s : FState} {a : State}
+    (hsim : AbsSim s a) :
+    s.regs.length = 11
+      ∧ (∀ i, a.regs i = fReg s i)
+      ∧ a.pc = s.pc
+      ∧ a.stack = s.stack
+      ∧ a.mem = fMem s
+      ∧ a.regions = s.regions
+      ∧ a.logs = s.logs
+      ∧ a.returnData = s.returnData := by
+  obtain ⟨hlen, rfl⟩ := hsim
+  exact ⟨hlen, fun _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Converse field reading: any semantics state whose
+    fields are the fast state's fields in the sense of
+    `absSim_fields`, over an 11-register fast state,
+    is related to it. The relation is therefore the
+    field agreement, not an extra hidden condition. -/
+theorem absSim_of_fields {s : FState} {a : State}
+    (hlen : s.regs.length = 11)
+    (hregs : a.regs = fun i => fReg s i)
+    (hpc : a.pc = s.pc)
+    (hstack : a.stack = s.stack)
+    (hmem : a.mem = fMem s)
+    (hregions : a.regions = s.regions)
+    (hlogs : a.logs = s.logs)
+    (hrd : a.returnData = s.returnData) :
+    AbsSim s a := by
+  obtain ⟨regs, pc, stack, mem, regions, logs, rd⟩ := a
+  simp only [] at hregs hpc hstack hmem hregions hlogs hrd
+  subst hregs
+  subst hpc
+  subst hstack
+  subst hmem
+  subst hregions
+  subst hlogs
+  subst hrd
+  exact ⟨hlen, rfl⟩
+
+/-- The entry states are related: the fast initial
+    state simulates the semantics initial state at the
+    entry pc, over any base-memory encoding, so a
+    whole-execution simulation starts from `AbsSim`
+    with no extra hypothesis. -/
+theorem absSim_fInitState (imageLen inputLen : Nat)
+    (baseMem : Nat → Nat) (entryPc : Nat) :
+    AbsSim (fInitState imageLen inputLen baseMem entryPc)
+      { initState imageLen inputLen baseMem with
+        pc := entryPc } :=
+  ⟨fInitState_regs_length imageLen inputLen baseMem
+      entryPc,
+    (absState_fInitState imageLen inputLen baseMem
+      entryPc).symm⟩
+
+/-- Exact reading of the outcome relation: related
+    outcomes are exactly the abstraction equation
+    `a = absOutcome o` plus, in the running case only,
+    the 11-register invariant the next step needs.
+    Halted and fault outcomes carry no register-length
+    claim, because no further step is taken from them. -/
+theorem absOutcomeSim_iff {o : FOutcome} {a : Outcome} :
+    AbsOutcomeSim o a
+      ↔ a = absOutcome o
+        ∧ ∀ s, o = .running s → s.regs.length = 11 := by
+  cases o with
+  | running s =>
+      cases a with
+      | running a =>
+          constructor
+          · rintro ⟨hlen, rfl⟩
+            refine ⟨rfl, fun s' h => ?_⟩
+            injection h with h'
+            subst h'
+            exact hlen
+          · rintro ⟨h, hlen⟩
+            injection h with h'
+            subst h'
+            exact ⟨hlen s rfl, rfl⟩
+      | halted r a => simp [AbsOutcomeSim, absOutcome]
+      | fault f a => simp [AbsOutcomeSim, absOutcome]
+  | halted r s =>
+      cases a with
+      | running a => simp [AbsOutcomeSim, absOutcome]
+      | halted r' a =>
+          constructor
+          · rintro ⟨rfl, rfl⟩
+            exact ⟨rfl, fun s' h => by simp at h⟩
+          · rintro ⟨h, -⟩
+            injection h with h1 h2
+            exact ⟨h1.symm, h2⟩
+      | fault f a => simp [AbsOutcomeSim, absOutcome]
+  | fault f s =>
+      cases a with
+      | running a => simp [AbsOutcomeSim, absOutcome]
+      | halted r a => simp [AbsOutcomeSim, absOutcome]
+      | fault f' a =>
+          constructor
+          · rintro ⟨rfl, rfl⟩
+            exact ⟨rfl, fun s' h => by simp at h⟩
+          · rintro ⟨h, -⟩
+            injection h with h1 h2
+            exact ⟨h1.symm, h2⟩
+
+/-- One-step simulation: from related states, under
+    the destination bound on the instruction the fast
+    program presents at the current pc, the semantics
+    step of the related state is related to the fast
+    step. In the running case the successor states are
+    again `AbsSim`-related (the register-length
+    invariant is preserved by `fStep_regs_length`);
+    halted and fault steps agree on the halt value /
+    fault and the abstracted final state. -/
+theorem fStep_absSim {fp : FProg} {s : FState}
+    {a : State}
+    (hdst : ∀ insn, fInsnAt fp s.pc = some insn
+      → insnDstOk insn)
+    (hsim : AbsSim s a) :
+    AbsOutcomeSim (fStep fp s) (step (absProg fp) a) := by
+  obtain ⟨hlen, rfl⟩ := hsim
+  rw [fStep_abs hlen hdst]
+  cases hfast : fStep fp s with
+  | running s' =>
+      exact ⟨by
+        have h := fStep_regs_length hfast
+        omega, rfl⟩
+  | halted r s' => exact ⟨rfl, rfl⟩
+  | fault f s' => exact ⟨rfl, rfl⟩
+
+/-- One-step simulation with the destination bound
+    discharged by the kernel-decidable whole-text
+    checker `fDstBoundOk`, as a chunked decide over a
+    paged text discharges it. -/
+theorem fStep_absSim_of_dstBoundOk {fp : FProg}
+    {s : FState} {a : State}
+    (hbound : fDstBoundOk fp = true)
+    (hsim : AbsSim s a) :
+    AbsOutcomeSim (fStep fp s) (step (absProg fp) a) :=
+  fStep_absSim
+    (fun insn hinsn => fDstBoundOk_sound hbound s.pc
+      insn hinsn) hsim
+
+/-- Fuel simulation, by induction on fuel through the
+    one-step simulation: from related states, under
+    the destination bound on every instruction the
+    fast program can present, the fast bounded
+    execution and the semantics bounded execution end
+    in related outcomes with identical pc traces, for
+    every fuel. The induction goes through the
+    relation, so a still-running outcome at any fuel
+    carries `AbsSim` for the successor states and the
+    simulation can be resumed from there; this is the
+    relation form of `runFastTraceFuel_abs`. -/
+theorem runFastTraceFuel_absSim {fp : FProg}
+    (hdst : ∀ pc insn, fInsnAt fp pc = some insn
+      → insnDstOk insn) :
+    ∀ (n : Nat) (s : FState) (a : State),
+      AbsSim s a
+      → AbsOutcomeSim (runFastTraceFuel fp n s).1
+          (runFuel (absProg fp) n a)
+        ∧ (runFastTraceFuel fp n s).2
+          = traceFuel (absProg fp) n a := by
+  intro n
+  induction n with
+  | zero => intro s a hsim; exact ⟨hsim, rfl⟩
+  | succ n ih =>
+      intro s a hsim
+      obtain ⟨hlen, rfl⟩ := hsim
+      have hstep := fStep_abs hlen (hdst s.pc)
+      cases hfast : fStep fp s with
+      | running s' =>
+          have hlen' : s'.regs.length = 11 := by
+            have h := fStep_regs_length hfast
+            omega
+          obtain ⟨hout, htrace⟩ :=
+            ih s' (absState s') ⟨hlen', rfl⟩
+          have hrun : runFuel (absProg fp) (n + 1)
+                (absState s)
+              = runFuel (absProg fp) n (absState s') := by
+            show (match step (absProg fp) (absState s)
+                  with
+                  | .running s'' =>
+                      runFuel (absProg fp) n s''
+                  | o => o) = _
+            rw [hstep, hfast]
+            rfl
+          simp only [runFastTraceFuel, hfast]
+          constructor
+          · show AbsOutcomeSim
+              (runFastTraceFuel fp n s').1 _
+            rw [hrun]
+            exact hout
+          · show s.pc :: (runFastTraceFuel fp n s').2 = _
+            rw [htrace, traceFuel_succ, hstep, hfast]
+            rfl
+      | halted r s' =>
+          have hrun : runFuel (absProg fp) (n + 1)
+                (absState s)
+              = .halted r (absState s') := by
+            show (match step (absProg fp) (absState s)
+                  with
+                  | .running s'' =>
+                      runFuel (absProg fp) n s''
+                  | o => o) = _
+            rw [hstep, hfast]
+            rfl
+          simp only [runFastTraceFuel, hfast]
+          constructor
+          · show AbsOutcomeSim (.halted r s') _
+            rw [hrun]
+            exact ⟨rfl, rfl⟩
+          · show [s.pc] = _
+            rw [traceFuel_succ, hstep, hfast]
+            rfl
+      | fault f s' =>
+          have hrun : runFuel (absProg fp) (n + 1)
+                (absState s)
+              = .fault f (absState s') := by
+            show (match step (absProg fp) (absState s)
+                  with
+                  | .running s'' =>
+                      runFuel (absProg fp) n s''
+                  | o => o) = _
+            rw [hstep, hfast]
+            rfl
+          simp only [runFastTraceFuel, hfast]
+          constructor
+          · show AbsOutcomeSim (.fault f s') _
+            rw [hrun]
+            exact ⟨rfl, rfl⟩
+          · show [s.pc] = _
+            rw [traceFuel_succ, hstep, hfast]
+            rfl
+
+/-- Fuel simulation with the destination bound
+    discharged by the whole-text checker. -/
+theorem runFastTraceFuel_absSim_of_dstBoundOk
+    {fp : FProg} (hbound : fDstBoundOk fp = true) :
+    ∀ (n : Nat) (s : FState) (a : State),
+      AbsSim s a
+      → AbsOutcomeSim (runFastTraceFuel fp n s).1
+          (runFuel (absProg fp) n a)
+        ∧ (runFastTraceFuel fp n s).2
+          = traceFuel (absProg fp) n a :=
+  runFastTraceFuel_absSim (fDstBoundOk_sound hbound)
+
+/-- The simulation is two-way on running outcomes:
+    the semantics execution ends running in `a'` after
+    `n` fuel iff the fast execution ends running in
+    some `s'` related to `a'`. The abstract layer
+    reaches no running state the fast layer does not
+    reach, and vice versa. -/
+theorem absSim_runFuel_running_iff {fp : FProg}
+    {s : FState} {a a' : State} {n : Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hsim : AbsSim s a) :
+    (∃ s', (runFastTraceFuel fp n s).1 = .running s'
+      ∧ AbsSim s' a')
+      ↔ runFuel (absProg fp) n a = .running a' := by
+  have hout := (runFastTraceFuel_absSim_of_dstBoundOk
+    hbound n s a hsim).1
+  obtain ⟨hrun, hlen⟩ := absOutcomeSim_iff.mp hout
+  constructor
+  · rintro ⟨s', hfast, -, rfl⟩
+    rw [hrun, hfast]
+    rfl
+  · intro h
+    cases hfast : (runFastTraceFuel fp n s).1 with
+    | running s' =>
+        refine ⟨s', rfl, hlen s' hfast, ?_⟩
+        rw [hfast] at hrun
+        rw [h] at hrun
+        injection hrun with h'
+    | halted r s' =>
+        rw [hfast] at hrun
+        rw [h] at hrun
+        simp [absOutcome] at hrun
+    | fault f s' =>
+        rw [hfast] at hrun
+        rw [h] at hrun
+        simp [absOutcome] at hrun
+
+/-- Two-way on halted outcomes: the semantics
+    execution halts with value `r` in `a'` after `n`
+    fuel iff the fast execution halts with the same
+    value in a state abstracting to `a'`. -/
+theorem absSim_runFuel_halted_iff {fp : FProg}
+    {s : FState} {a a' : State} {n r : Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hsim : AbsSim s a) :
+    (∃ s', (runFastTraceFuel fp n s).1 = .halted r s'
+      ∧ a' = absState s')
+      ↔ runFuel (absProg fp) n a = .halted r a' := by
+  have hout := (runFastTraceFuel_absSim_of_dstBoundOk
+    hbound n s a hsim).1
+  obtain ⟨hrun, -⟩ := absOutcomeSim_iff.mp hout
+  constructor
+  · rintro ⟨s', hfast, rfl⟩
+    rw [hrun, hfast]
+    rfl
+  · intro h
+    cases hfast : (runFastTraceFuel fp n s).1 with
+    | running s' =>
+        rw [hfast] at hrun
+        rw [h] at hrun
+        simp [absOutcome] at hrun
+    | halted r' s' =>
+        rw [hfast] at hrun
+        rw [h] at hrun
+        injection hrun with h1 h2
+        exact ⟨s', by rw [h1], h2⟩
+    | fault f s' =>
+        rw [hfast] at hrun
+        rw [h] at hrun
+        simp [absOutcome] at hrun
+
+/-- Two-way on fault outcomes: the semantics
+    execution faults with `f` in `a'` after `n` fuel
+    iff the fast execution faults with the same fault
+    in a state abstracting to `a'`. -/
+theorem absSim_runFuel_fault_iff {fp : FProg}
+    {s : FState} {a a' : State} {n : Nat} {f : Fault}
+    (hbound : fDstBoundOk fp = true)
+    (hsim : AbsSim s a) :
+    (∃ s', (runFastTraceFuel fp n s).1 = .fault f s'
+      ∧ a' = absState s')
+      ↔ runFuel (absProg fp) n a = .fault f a' := by
+  have hout := (runFastTraceFuel_absSim_of_dstBoundOk
+    hbound n s a hsim).1
+  obtain ⟨hrun, -⟩ := absOutcomeSim_iff.mp hout
+  constructor
+  · rintro ⟨s', hfast, rfl⟩
+    rw [hrun, hfast]
+    rfl
+  · intro h
+    cases hfast : (runFastTraceFuel fp n s).1 with
+    | running s' =>
+        rw [hfast] at hrun
+        rw [h] at hrun
+        simp [absOutcome] at hrun
+    | halted r s' =>
+        rw [hfast] at hrun
+        rw [h] at hrun
+        simp [absOutcome] at hrun
+    | fault f' s' =>
+        rw [hfast] at hrun
+        rw [h] at hrun
+        injection hrun with h1 h2
+        exact ⟨s', by rw [h1], h2⟩
+
+/-- Checkpoint simulation: an arbitrary fast
+    checkpoint chain (the iteration-27
+    `RunningCheckpoints` induction) transfers across
+    the simulation. From related start states, the
+    semantics execution over the chain's total fuel
+    ends running in the abstraction of the chain's
+    end state, which is again `AbsSim`-related, with
+    the fast chain trace as its trace, of length
+    exactly the total fuel; and for every continuation
+    fuel `k` the whole `ms.sum + k` executions in the
+    two layers end in related outcomes with identical
+    traces and identical packed traces at every base.
+    A chunked kernel decide therefore decides the
+    semantics execution segment by segment, however
+    many chunks it spans. -/
+theorem runningCheckpoints_absSim {fp : FProg}
+    {s send : FState} {a : State} {ms : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hsim : AbsSim s a)
+    (hchain : RunningCheckpoints fp s ms send) :
+    AbsSim send (absState send)
+      ∧ runFuel (absProg fp) ms.sum a
+          = .running (absState send)
+      ∧ traceFuel (absProg fp) ms.sum a
+          = (runFastTraceFuel fp ms.sum s).2
+      ∧ (traceFuel (absProg fp) ms.sum a).length
+          = ms.sum
+      ∧ ∀ k : Nat,
+          AbsOutcomeSim
+            (runFastTraceFuel fp (ms.sum + k) s).1
+            (runFuel (absProg fp) (ms.sum + k) a)
+          ∧ (runFastTraceFuel fp (ms.sum + k) s).2
+              = traceFuel (absProg fp) (ms.sum + k) a
+          ∧ ∀ base : Nat,
+              packTrace base
+                  (traceFuel (absProg fp)
+                    (ms.sum + k) a)
+                = packTrace base
+                    (runFastTraceFuel fp
+                      (ms.sum + k) s).2 := by
+  have hfastEnd : (runFastTraceFuel fp ms.sum s).1
+      = .running send := by
+    have h := runFastTraceFuel_runningCheckpoints_outcome
+      hchain 0
+    rw [Nat.add_zero] at h
+    exact h
+  obtain ⟨hout, htrace⟩ :=
+    runFastTraceFuel_absSim_of_dstBoundOk hbound
+      ms.sum s a hsim
+  rw [hfastEnd] at hout
+  obtain ⟨hrun, hlen⟩ := absOutcomeSim_iff.mp hout
+  refine ⟨⟨hlen send rfl, rfl⟩, hrun, htrace.symm, ?_,
+    fun k => ?_⟩
+  · rw [← htrace]
+    have h := runFastTraceFuel_runningCheckpoints_trace_length
+      hchain 0
+    rw [Nat.add_zero] at h
+    exact h
+  · obtain ⟨houtk, htracek⟩ :=
+      runFastTraceFuel_absSim_of_dstBoundOk hbound
+        (ms.sum + k) s a hsim
+    exact ⟨houtk, htracek,
+      fun base => by rw [← htracek]⟩
+
+/-- Checkpoint decomposition in the abstract layer:
+    across an arbitrary fast checkpoint chain, the
+    semantics execution splits at the chain boundary
+    for every continuation fuel: outcome is the
+    continuation from the abstracted chain-end state,
+    trace is a fixed prefix of length exactly the
+    chain's total fuel followed by the continuation
+    trace, and the fast whole outcome is related to
+    that continuation outcome. This is the abstract
+    form of the fast checkpoint composition, obtained
+    through the simulation and the semantics layer's
+    own trace composition at the boundary state the
+    simulation identifies. -/
+theorem runningCheckpoints_absSim_decomp {fp : FProg}
+    {s send : FState} {a : State} {ms : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hsim : AbsSim s a)
+    (hchain : RunningCheckpoints fp s ms send) :
+    ∃ pre : List Nat, pre.length = ms.sum
+      ∧ ∀ k : Nat,
+          runFuel (absProg fp) (ms.sum + k) a
+            = runFuel (absProg fp) k (absState send)
+          ∧ traceFuel (absProg fp) (ms.sum + k) a
+              = pre
+                ++ traceFuel (absProg fp) k
+                    (absState send)
+          ∧ AbsOutcomeSim
+              (runFastTraceFuel fp (ms.sum + k) s).1
+              (runFuel (absProg fp) k (absState send)) := by
+  obtain ⟨-, hrunEnd, -, hpreLen, hwhole⟩ :=
+    runningCheckpoints_absSim hbound hsim hchain
+  refine ⟨traceFuel (absProg fp) ms.sum a, hpreLen,
+    fun k => ?_⟩
+  have hrun : runFuel (absProg fp) (ms.sum + k) a
+      = runFuel (absProg fp) k (absState send) := by
+    rw [runFuel_append, hrunEnd]
+  refine ⟨hrun, ?_, ?_⟩
+  · exact traceFuel_append_running (absProg fp)
+      ms.sum k a (absState send) hrunEnd
+  · rw [← hrun]
+    exact (hwhole k).1
+
+/-- sol_log_ step simulation with its outcome
+    classification: from related states the fast and
+    semantics log steps are related outcomes, and the
+    semantics step is exactly the readable branch
+    (snapshot appended, pc + 1, r0 zeroed) or the
+    unmappedRead fault in place naming r1/r2. The
+    classification proved for each layer separately
+    is one classification across the simulation. -/
+theorem absSim_log_step_cases {s : FState} {a : State}
+    (hsim : AbsSim s a) :
+    AbsOutcomeSim (fSyscallStep s .log)
+        (syscallStep a .log)
+      ∧ ((∃ a', syscallStep a .log = .running a'
+            ∧ a'.logs = a.logs
+                ++ [readList a.mem (a.regs 1)
+                    (a.regs 2)]
+            ∧ a'.pc = a.pc + 1
+            ∧ a'.regs 0 = 0)
+          ∨ syscallStep a .log
+              = .fault (.unmappedRead (a.regs 1)
+                  (a.regs 2)) a) := by
+  obtain ⟨hlen, rfl⟩ := hsim
+  constructor
+  · cases h : accessOk s.regions (fReg s 1) (fReg s 2)
+        false with
+    | true =>
+        obtain ⟨s', hfast, -, -, -, hregs, -⟩ :=
+          fSyscallStep_log_ok h
+        rw [hfast, syscallStep_log_abs hlen, hfast]
+        exact ⟨by
+          rw [hregs]
+          simp [List.length_set, hlen], rfl⟩
+    | false =>
+        rw [fSyscallStep_log_unmapped h,
+          syscallStep_log_abs hlen,
+          fSyscallStep_log_unmapped h]
+        exact ⟨rfl, rfl⟩
+  · cases h : accessOk (absState s).regions
+        ((absState s).regs 1) ((absState s).regs 2)
+        false with
+    | true =>
+        obtain ⟨a', hstep, hlogs, -, hpc, hr0, -⟩ :=
+          syscallStep_log_ok h
+        exact Or.inl ⟨a', hstep, hlogs, hpc, hr0⟩
+    | false =>
+        exact Or.inr (syscallStep_log_unmapped h)
+
+/-- Abort step simulation: from related states both
+    layers fault `.abort` in exactly the pre-step
+    state, related outcomes, nothing appended or
+    unwound on either side. -/
+theorem absSim_abort_step {s : FState} {a : State}
+    (hsim : AbsSim s a) :
+    AbsOutcomeSim (fSyscallStep s .abort)
+        (syscallStep a .abort)
+      ∧ syscallStep a .abort = .fault .abort a := by
+  obtain ⟨-, rfl⟩ := hsim
+  rw [fSyscallStep_abort, syscallStep_abort]
+  exact ⟨⟨rfl, rfl⟩, rfl⟩
+
+/-- A readable sol_log_ step followed by an arbitrary
+    checkpoint chain, across the simulation: the log
+    step is the first one-fuel segment (snapshot
+    appended, pc + 1, in the fast state the chain
+    continues from), the whole `1 + ms.sum + k`
+    executions in the two layers end in related
+    outcomes, and the semantics execution splits at
+    the chain end with a trace prefix of length
+    exactly `1 + ms.sum`. A chunk boundary may sit
+    immediately after a log step without changing
+    what the chunked decide decides about the
+    semantics execution. -/
+theorem runningCheckpoints_log_absSim {fp : FProg}
+    {s s' send : FState} {a : State} {imm : Int}
+    {ms : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hsim : AbsSim s a)
+    (hinsn : fInsnAt fp s.pc = some (.callImm imm))
+    (hsys : fSyscallAt fp.syscalls s.pc = some .log)
+    (h : accessOk s.regions (fReg s 1) (fReg s 2) false
+      = true)
+    (hstep : fStep fp s = .running s')
+    (hchain : RunningCheckpoints fp s' ms send) :
+    s'.logs = s.logs
+        ++ [readList (fMem s) (fReg s 1) (fReg s 2)]
+      ∧ s'.pc = s.pc + 1
+      ∧ ∃ pre : List Nat, pre.length = 1 + ms.sum
+          ∧ ∀ k : Nat,
+              AbsOutcomeSim
+                (runFastTraceFuel fp
+                  (1 + ms.sum + k) s).1
+                (runFuel (absProg fp)
+                  (1 + ms.sum + k) a)
+              ∧ runFuel (absProg fp)
+                    (1 + ms.sum + k) a
+                  = runFuel (absProg fp) k
+                      (absState send)
+              ∧ traceFuel (absProg fp)
+                    (1 + ms.sum + k) a
+                  = pre
+                    ++ traceFuel (absProg fp) k
+                        (absState send) := by
+  obtain ⟨s'', hstep'', hlogs, hpc, -⟩ :=
+    fStep_log_call_ok hinsn hsys h
+  have hs' : s'' = s' := by
+    rw [hstep] at hstep''
+    injection hstep'' with h'
+    exact h'.symm
+  subst hs'
+  obtain ⟨hwhole, -⟩ := runningCheckpoints_log_cons
+    hinsn hsys h hstep hchain
+  obtain ⟨pre, hpreLen, hdecomp⟩ :=
+    runningCheckpoints_absSim_decomp hbound hsim hwhole
+  refine ⟨hlogs, hpc, pre, hpreLen, fun k => ?_⟩
+  obtain ⟨hrun, htrace, hsimk⟩ := hdecomp k
+  have hfuel : (1 :: ms).sum + k = 1 + ms.sum + k := by
+    simp [Nat.add_assoc]
+  rw [hfuel] at hrun htrace hsimk
+  exact ⟨by rw [hrun]; exact hsimk, hrun, htrace⟩
 
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
