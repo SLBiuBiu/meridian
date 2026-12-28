@@ -1165,3 +1165,20 @@ thirty-second, ID verified via official custody accounts/IDL repo,
 off-curve PDA authority, no verified build record, verified fresh.
 Outreach unchanged (0 stars, 2 forks).
 720 tests.
+
+## 2026-12-27 iteration 30
+Validator: Token-2022 metadata pointer multisig leg, 42 cases,
+pointer authority fully threshold-operable, TokenMetadata update
+authority cannot be filled by a multisig in the pinned bytes (two
+members beside unsigned multisig refused MissingRequiredSignature,
+metadata stuck once rotated there), refusals unchanged; filtered
+local run 41.8s. Bridge: reachable-site census over 65
+kernel-decided Memo executions, 3,303/7,024 instruction starts
+visited (47.0%), conditional jumps 126 both-successors of 629,
+census kernel decided in Lean, three new-site executions kernel
+decided, equivalence not proved, unvisited is not unreachable.
+Receipt: Meteora DAMM v2 thirty-third, ID verified official
+docs/repo, off-curve PDA authority, no verified build record,
+verified fresh. Outreach: GitHub API rate-limited, starter issues
+#14/#19 confirmed open unclaimed, rest not re-verified this run.
+735 tests.
