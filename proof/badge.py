@@ -121,6 +121,9 @@ RECEIPTS = {
     "spl-account-compression":
         "proof/receipts/"
         "spl-account-compression-2026-12-28.json",
+    "metaplex-auction-house":
+        "proof/receipts/"
+        "metaplex-auction-house-2026-12-28.json",
 }
 
 COLORS = {

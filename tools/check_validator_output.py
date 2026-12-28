@@ -3509,6 +3509,216 @@ def check_token_2022_multisig_cpi_guard_freeze_close(out):
     assert all(cg["bytes_match"].values()), cg
     assert len(cg["bytes_match"]) == 11, cg
 
+def check_token_2022_memo_destination(out):
+    md = out["token_2022_memo_destination"]
+    assert (
+        md["preload"] == "agave genesis --bpf-program"
+    ), md
+    assert md["all_agree"] and md["pre_state_match"], md
+    assert (
+        md["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        and md["ata_program_id"] ==
+        "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        and md["memo_program_id"] ==
+        "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+    ), md
+    assert (
+        md["src_len"] == 165 and md["ata_len"] == 170
+        and md["dest_ata_len_after"] == 175
+    ), md
+    assert (
+        md["src_amount_after"] == 977658
+        and md["supply_after"] == 1424249
+        and md["dest_ata_amount_after"] == 446591
+    ), md
+    assert (
+        md["memo_dest_after"] is False
+        and md["dest_tail_hex"] == "02070000000800010000"
+        and md["nested_closed"]
+    ), md
+    assert (
+        md["wallet_lamports_after"] ==
+        md["ata_rent_lamports"] > 0
+        and md["dest_ata_rent_lamports"] >
+        md["ata_rent_lamports"]
+        and md["src_rent_lamports"] > 0
+    ), md
+    assert (
+        [c["label"] for c in md["cases"]] ==
+        ['enable-memo-destination-ata-no-space',
+          'enable-memo-nested-ata-owner-unsigned',
+          'reallocate-destination-ata-wrong-owner',
+          'reallocate-destination-ata',
+          'reallocate-destination-ata-again',
+          'enable-memo-destination-ata-by-mallory',
+          'enable-memo-destination-ata',
+          'enable-memo-destination-ata-again',
+          'transfer-into-memo-destination-no-memo',
+          'transfer-into-memo-destination-memo-after',
+          'transfer-into-memo-destination-with-memo',
+          'transfer-out-of-memo-destination-no-memo',
+          'recover-nested-no-memo',
+          'recover-nested-memo-after',
+          'recover-nested-memo-not-immediate',
+          'recover-nested-with-immediate-memo',
+          'disable-memo-destination-ata-by-mallory',
+          'disable-memo-destination-ata',
+          'recover-nested-after-disable',
+          'recover-nested-again',
+          'transfer-into-destination-no-memo-after-disable',
+          'disable-memo-destination-ata-again']
+    ), md
+    assert (
+        [c["actual_ok"] for c in md["cases"]] ==
+        [False,
+          False,
+          False,
+          True,
+          True,
+          False,
+          True,
+          True,
+          False,
+          False,
+          True,
+          True,
+          False,
+          False,
+          False,
+          False,
+          False,
+          True,
+          True,
+          False,
+          True,
+          True]
+    ), md
+    assert (
+        [c["error_kind"] for c in md["cases"]] ==
+        ['InvalidAccountData',
+          'MissingRequiredSignature',
+          'Custom',
+          None,
+          None,
+          'Custom',
+          None,
+          None,
+          'Custom',
+          'Custom',
+          None,
+          None,
+          'Custom',
+          'Custom',
+          'Custom',
+          'Custom',
+          'Custom',
+          None,
+          None,
+          'IllegalOwner',
+          None,
+          None]
+    ), md
+    # Custom 36 is the memo-required refusal: the direct
+    # no-memo transfer and every RecoverNested memo
+    # placement, immediate memo included, refuse with it;
+    # Custom 4 is the wrong-owner refusal.
+    assert (
+        [c["error_code"] for c in md["cases"]] ==
+        [None,
+          None,
+          4,
+          None,
+          None,
+          4,
+          None,
+          None,
+          36,
+          36,
+          None,
+          None,
+          36,
+          36,
+          36,
+          36,
+          4,
+          None,
+          None,
+          None,
+          None,
+          None]
+    ), md
+    assert (
+        [c["signers"] for c in md["cases"]] ==
+        [['wallet'],
+          ['wallet'],
+          ['mallory'],
+          ['wallet'],
+          ['wallet'],
+          ['mallory'],
+          ['wallet'],
+          ['wallet'],
+          ['holder'],
+          ['holder'],
+          ['holder'],
+          ['wallet'],
+          ['wallet'],
+          ['wallet'],
+          ['wallet'],
+          ['wallet'],
+          ['mallory'],
+          ['wallet'],
+          ['wallet'],
+          ['wallet'],
+          ['holder'],
+          ['wallet']]
+    ), md
+    assert (
+        [c["instruction_count"] for c in md["cases"]] ==
+        [1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          2,
+          2,
+          1,
+          1,
+          2,
+          3,
+          2,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1]
+    ), md
+    assert all(
+        c["state_match"] and c["lamports_match"]
+        for c in md["cases"]
+    ), md
+    assert all(
+        c["unchanged"] for c in md["cases"]
+        if not c["actual_ok"]
+    ), md
+    assert (
+        len(md["bytes_match"]) == 9
+        and all(md["bytes_match"].values())
+    ), md
+    assert (
+        md["mint_decoded"]["supply"] == 1424249
+        and md["mint_decoded"]["decimals"] == 6
+        and md["mint_decoded"]["freeze_authority"] is None
+        and md["src_decoded"]["amount"] == 977658
+        and md["dest_ata_decoded"]["amount"] == 446591
+    ), md
+
+
 def check_token_2022_multisig_group_member(out):
     gm = out["token_2022_multisig_group_member"]
     assert (
@@ -5739,6 +5949,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_memo_cpi_guard,
     "token_2022_multisig_cpi_guard_freeze_close":
         check_token_2022_multisig_cpi_guard_freeze_close,
+    "token_2022_memo_destination":
+        check_token_2022_memo_destination,
     "token_2022_multisig_group_member":
         check_token_2022_multisig_group_member,
     "token_2022_multisig_group_member_init":
