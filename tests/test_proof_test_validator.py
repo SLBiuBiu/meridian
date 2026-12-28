@@ -1012,6 +1012,234 @@ class TransactionShapeTest(unittest.TestCase):
             ._recover_nested_extension_leg_ok(
                 {**leg, "inner_instruction_count": 1}))
 
+    def test_recover_nested_withheld_scenario_shapes(self):
+        scenarios = (
+            test_validator
+            .recover_nested_withheld_scenarios())
+        self.assertEqual(
+            [s["name"] for s in scenarios],
+            ["funded-nested-harvest",
+             "zero-balance-nested-harvest",
+             "funded-nested-withdraw"])
+        steps = [step for s in scenarios
+                 for step in s["steps"]]
+        self.assertEqual(len(steps), 26)
+        # Every scenario starts with a withheld fee sitting
+        # in the nested account -- the funded shapes on a
+        # spendable balance, the zero shape with the whole
+        # 1-unit transfer withheld -- and exactly one
+        # recovery succeeds, only in a step whose model
+        # has the nested withheld fee already cleared.
+        for scenario in scenarios:
+            initial = (
+                test_validator
+                .recover_nested_withheld_initial_model(
+                    scenario))
+            models = (
+                test_validator
+                .recover_nested_withheld_models(scenario))
+            self.assertGreater(initial["nested_withheld"], 0)
+            recoveries = [
+                (step, model) for step, model in zip(
+                    scenario["steps"], models, strict=True)
+                if step["action"] == "recover"
+                and step["expect_ok"]]
+            self.assertEqual(len(recoveries), 1, scenario)
+            self.assertEqual(
+                recoveries[0][1]["nested_withheld"], 0)
+            self.assertTrue(
+                recoveries[0][1]["nested_closed"])
+            # Refusals never move the model: the
+            # withheld-close recovery rolls its transfer
+            # back with the transaction.
+            previous = initial
+            for step, model in zip(
+                    scenario["steps"], models, strict=True):
+                if not step["expect_ok"]:
+                    self.assertEqual(model, previous, step)
+                previous = model
+        funded, zero, withdraw = scenarios
+        funded_initial = (
+            test_validator
+            .recover_nested_withheld_initial_model(funded))
+        # 100003 in, 2501 withheld in the nested account;
+        # 40003 in, 1001 withheld in the destination.
+        self.assertEqual(
+            (funded_initial["nested_amount"],
+             funded_initial["nested_withheld"],
+             funded_initial["destination_amount"],
+             funded_initial["destination_withheld"],
+             funded_initial["funder_amount"]),
+            (97502, 2501, 39002, 1001, 859994))
+        funded_final = (
+            test_validator
+            .recover_nested_withheld_models(funded)[-1])
+        # Recovery charges a second fee (2438 on 97502,
+        # withheld on top of the destination's 1001); the
+        # harvested 2501 and the accumulated 3439 then
+        # withdraw in turn, leaving nothing withheld
+        # anywhere sampled.
+        self.assertEqual(
+            (funded_final["destination_amount"],
+             funded_final["destination_withheld"],
+             funded_final["funder_amount"],
+             funded_final["mint_withheld"]),
+            (136567, 0, 863433, 0))
+        zero_initial = (
+            test_validator
+            .recover_nested_withheld_initial_model(zero))
+        self.assertEqual(
+            (zero_initial["nested_amount"],
+             zero_initial["nested_withheld"]),
+            (0, 1))
+        self.assertEqual(
+            test_validator
+            .recover_nested_withheld_models(zero)[-1]
+            ["destination_amount"], 8)
+        withdraw_final = (
+            test_validator
+            .recover_nested_withheld_models(withdraw)[-1])
+        # Direct withdraw lands the 2501 in the
+        # destination amount; the recovery fee is then
+        # the only withheld total left.
+        self.assertEqual(
+            (withdraw_final["destination_amount"],
+             withdraw_final["destination_withheld"]),
+            (97572, 2438))
+        # The refusal surface is pinned: withheld close
+        # Custom 35, wrong withdraw authority Custom 4.
+        self.assertEqual(
+            [(step["label"], step["error_code"])
+             for step in steps if step["error_code"]],
+            [("recover-with-nested-withheld", 35),
+             ("withdraw-nested-wrong-authority", 4),
+             ("withdraw-mint-wrong-authority", 4),
+             ("withdraw-destination-wrong-authority", 4),
+             ("recover-zero-with-withheld", 35),
+             ("withdraw-mint-wrong-authority", 4),
+             ("recover-with-nested-withheld", 35),
+             ("withdraw-nested-wrong-authority", 4)])
+
+    def _recover_nested_withheld_leg(self):
+        cases = []
+        summaries = []
+        for scenario in (
+                test_validator
+                .recover_nested_withheld_scenarios()):
+            initial = (
+                test_validator
+                .recover_nested_withheld_initial_model(
+                    scenario))
+            models = (
+                test_validator
+                .recover_nested_withheld_models(scenario))
+            previous = initial
+            for step, model in zip(
+                    scenario["steps"], models, strict=True):
+                cases.append({
+                    "scenario": scenario["name"],
+                    "label": step["label"],
+                    "action": step["action"],
+                    "expect_ok": step["expect_ok"],
+                    "actual_ok": step["expect_ok"],
+                    "error_kind": step["error_kind"],
+                    "err": (
+                        {"InstructionError": [
+                            0, {"Custom":
+                                step["error_code"]}]}
+                        if step["error_code"] else None),
+                    "state_match": True,
+                    "model": model,
+                    "unchanged": model == previous,
+                    "expect_unchanged": model == previous,
+                    "cpi_max_depth": 2,
+                    "cpi_inner_program_ids": [
+                        behavior.TOKEN_2022_PROGRAM_ID],
+                    "inner_instruction_count": 2})
+                previous = model
+            summaries.append({
+                "name": scenario["name"],
+                "initial_model": initial,
+                "final_model": models[-1],
+                "pre_state_match": True,
+                "nested_closed": True,
+                "nested_lamports_before": 798250,
+                "wallet_lamports_delta": 798250,
+                "fee_authority": "fee-authority",
+                "wallet": "wallet"})
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "wallet_signed": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "account_data_len": test_validator.EXT_ATA_LEN,
+            "mint_len": test_validator.RECOVER_EXT_MINT_LEN,
+            "fee_basis_points":
+                test_validator.EXT_FEE_BASIS_POINTS,
+            "fee_maximum": test_validator.EXT_FEE_MAXIMUM,
+            "funder_amount":
+                test_validator
+                .RECOVER_WITHHELD_FUNDER_AMOUNT,
+            "destination_transfer":
+                test_validator
+                .RECOVER_WITHHELD_DESTINATION_TRANSFER,
+            "nested_transfer":
+                test_validator
+                .RECOVER_WITHHELD_NESTED_TRANSFER,
+            "tiny_transfer":
+                test_validator.RECOVER_WITHHELD_TINY_TRANSFER,
+            "scenarios": summaries, "cases": cases}
+
+    def test_recover_nested_withheld_leg_gate(self):
+        leg = self._recover_nested_withheld_leg()
+        self.assertTrue(
+            test_validator
+            ._recover_nested_withheld_leg_ok(leg))
+        # A recovery that lands while the nested account
+        # still holds its withheld fee -- the first
+        # withheld refusal flipped to success -- fails,
+        # as do a moved refusal, a wrong Custom code, a
+        # missing close CPI on the withheld refusal, and
+        # a final model that leaves a withheld fee behind.
+        cases = [dict(c) for c in leg["cases"]]
+        cases[2]["actual_ok"] = True
+        self.assertFalse(
+            test_validator
+            ._recover_nested_withheld_leg_ok(
+                {**leg, "cases": cases}))
+        cases = [dict(c) for c in leg["cases"]]
+        cases[2]["unchanged"] = False
+        self.assertFalse(
+            test_validator
+            ._recover_nested_withheld_leg_ok(
+                {**leg, "cases": cases}))
+        cases = [dict(c) for c in leg["cases"]]
+        cases[2]["err"] = {"InstructionError": [
+            0, {"Custom": 4}]}
+        self.assertFalse(
+            test_validator
+            ._recover_nested_withheld_leg_ok(
+                {**leg, "cases": cases}))
+        cases = [dict(c) for c in leg["cases"]]
+        cases[2]["inner_instruction_count"] = 1
+        self.assertFalse(
+            test_validator
+            ._recover_nested_withheld_leg_ok(
+                {**leg, "cases": cases}))
+        summaries = [dict(s) for s in leg["scenarios"]]
+        summaries[0]["final_model"] = {
+            **summaries[0]["final_model"],
+            "destination_withheld": 3439}
+        self.assertFalse(
+            test_validator
+            ._recover_nested_withheld_leg_ok(
+                {**leg, "scenarios": summaries}))
+        self.assertFalse(
+            test_validator
+            ._recover_nested_withheld_leg_ok(
+                {**leg, "account_data_len":
+                 behavior.ACCOUNT_LEN + 5}))
+
     def test_recover_nested_destination_scenario_shapes(self):
         scenarios = (
             test_validator

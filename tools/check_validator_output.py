@@ -361,6 +361,159 @@ def check_associated_token_recover_nested_2022_extension(out):
         assert case["evidence"]["compute_units"] > 0, case
 
 
+def check_associated_token_recover_nested_2022_withheld(out):
+    recover = out[
+        "associated_token_recover_nested_2022_withheld"]
+    assert recover["preload"] == "agave genesis --bpf-program", recover
+    assert recover["all_agree"] and recover["pre_state_match"], recover
+    assert recover["wallet_signed"] is True, recover
+    assert (
+            recover["token_program_id"]
+            == "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        ), recover
+    assert (
+            recover["account_data_len"] == 182
+            and recover["mint_len"] == 278
+        ), recover
+    assert (
+            recover["fee_basis_points"] == 250
+            and recover["fee_maximum"] == 4000
+        ), recover
+    assert (
+            [s["name"] for s in recover["scenarios"]] == [
+            "funded-nested-harvest",
+            "zero-balance-nested-harvest",
+            "funded-nested-withdraw"]
+        ), recover
+    assert len(recover["cases"]) == 26, recover
+    assert (
+            [(c["scenario"], c["label"])
+             for c in recover["cases"]] == [
+            ("funded-nested-harvest", "recover-wrong-wallet"),
+            ("funded-nested-harvest", "recover-unsigned-wallet"),
+            ("funded-nested-harvest",
+             "recover-with-nested-withheld"),
+            ("funded-nested-harvest",
+             "withdraw-nested-wrong-authority"),
+            ("funded-nested-harvest",
+             "harvest-wrong-mint-source-skipped"),
+            ("funded-nested-harvest", "harvest-nested-to-mint"),
+            ("funded-nested-harvest",
+             "recover-nested-after-harvest"),
+            ("funded-nested-harvest",
+             "recover-again-after-close"),
+            ("funded-nested-harvest",
+             "withdraw-mint-wrong-authority"),
+            ("funded-nested-harvest",
+             "withdraw-mint-to-destination"),
+            ("funded-nested-harvest",
+             "withdraw-destination-wrong-authority"),
+            ("funded-nested-harvest",
+             "withdraw-destination-to-funder"),
+            ("funded-nested-harvest",
+             "withdraw-destination-again-zero"),
+            ("funded-nested-harvest",
+             "harvest-destination-again-zero"),
+            ("zero-balance-nested-harvest",
+             "recover-zero-with-withheld"),
+            ("zero-balance-nested-harvest",
+             "harvest-nested-to-mint"),
+            ("zero-balance-nested-harvest",
+             "recover-zero-after-harvest"),
+            ("zero-balance-nested-harvest",
+             "recover-again-after-close"),
+            ("zero-balance-nested-harvest",
+             "withdraw-mint-wrong-authority"),
+            ("zero-balance-nested-harvest",
+             "withdraw-mint-to-destination"),
+            ("funded-nested-withdraw",
+             "recover-with-nested-withheld"),
+            ("funded-nested-withdraw",
+             "withdraw-nested-unsigned-authority"),
+            ("funded-nested-withdraw",
+             "withdraw-nested-wrong-authority"),
+            ("funded-nested-withdraw",
+             "withdraw-nested-to-destination"),
+            ("funded-nested-withdraw",
+             "recover-nested-after-withdraw"),
+            ("funded-nested-withdraw",
+             "recover-again-after-close")]
+        ), recover
+    assert (
+            [c["actual_ok"] for c in recover["cases"]] == [
+            False, False, False, False, True, True, True,
+            False, False, True, False, True, True, True,
+            False, True, True, False, False, True,
+            False, False, False, True, True, False]
+        ), recover
+    # RecoverNested is refused while the nested account
+    # holds a withheld fee: the close CPI's Custom 35,
+    # after both CPIs ran, with every account unchanged.
+    # Wrong withdraw authority is Custom 4; re-recovering
+    # after the close is IllegalOwner with no CPI.
+    assert (
+            [c["error_kind"] for c in recover["cases"]] == [
+            "InvalidSeeds", "MissingRequiredSignature",
+            "Custom", "Custom", None, None, None,
+            "IllegalOwner", "Custom", None, "Custom", None,
+            None, None,
+            "Custom", None, None, "IllegalOwner", "Custom",
+            None,
+            "Custom", "MissingRequiredSignature", "Custom",
+            None, None, "IllegalOwner"]
+        ), recover
+    assert all(c["state_match"] for c in recover["cases"]), recover
+    assert (
+            [c["unchanged"] for c in recover["cases"]] == [
+            True, True, True, True, True, False, False,
+            True, True, False, True, False, True, True,
+            True, False, False, True, True, False,
+            True, True, True, False, False, True]
+        ), recover
+    assert (
+            [c["inner_instruction_count"]
+             for c in recover["cases"]
+             if c["action"] == "recover"] == [
+            2, 2, 0, 2, 2, 0, 2, 2, 0]
+        ), recover
+    funded, zero, withdraw = recover["scenarios"]
+    assert (
+            (funded["initial_model"]["nested_amount"],
+             funded["initial_model"]["nested_withheld"],
+             funded["initial_model"]["destination_amount"],
+             funded["initial_model"]["destination_withheld"])
+            == (97502, 2501, 39002, 1001)
+        ), recover
+    assert (
+            (funded["final_model"]["destination_amount"],
+             funded["final_model"]["destination_withheld"],
+             funded["final_model"]["funder_amount"],
+             funded["final_model"]["mint_withheld"])
+            == (136567, 0, 863433, 0)
+        ), recover
+    assert (
+            (zero["initial_model"]["nested_amount"],
+             zero["initial_model"]["nested_withheld"],
+             zero["final_model"]["destination_amount"])
+            == (0, 1, 8)
+        ), recover
+    assert (
+            (withdraw["final_model"]["destination_amount"],
+             withdraw["final_model"]["destination_withheld"])
+            == (97572, 2438)
+        ), recover
+    for summary in recover["scenarios"]:
+        assert summary["nested_closed"], recover
+        assert (
+                summary["wallet_lamports_delta"]
+                == summary["nested_lamports_before"] > 0
+            ), recover
+        assert summary["fee_authority"] != summary["wallet"], recover
+    for case in recover["cases"]:
+        assert case["evidence"]["available"], case
+        assert case["evidence"]["compute_units"] > 0, case
+
+
 def _check_recover_nested_destination(
         recover, token_program_id, account_data_len,
         extension_tail_hex, missing_kind):
@@ -5353,6 +5506,8 @@ SECTION_CHECKS = {
     "associated_token_recover_nested_2022": check_associated_token_recover_nested_2022,
     "associated_token_recover_nested_2022_extension":
         check_associated_token_recover_nested_2022_extension,
+    "associated_token_recover_nested_2022_withheld":
+        check_associated_token_recover_nested_2022_withheld,
     "associated_token_recover_nested_destination":
         check_associated_token_recover_nested_destination,
     "associated_token_recover_nested_destination_2022":
