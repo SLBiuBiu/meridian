@@ -168,7 +168,8 @@ OWN_RECEIPT = "memo-site-census-2026-12-27.json"
 LATER_RECEIPTS = {"memo-deserialize-2026-12-27.json",
                   "memo-census-push-2026-12-27.json",
                   "memo-serialized-entry-2026-12-28.json",
-                  "memo-census-abort-2026-12-28.json"}
+                  "memo-census-abort-2026-12-28.json",
+                  "memo-slice-correspondence-2026-12-28.json"}
 
 NEW_THEOREMS = [
     "mem_distinctSites",
