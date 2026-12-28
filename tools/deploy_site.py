@@ -148,6 +148,8 @@ def deploy(cli, project="meridian", team_id=None,
         state = _cli(cli, "get_deployment",
                      {"idOrUrl": deployment_id,
                       "teamId": payload["teamId"]})
+        if isinstance(state, dict) and "deployment" in state:
+            state = state["deployment"]
         status = (state.get("readyState") or state.get("status")
                   or state.get("state"))
         print(f"deployment state: {status}")
