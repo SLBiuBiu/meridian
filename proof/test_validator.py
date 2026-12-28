@@ -157,6 +157,32 @@ destination the recovery itself creates, a
 zero-balance nested account, and extensions other than
 TransferFeeConfig are not exercised there.
 
+Then the RecoverNested destination legs, against each
+pinned token program in turn, sampling the destination
+and zero-balance shapes the legs above leave out, five
+scenarios per leg on fresh wallets sharing two
+extension-free mints: a funded nested account whose
+destination ATA does not exist, one whose destination
+address holds lamports but no token account, one whose
+destination is pre-created at zero balance, a
+zero-balance nested account with no destination, and a
+zero-balance nested account recovering into a
+destination holding a balance. The pinned bytes do not
+create the destination: with no destination account
+the recovery is refused unchanged -- the transfer CPI
+is attempted even at zero nested balance -- and only
+after the caller creates the destination ATA does the
+same recovery succeed, into the zero-balance account.
+A zero-balance recovery still runs both CPIs (a zero
+transfer, then the close), leaves the destination's
+balance exactly as it was, and moves the nested rent
+to the wallet; recovering again after the close is
+refused unchanged. Every refusal leaves the nested,
+destination, and owner ATAs, both mints, and the
+wallet byte- and lamport-identical, exact modeled
+bytes after every case. Extension mints in these
+shapes are not exercised there.
+
 Then the multisig authority legs, against each pinned
 token program in turn (SPL Token, then Token-2022): a
 2-of-3 multisig account (355 bytes, modeled exactly)
@@ -1417,6 +1443,8 @@ LEG_NAMES = (
     "associated_token_recover_nested",
     "associated_token_recover_nested_2022",
     "associated_token_recover_nested_2022_extension",
+    "associated_token_recover_nested_destination",
+    "associated_token_recover_nested_destination_2022",
     "token_multisig",
     "token_2022_multisig",
     "token_multisig_authority",
@@ -1466,6 +1494,10 @@ LEG_RESULT_VARS = {
         "recover_nested_2022",
     "associated_token_recover_nested_2022_extension":
         "recover_nested_2022_extension",
+    "associated_token_recover_nested_destination":
+        "recover_nested_destination",
+    "associated_token_recover_nested_destination_2022":
+        "recover_nested_destination_2022",
     "token_multisig": "multisig",
     "token_2022_multisig": "multisig_2022",
     "token_multisig_authority": "multisig_authority",
@@ -12920,6 +12952,490 @@ def _recover_nested_extension_leg(url, payer):
     return leg
 
 
+# --- pinned RecoverNested destination/zero-balance legs -----------
+# The RecoverNested legs above recover into a destination
+# ATA that already holds a balance; these legs sample
+# what the destination's starting state and a zero
+# nested balance change, against each pinned token
+# program in turn. Five scenarios per leg, each on a
+# fresh wallet (so fresh owner, nested, and destination
+# ATAs) sharing two extension-free mints. The observed
+# behavior of the pinned bytes: RecoverNested does not
+# create the destination. Its account list carries no
+# system program, and with no destination account --
+# nonexistent, or lamports sitting at the address with
+# no token account -- the recovery is refused with
+# every watched account unchanged, the token transfer
+# CPI attempted and refused inside it (one inner
+# instruction), even when the nested balance is zero:
+# the zero transfer is not skipped. Creating the
+# destination ATA first (a plain Create, which also
+# succeeds over the lamport-funded address and keeps
+# those lamports) makes the same recovery succeed into
+# the zero-balance destination. A zero-balance nested
+# account recovering into an existing destination still
+# runs both CPIs -- a zero transfer, then the close --
+# leaves the destination balance exactly as it was, and
+# moves the nested rent to the wallet. Recovering again
+# after the close is refused IllegalOwner, unchanged,
+# with no CPI at all. The missing-destination error
+# kind is the token program's own: InvalidAccountData
+# from SPL Token, IncorrectProgramId from Token-2022.
+RECOVER_DESTINATION_FUNDED_LAMPORTS = 3_000_000
+
+
+def recover_nested_destination_scenarios(
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Scenario specs for the destination legs. Pure.
+
+    Each scenario: name, nested_amount,
+    destination_mode ("nonexistent", "lamport_funded",
+    or "pre_created"), destination_amount (the
+    destination balance at the first recovery attempt;
+    zero unless pre-created holding a balance), and
+    steps of {label, action, expect_ok, error_kind,
+    inner_instructions, reason}. action is "recover"
+    (the correct RecoverNested instruction, wallet
+    signed) or "create_destination" (a plain ATA
+    Create for the destination, fee payer signed).
+    inner_instructions is the expected CPI count where
+    the shape pins it -- two for a successful recovery
+    (transfer, then close, zero amount included), one
+    for a missing-destination refusal (the refused
+    transfer), zero for a re-recovery after the close
+    -- and None for a Create, whose inner count is the
+    ATA leg's surface, not this one's. Exactly one
+    recovery per scenario succeeds, and it closes the
+    nested account."""
+    missing_kind = (
+        "IncorrectProgramId"
+        if token_program_id
+        == behavior.TOKEN_2022_PROGRAM_ID
+        else "InvalidAccountData")
+
+    def recover(label, expect_ok, error_kind, inner,
+                reason=None):
+        return {"label": label, "action": "recover",
+                "expect_ok": expect_ok,
+                "error_kind": error_kind,
+                "inner_instructions": inner,
+                "reason": reason}
+
+    def create(label):
+        return {"label": label,
+                "action": "create_destination",
+                "expect_ok": True, "error_kind": None,
+                "inner_instructions": None,
+                "reason": None}
+
+    missing_reason = (
+        "the destination ATA does not exist and "
+        "RecoverNested does not create it")
+    again_reason = (
+        "the nested account is already closed")
+    return [
+        {"name": "funded-nested-no-destination",
+         "nested_amount": RECOVER_NESTED_AMOUNT,
+         "destination_mode": "nonexistent",
+         "destination_amount": 0,
+         "steps": [
+             recover("recover-no-destination", False,
+                     missing_kind, 1, missing_reason),
+             create("create-destination"),
+             recover("recover-into-zero-destination",
+                     True, None, 2),
+             recover("recover-again-after-close", False,
+                     "IllegalOwner", 0, again_reason)]},
+        {"name": "funded-nested-funded-destination-address",
+         "nested_amount": RECOVER_NESTED_AMOUNT,
+         "destination_mode": "lamport_funded",
+         "destination_amount": 0,
+         "steps": [
+             recover("recover-funded-destination-address",
+                     False, missing_kind, 1,
+                     "lamports at the destination address "
+                     "are not a token account, and "
+                     "RecoverNested does not create one "
+                     "over them"),
+             create("create-destination-over-funded-address"),
+             recover("recover-into-created-destination",
+                     True, None, 2)]},
+        {"name": "funded-nested-zero-destination",
+         "nested_amount": RECOVER_NESTED_AMOUNT,
+         "destination_mode": "pre_created",
+         "destination_amount": 0,
+         "steps": [
+             recover("recover-into-pre-created-zero-"
+                     "destination", True, None, 2)]},
+        {"name": "zero-nested-no-destination",
+         "nested_amount": 0,
+         "destination_mode": "nonexistent",
+         "destination_amount": 0,
+         "steps": [
+             recover("recover-zero-no-destination", False,
+                     missing_kind, 1,
+                     "a zero nested balance still attempts "
+                     "the transfer CPI, so the missing "
+                     "destination refuses it too"),
+             create("create-destination"),
+             recover("recover-zero-into-zero-destination",
+                     True, None, 2)]},
+        {"name": "zero-nested-funded-destination",
+         "nested_amount": 0,
+         "destination_mode": "pre_created",
+         "destination_amount": RECOVER_DESTINATION_AMOUNT,
+         "steps": [
+             recover("recover-zero-into-funded-"
+                     "destination", True, None, 2),
+             recover("recover-again-after-close", False,
+                     "IllegalOwner", 0, again_reason)]},
+    ]
+
+
+def _recover_nested_destination_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """RecoverNested destination/zero-balance shapes on
+    the validator, against one pinned token program.
+
+    Setup creates two extension-free mints once, then
+    per scenario a fresh wallet with its owner ATA
+    (funded RECOVER_OWNER_AMOUNT, so a recovery that
+    touched it would show), the nested ATA funded to
+    the scenario amount (zero included: created, never
+    minted to), and the destination in the scenario's
+    starting state. Bytes and lamports of the nested,
+    destination, and owner ATAs, both mints, and the
+    wallet are read back after every step and compared
+    to the exact modeled state: refusals must leave
+    the snapshot identical, a Create must land the
+    modeled zero-balance destination (keeping any
+    lamports already at the address), and the one
+    successful recovery must close the nested account,
+    land its full balance on the destination's exact
+    modeled bytes, leave the owner ATA and both mints
+    untouched, and move the nested rent to the wallet.
+    Genesis preload of the pinned Associated Token and
+    token bytes, as in the other legs; not an audit."""
+    ata_key = chain.b58decode(ATA_PROGRAM_ID)
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-recover-nested-destination{suffix}"
+            f"-{name}".encode()).digest())
+
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    mint_kps = {"owner_mint": throwaway("owner-mint"),
+                "nested_mint": throwaway("nested-mint")}
+    for role, kp in mint_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [behavior.MINT_LEN])
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, behavior.MINT_LEN)
+            + token_key)])
+        send_step(f"initialize-{role}", [payer], [(
+            token_key, [(kp.pubkey, False, True)],
+            bytes([20, behavior.DECIMALS]) + payer.pubkey
+            + b"\x00")])
+    owner_mint = mint_kps["owner_mint"].pubkey
+    nested_mint = mint_kps["nested_mint"].pubkey
+    expected_tail = (bytes([2]) + struct.pack("<HH", 7, 0)
+                     if is_2022 else b"")
+    account_len = behavior.ACCOUNT_LEN + len(expected_tail)
+    ata_rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [account_len])
+
+    def modeled(mint, owner, amount):
+        return behavior.encode_account({
+            "initialized": True, "mint": mint, "owner": owner,
+            "amount": amount, "delegate": None, "state": 1,
+            "is_native": None, "delegated_amount": 0,
+            "close_authority": None}) + expected_tail
+
+    def create_ata_instruction(address, owner, mint):
+        return (ata_key,
+                [(payer.pubkey, True, True),
+                 (address, False, True),
+                 (owner, False, False),
+                 (mint, False, False),
+                 (system_key, False, False),
+                 (token_key, False, False)],
+                b"\x00")
+
+    def mint_to_instruction(mint, dest, amount):
+        return (token_key,
+                [(mint, False, True), (dest, False, True),
+                 (payer.pubkey, True, False)],
+                bytes([7]) + struct.pack("<Q", amount))
+
+    rows = []
+    summaries = []
+    for spec in recover_nested_destination_scenarios(
+            token_program_id):
+        name = spec["name"]
+        wallet = throwaway(f"{name}-wallet")
+        send_step(f"{name}-fund-wallet", [payer], [(
+            system_key,
+            [(payer.pubkey, True, True),
+             (wallet.pubkey, False, True)],
+            struct.pack("<IQ", 2, 1_000_000))])
+        owner_ata, _bump = ata_address(
+            wallet.pubkey, owner_mint, token_program_id)
+        nested, _bump = ata_address(
+            owner_ata, nested_mint, token_program_id)
+        destination, _bump = ata_address(
+            wallet.pubkey, nested_mint, token_program_id)
+        send_step(f"{name}-create-owner-ata", [payer], [
+            create_ata_instruction(
+                owner_ata, wallet.pubkey, owner_mint)])
+        send_step(f"{name}-create-nested-ata", [payer], [
+            create_ata_instruction(
+                nested, owner_ata, nested_mint)])
+        send_step(f"{name}-mint-owner-amount", [payer], [
+            mint_to_instruction(
+                owner_mint, owner_ata, RECOVER_OWNER_AMOUNT)])
+        if spec["nested_amount"]:
+            send_step(f"{name}-mint-nested-amount", [payer], [
+                mint_to_instruction(
+                    nested_mint, nested,
+                    spec["nested_amount"])])
+        if spec["destination_mode"] == "pre_created":
+            send_step(f"{name}-create-destination-ata",
+                      [payer], [
+                          create_ata_instruction(
+                              destination, wallet.pubkey,
+                              nested_mint)])
+            if spec["destination_amount"]:
+                send_step(
+                    f"{name}-mint-destination-amount",
+                    [payer], [
+                        mint_to_instruction(
+                            nested_mint, destination,
+                            spec["destination_amount"])])
+        elif spec["destination_mode"] == "lamport_funded":
+            send_step(f"{name}-fund-destination-address",
+                      [payer], [(
+                          system_key,
+                          [(payer.pubkey, True, True),
+                           (destination, False, True)],
+                          struct.pack(
+                              "<IQ", 2,
+                              RECOVER_DESTINATION_FUNDED_LAMPORTS))])
+
+        # Exact modeled state at the first step, then
+        # updated step by step as the modeled outcome
+        # lands. Mint bytes are not modeled (supply is
+        # shared across scenarios); the mints enter the
+        # snapshot as read, so a step that changed them
+        # still breaks the comparison.
+        if spec["destination_mode"] == "nonexistent":
+            destination_state = (0, None)
+        elif spec["destination_mode"] == "lamport_funded":
+            destination_state = (
+                RECOVER_DESTINATION_FUNDED_LAMPORTS, b"")
+        else:
+            destination_state = (
+                ata_rent,
+                modeled(nested_mint, wallet.pubkey,
+                        spec["destination_amount"]))
+        watched = {"nested": nested,
+                   "destination": destination,
+                   "owner_ata": owner_ata,
+                   "wallet": wallet.pubkey,
+                   "owner_mint": owner_mint,
+                   "nested_mint": nested_mint}
+
+        def snapshot():
+            return {role: _read_account(url, pubkey)
+                    for role, pubkey in watched.items()}
+
+        expected = {
+            "nested": (ata_rent,
+                       modeled(nested_mint, owner_ata,
+                               spec["nested_amount"])),
+            "destination": destination_state,
+            "owner_ata": (ata_rent,
+                          modeled(owner_mint, wallet.pubkey,
+                                  RECOVER_OWNER_AMOUNT)),
+            "wallet": (1_000_000, b""),
+        }
+        start = snapshot()
+        for role in ("owner_mint", "nested_mint"):
+            expected[role] = start[role]
+        pre_state_match = start == expected
+        destination_amount = spec["destination_amount"]
+        destination_lamports_before = destination_state[0]
+        nested_lamports_before = ata_rent
+        for step in spec["steps"]:
+            before = snapshot()
+            if step["action"] == "create_destination":
+                instruction = create_ata_instruction(
+                    destination, wallet.pubkey, nested_mint)
+                signers = [payer]
+            else:
+                instruction = recover_nested_instruction(
+                    nested, nested_mint, destination,
+                    owner_ata, owner_mint, wallet.pubkey,
+                    token_program_id)
+                signers = [payer, wallet]
+            sig, status = _send(url, payer, signers,
+                                [instruction])
+            err = status.get("err")
+            after = snapshot()
+            if err is None and \
+                    step["action"] == "create_destination":
+                expected["destination"] = (
+                    max(before["destination"][0], ata_rent),
+                    modeled(nested_mint, wallet.pubkey,
+                            destination_amount))
+            elif err is None:
+                destination_amount += spec["nested_amount"]
+                expected["nested"] = (0, None)
+                expected["destination"] = (
+                    before["destination"][0],
+                    modeled(nested_mint, wallet.pubkey,
+                            destination_amount))
+                expected["wallet"] = (
+                    before["wallet"][0]
+                    + nested_lamports_before, b"")
+            evidence = _tx_evidence(url, sig)
+            rows.append({
+                "scenario": name,
+                "label": step["label"],
+                "action": step["action"],
+                "expect_ok": step["expect_ok"],
+                "expect_reason": step["reason"],
+                "expected_error_kind": step["error_kind"],
+                "expected_inner_instructions":
+                    step["inner_instructions"],
+                "sig": sig,
+                "err": err,
+                "error_kind": instruction_error_kind(err),
+                "actual_ok": err is None,
+                "unchanged": after == before,
+                "state_match": after == expected,
+                "inner_instruction_count":
+                    evidence["inner_instruction_count"],
+                "cpi_max_depth": evidence["cpi"]["max_depth"],
+                "cpi_inner_program_ids":
+                    evidence["cpi"]["inner_program_ids"],
+                "evidence": evidence,
+            })
+        final = snapshot()
+        summaries.append({
+            "name": name,
+            "wallet": wallet.address,
+            "owner_ata": chain.b58encode(owner_ata),
+            "nested_ata": chain.b58encode(nested),
+            "destination_ata": chain.b58encode(destination),
+            "nested_amount": spec["nested_amount"],
+            "destination_mode": spec["destination_mode"],
+            "destination_amount_before":
+                spec["destination_amount"],
+            "destination_amount_after": destination_amount,
+            "destination_lamports_before":
+                destination_lamports_before,
+            "destination_lamports_after":
+                final["destination"][0],
+            "destination_bytes_match":
+                final["destination"][1]
+                == modeled(nested_mint, wallet.pubkey,
+                           destination_amount),
+            "destination_decoded": behavior.decode_account(
+                final["destination"][1])
+                if final["destination"][1] else None,
+            "nested_closed": final["nested"] == (0, None),
+            "nested_lamports_before": nested_lamports_before,
+            "wallet_lamports_delta":
+                final["wallet"][0] - start["wallet"][0],
+            "owner_ata_unchanged":
+                final["owner_ata"] == start["owner_ata"],
+            "mints_unchanged":
+                final["owner_mint"] == start["owner_mint"]
+                and final["nested_mint"]
+                == start["nested_mint"],
+            "pre_state_match": pre_state_match,
+            "final_state_match": final == expected,
+        })
+    leg = {
+        "note": "pinned Associated Token and "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at their canonical "
+                "ids, as in the ATA legs; five scenarios "
+                "on fresh wallets sharing two "
+                "extension-free mints sample the "
+                "destination starting state and a zero "
+                "nested balance. RecoverNested does not "
+                "create the destination: a nonexistent "
+                "or lamport-funded-only destination "
+                "refuses the recovery unchanged, zero "
+                "nested balance included, and the same "
+                "recovery succeeds once the caller "
+                "creates the destination ATA. A "
+                "zero-balance recovery still transfers "
+                "zero and closes, leaving the "
+                "destination balance exact and moving "
+                "the nested rent to the wallet, which "
+                "signs every recovery; the fee payer is "
+                "a separate key. Extension mints in "
+                "these shapes are not exercised; "
+                "not an audit",
+        "token_program_id": token_program_id,
+        "account_data_len": account_len,
+        "extension_tail_hex": expected_tail.hex(),
+        "wallet_signed": True,
+        "owner_mint": chain.b58encode(owner_mint),
+        "nested_mint": chain.b58encode(nested_mint),
+        "owner_amount": RECOVER_OWNER_AMOUNT,
+        "nested_amount": RECOVER_NESTED_AMOUNT,
+        "destination_funded_lamports":
+            RECOVER_DESTINATION_FUNDED_LAMPORTS,
+        "setup": setup,
+        "pre_state_match": all(
+            s["pre_state_match"] for s in summaries),
+        "scenarios": summaries,
+        "cases": rows,
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and leg["pre_state_match"]
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["error_kind"]
+                == r["expected_error_kind"]
+                and r["state_match"]
+                and (r["unchanged"] == (not r["expect_ok"]))
+                and (r["expected_inner_instructions"] is None
+                     or r["inner_instruction_count"]
+                     == r["expected_inner_instructions"])
+                for r in rows)
+        and all(s["nested_closed"]
+                and s["final_state_match"]
+                and s["destination_bytes_match"]
+                and s["destination_amount_after"]
+                == s["destination_amount_before"]
+                + s["nested_amount"]
+                and s["wallet_lamports_delta"]
+                == s["nested_lamports_before"] > 0
+                and s["owner_ata_unchanged"]
+                and s["mints_unchanged"]
+                for s in summaries))
+    return leg
+
+
 # --- pinned real Address Lookup Table leg -------------------------
 # Model of the lookup-table program's sampled surface. Table
 # account layout, modeled byte for byte: a 56-byte meta
@@ -15234,6 +15750,19 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     _recover_nested_extension_leg(url, payer)
                 recover_nested_2022_extension["preload"] = \
                     preload
+            if "associated_token_recover_nested_destination" \
+                    in selected:
+                recover_nested_destination = \
+                    _recover_nested_destination_leg(url, payer)
+                recover_nested_destination["preload"] = preload
+            if "associated_token_recover_nested_destination_2022" \
+                    in selected:
+                recover_nested_destination_2022 = \
+                    _recover_nested_destination_leg(
+                        url, payer,
+                        behavior.TOKEN_2022_PROGRAM_ID)
+                recover_nested_destination_2022["preload"] = \
+                    preload
             if "token_multisig" in selected:
                 multisig = _multisig_leg(url, payer)
                 multisig["preload"] = preload
@@ -15679,6 +16208,123 @@ def _recover_nested_extension_leg_ok(leg):
         and leg.get("cpi_inner_program_ids")
             == [behavior.TOKEN_2022_PROGRAM_ID]
         and leg.get("inner_instruction_count") == 2)
+
+
+def _recover_nested_destination_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a RecoverNested destination
+    leg against one token program. Pure. The five
+    scenarios and their steps must match the pure spec
+    exactly: a missing or lamport-funded-only
+    destination refuses the recovery unchanged with
+    the token program's own error kind and one inner
+    instruction (the refused transfer), zero nested
+    balance included; the caller's Create then lands
+    the destination and the same recovery succeeds
+    with two inner instructions; a zero-balance
+    recovery leaves the destination balance exact;
+    re-recovering after the close refuses IllegalOwner
+    with no CPI. Every scenario ends with the nested
+    account closed, the destination at its starting
+    balance plus the nested amount on modeled bytes,
+    the nested rent in the wallet, and the owner ATA
+    and both mints untouched. The destination's final
+    lamports are the ATA rent, except the
+    lamport-funded scenario, which keeps its funded
+    lamports through the Create and the recovery."""
+    specs = recover_nested_destination_scenarios(
+        token_program_id)
+    cases = leg.get("cases") or []
+    summaries = leg.get("scenarios") or []
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    expected_steps = [
+        (spec["name"], step) for spec in specs
+        for step in spec["steps"]]
+    if len(cases) != len(expected_steps) or \
+            len(summaries) != len(specs):
+        return False
+    for case, (name, step) in zip(cases, expected_steps):
+        if not (
+                case.get("scenario") == name
+                and case.get("label") == step["label"]
+                and case.get("action") == step["action"]
+                and case.get("expect_ok") == step["expect_ok"]
+                and case.get("actual_ok") == step["expect_ok"]
+                and case.get("error_kind")
+                == step["error_kind"]
+                and case.get("state_match")
+                and case.get("unchanged")
+                == (not step["expect_ok"])
+                and (step["inner_instructions"] is None
+                     or case.get("inner_instruction_count")
+                     == step["inner_instructions"])
+                and (step["action"] != "recover"
+                     or not step["expect_ok"]
+                     or (case.get("cpi_max_depth") == 2
+                         and case.get(
+                             "cpi_inner_program_ids")
+                         == [token_program_id]))):
+            return False
+    for summary, spec in zip(summaries, specs):
+        if not (
+                summary.get("name") == spec["name"]
+                and summary.get("nested_amount")
+                == spec["nested_amount"]
+                and summary.get("destination_mode")
+                == spec["destination_mode"]
+                and summary.get("destination_amount_before")
+                == spec["destination_amount"]
+                and summary.get("destination_amount_after")
+                == spec["destination_amount"]
+                + spec["nested_amount"]
+                and (summary.get("destination_decoded")
+                     or {}).get("amount")
+                == spec["destination_amount"]
+                + spec["nested_amount"]
+                and summary.get("destination_bytes_match")
+                and summary.get("nested_closed")
+                and summary.get("nested_lamports_before")
+                and summary.get("wallet_lamports_delta")
+                == summary.get("nested_lamports_before")
+                and summary.get("destination_lamports_after")
+                == (RECOVER_DESTINATION_FUNDED_LAMPORTS
+                    if spec["destination_mode"]
+                    == "lamport_funded"
+                    else summary.get(
+                        "nested_lamports_before"))
+                and summary.get("destination_lamports_before")
+                == (RECOVER_DESTINATION_FUNDED_LAMPORTS
+                    if spec["destination_mode"]
+                    == "lamport_funded"
+                    else summary.get(
+                        "nested_lamports_before")
+                    if spec["destination_mode"]
+                    == "pre_created" else 0)
+                and summary.get("owner_ata_unchanged")
+                and summary.get("mints_unchanged")
+                and summary.get("pre_state_match")
+                and summary.get("final_state_match")):
+            return False
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("wallet_signed") is True
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("account_data_len") == (
+            behavior.ACCOUNT_LEN + 5 if is_2022
+            else behavior.ACCOUNT_LEN)
+        and leg.get("extension_tail_hex") == (
+            "0207000000" if is_2022 else "")
+        and leg.get("owner_amount") == RECOVER_OWNER_AMOUNT
+        and leg.get("nested_amount")
+        == RECOVER_NESTED_AMOUNT
+        and leg.get("destination_funded_lamports")
+        == RECOVER_DESTINATION_FUNDED_LAMPORTS
+        and len({s.get("wallet") for s in summaries})
+        == len(specs)
+        and len({s.get("nested_ata") for s in summaries})
+        == len(specs))
 
 
 def _multisig_leg_ok(
@@ -18273,6 +18919,16 @@ def _run_ok(out):
                 out.get(
                     "associated_token_recover_nested_2022"
                     "_extension") or {}),
+        "associated_token_recover_nested_destination":
+            lambda: _recover_nested_destination_leg_ok(
+                out.get(
+                    "associated_token_recover_nested"
+                    "_destination") or {}),
+        "associated_token_recover_nested_destination_2022":
+            lambda: _recover_nested_destination_leg_ok(
+                out.get(
+                    "associated_token_recover_nested"
+                    "_destination_2022") or {}, token_2022),
         "token_multisig": lambda: _multisig_leg_ok(
             out.get("token_multisig") or {}),
         "token_2022_multisig": lambda: _multisig_leg_ok(

@@ -361,6 +361,139 @@ def check_associated_token_recover_nested_2022_extension(out):
         assert case["evidence"]["compute_units"] > 0, case
 
 
+def _check_recover_nested_destination(
+        recover, token_program_id, account_data_len,
+        extension_tail_hex, missing_kind):
+    assert recover["preload"] == "agave genesis --bpf-program", recover
+    assert recover["all_agree"] and recover["pre_state_match"], recover
+    assert recover["wallet_signed"] is True, recover
+    assert recover["token_program_id"] == token_program_id, recover
+    assert (
+            recover["account_data_len"] == account_data_len
+            and recover["extension_tail_hex"] == extension_tail_hex
+        ), recover
+    assert recover["owner_amount"] == 111, recover
+    assert recover["nested_amount"] == 424242, recover
+    assert recover["destination_funded_lamports"] == 3000000, recover
+    assert (
+            [(c["scenario"], c["label"]) for c in recover["cases"]] == [
+            ("funded-nested-no-destination", "recover-no-destination"),
+            ("funded-nested-no-destination", "create-destination"),
+            ("funded-nested-no-destination",
+             "recover-into-zero-destination"),
+            ("funded-nested-no-destination", "recover-again-after-close"),
+            ("funded-nested-funded-destination-address",
+             "recover-funded-destination-address"),
+            ("funded-nested-funded-destination-address",
+             "create-destination-over-funded-address"),
+            ("funded-nested-funded-destination-address",
+             "recover-into-created-destination"),
+            ("funded-nested-zero-destination",
+             "recover-into-pre-created-zero-destination"),
+            ("zero-nested-no-destination", "recover-zero-no-destination"),
+            ("zero-nested-no-destination", "create-destination"),
+            ("zero-nested-no-destination",
+             "recover-zero-into-zero-destination"),
+            ("zero-nested-funded-destination",
+             "recover-zero-into-funded-destination"),
+            ("zero-nested-funded-destination", "recover-again-after-close")]
+        ), recover
+    assert (
+            [c["actual_ok"] for c in recover["cases"]] == [
+            False, True, True, False, False, True, True, True,
+            False, True, True, True, False]
+        ), recover
+    # RecoverNested does not create the destination: the
+    # missing-destination refusals carry the token
+    # program's own error kind, zero nested balance
+    # included, and re-recovering after the close is
+    # IllegalOwner.
+    assert (
+            [c["error_kind"] for c in recover["cases"]] == [
+            missing_kind, None, None, "IllegalOwner",
+            missing_kind, None, None, None,
+            missing_kind, None, None, None, "IllegalOwner"]
+        ), recover
+    assert all(c["state_match"] for c in recover["cases"]), recover
+    assert (
+            [c["unchanged"] for c in recover["cases"]] == [
+            True, False, False, True, True, False, False, False,
+            True, False, False, False, True]
+        ), recover
+    # One inner instruction on a missing-destination
+    # refusal (the refused transfer CPI), two on every
+    # successful recovery (transfer, then close, zero
+    # amount included), none on a re-recovery.
+    assert (
+            [c["inner_instruction_count"] for c in recover["cases"]
+             if c["action"] == "recover"] == [
+            1, 2, 0, 1, 2, 2, 1, 2, 2, 0]
+        ), recover
+    scenarios = {s["name"]: s for s in recover["scenarios"]}
+    assert (
+            [s["name"] for s in recover["scenarios"]] == [
+            "funded-nested-no-destination",
+            "funded-nested-funded-destination-address",
+            "funded-nested-zero-destination",
+            "zero-nested-no-destination",
+            "zero-nested-funded-destination"]
+        ), recover
+    for name, nested_amount, mode, before, after in (
+            ("funded-nested-no-destination", 424242,
+             "nonexistent", 0, 424242),
+            ("funded-nested-funded-destination-address", 424242,
+             "lamport_funded", 0, 424242),
+            ("funded-nested-zero-destination", 424242,
+             "pre_created", 0, 424242),
+            ("zero-nested-no-destination", 0,
+             "nonexistent", 0, 0),
+            ("zero-nested-funded-destination", 0,
+             "pre_created", 7, 7)):
+        scenario = scenarios[name]
+        assert scenario["nested_amount"] == nested_amount, scenario
+        assert scenario["destination_mode"] == mode, scenario
+        assert scenario["destination_amount_before"] == before, scenario
+        assert scenario["destination_amount_after"] == after, scenario
+        assert scenario["destination_decoded"]["amount"] == after, scenario
+        assert scenario["destination_bytes_match"], scenario
+        assert scenario["nested_closed"], scenario
+        assert (
+                scenario["wallet_lamports_delta"]
+                == scenario["nested_lamports_before"] > 0
+            ), scenario
+        assert scenario["owner_ata_unchanged"], scenario
+        assert scenario["mints_unchanged"], scenario
+        assert scenario["pre_state_match"], scenario
+        assert scenario["final_state_match"], scenario
+    funded = scenarios["funded-nested-funded-destination-address"]
+    assert funded["destination_lamports_before"] == 3000000, funded
+    assert funded["destination_lamports_after"] == 3000000, funded
+    for case in recover["cases"]:
+        assert case["evidence"]["available"], case
+        assert case["evidence"]["compute_units"] > 0, case
+
+
+def check_associated_token_recover_nested_destination(out):
+    _check_recover_nested_destination(
+        out["associated_token_recover_nested_destination"],
+        "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        165, "", "InvalidAccountData")
+
+
+def check_associated_token_recover_nested_destination_2022(out):
+    recover = out["associated_token_recover_nested_destination"]
+    recover_2022 = out[
+        "associated_token_recover_nested_destination_2022"]
+    _check_recover_nested_destination(
+        recover_2022,
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+        170, "0207000000", "IncorrectProgramId")
+    assert (
+            [s["nested_ata"] for s in recover_2022["scenarios"]]
+            != [s["nested_ata"] for s in recover["scenarios"]]
+        ), recover_2022
+
+
 def check_token_multisig(out):
     multisig = out["token_multisig"]
     assert multisig["preload"] == "agave genesis --bpf-program", multisig
@@ -2689,6 +2822,10 @@ SECTION_CHECKS = {
     "associated_token_recover_nested_2022": check_associated_token_recover_nested_2022,
     "associated_token_recover_nested_2022_extension":
         check_associated_token_recover_nested_2022_extension,
+    "associated_token_recover_nested_destination":
+        check_associated_token_recover_nested_destination,
+    "associated_token_recover_nested_destination_2022":
+        check_associated_token_recover_nested_destination_2022,
     "token_multisig": check_token_multisig,
     "token_2022_multisig": check_token_2022_multisig,
     "token_multisig_authority": check_token_multisig_authority,

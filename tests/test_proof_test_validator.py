@@ -1012,6 +1012,278 @@ class TransactionShapeTest(unittest.TestCase):
             ._recover_nested_extension_leg_ok(
                 {**leg, "inner_instruction_count": 1}))
 
+    def test_recover_nested_destination_scenario_shapes(self):
+        scenarios = (
+            test_validator
+            .recover_nested_destination_scenarios())
+        self.assertEqual(
+            [s["name"] for s in scenarios],
+            ["funded-nested-no-destination",
+             "funded-nested-funded-destination-address",
+             "funded-nested-zero-destination",
+             "zero-nested-no-destination",
+             "zero-nested-funded-destination"])
+        self.assertEqual(
+            [(s["nested_amount"], s["destination_mode"],
+              s["destination_amount"]) for s in scenarios],
+            [(test_validator.RECOVER_NESTED_AMOUNT,
+              "nonexistent", 0),
+             (test_validator.RECOVER_NESTED_AMOUNT,
+              "lamport_funded", 0),
+             (test_validator.RECOVER_NESTED_AMOUNT,
+              "pre_created", 0),
+             (0, "nonexistent", 0),
+             (0, "pre_created",
+              test_validator.RECOVER_DESTINATION_AMOUNT)])
+        steps = [step for s in scenarios
+                 for step in s["steps"]]
+        self.assertEqual(len(steps), 13)
+        # Exactly one recovery succeeds per scenario, and
+        # it is the step that closes the nested account;
+        # a Create only ever precedes it, in the
+        # scenarios whose destination starts missing.
+        for scenario in scenarios:
+            recoveries = [
+                step for step in scenario["steps"]
+                if step["action"] == "recover"]
+            self.assertEqual(
+                sum(step["expect_ok"]
+                    for step in recoveries), 1, scenario)
+            creates = [
+                step for step in scenario["steps"]
+                if step["action"] == "create_destination"]
+            self.assertEqual(
+                len(creates),
+                0 if scenario["destination_mode"]
+                == "pre_created" else 1, scenario)
+        # The missing-destination refusal is the token
+        # program's own error kind, one inner instruction
+        # (the refused transfer CPI) even at zero nested
+        # balance; a successful recovery is two (transfer,
+        # then close); re-recovering after the close is
+        # IllegalOwner with no CPI.
+        self.assertEqual(
+            [(step["label"], step["error_kind"],
+              step["inner_instructions"])
+             for step in steps
+             if step["action"] == "recover"],
+            [("recover-no-destination",
+              "InvalidAccountData", 1),
+             ("recover-into-zero-destination", None, 2),
+             ("recover-again-after-close",
+              "IllegalOwner", 0),
+             ("recover-funded-destination-address",
+              "InvalidAccountData", 1),
+             ("recover-into-created-destination", None, 2),
+             ("recover-into-pre-created-zero-destination",
+              None, 2),
+             ("recover-zero-no-destination",
+              "InvalidAccountData", 1),
+             ("recover-zero-into-zero-destination",
+              None, 2),
+             ("recover-zero-into-funded-destination",
+              None, 2),
+             ("recover-again-after-close",
+              "IllegalOwner", 0)])
+        # Token-2022 names its own missing-destination
+        # kind and nothing else moves.
+        scenarios_2022 = (
+            test_validator
+            .recover_nested_destination_scenarios(
+                behavior.TOKEN_2022_PROGRAM_ID))
+        self.assertEqual(
+            [s["name"] for s in scenarios_2022],
+            [s["name"] for s in scenarios])
+        self.assertEqual(
+            [step["error_kind"] for s in scenarios_2022
+             for step in s["steps"]
+             if step["error_kind"] not in (None,
+                                           "IllegalOwner")],
+            ["IncorrectProgramId"] * 3)
+        self.assertGreater(
+            test_validator
+            .RECOVER_DESTINATION_FUNDED_LAMPORTS, 0)
+
+    def _recover_nested_destination_leg(
+            self, token_program_id=
+            behavior.TOKEN_PROGRAM_ID):
+        is_2022 = token_program_id == \
+            behavior.TOKEN_2022_PROGRAM_ID
+        rent = 767350 if is_2022 else 754475
+        specs = (
+            test_validator
+            .recover_nested_destination_scenarios(
+                token_program_id))
+        cases = []
+        summaries = []
+        for index, spec in enumerate(specs):
+            for step in spec["steps"]:
+                cases.append({
+                    "scenario": spec["name"],
+                    "label": step["label"],
+                    "action": step["action"],
+                    "expect_ok": step["expect_ok"],
+                    "actual_ok": step["expect_ok"],
+                    "error_kind": step["error_kind"],
+                    "state_match": True,
+                    "unchanged": not step["expect_ok"],
+                    "inner_instruction_count":
+                        step["inner_instructions"]
+                        if step["inner_instructions"]
+                        is not None else 4,
+                    "cpi_max_depth": 2,
+                    "cpi_inner_program_ids":
+                        [token_program_id]})
+            summaries.append({
+                "name": spec["name"],
+                "wallet": f"wallet-{index}",
+                "nested_ata": f"nested-{index}",
+                "nested_amount": spec["nested_amount"],
+                "destination_mode":
+                    spec["destination_mode"],
+                "destination_amount_before":
+                    spec["destination_amount"],
+                "destination_amount_after":
+                    spec["destination_amount"]
+                    + spec["nested_amount"],
+                "destination_decoded": {
+                    "amount": spec["destination_amount"]
+                    + spec["nested_amount"]},
+                "destination_bytes_match": True,
+                "destination_lamports_before": (
+                    test_validator
+                    .RECOVER_DESTINATION_FUNDED_LAMPORTS
+                    if spec["destination_mode"]
+                    == "lamport_funded"
+                    else rent if spec["destination_mode"]
+                    == "pre_created" else 0),
+                "destination_lamports_after": (
+                    test_validator
+                    .RECOVER_DESTINATION_FUNDED_LAMPORTS
+                    if spec["destination_mode"]
+                    == "lamport_funded" else rent),
+                "nested_closed": True,
+                "nested_lamports_before": rent,
+                "wallet_lamports_delta": rent,
+                "owner_ata_unchanged": True,
+                "mints_unchanged": True,
+                "pre_state_match": True,
+                "final_state_match": True})
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "wallet_signed": True,
+            "token_program_id": token_program_id,
+            "account_data_len": behavior.ACCOUNT_LEN
+            + (5 if is_2022 else 0),
+            "extension_tail_hex":
+                "0207000000" if is_2022 else "",
+            "owner_amount":
+                test_validator.RECOVER_OWNER_AMOUNT,
+            "nested_amount":
+                test_validator.RECOVER_NESTED_AMOUNT,
+            "destination_funded_lamports":
+                test_validator
+                .RECOVER_DESTINATION_FUNDED_LAMPORTS,
+            "scenarios": summaries,
+            "cases": cases}
+
+    def test_recover_nested_destination_leg_gate(self):
+        leg = self._recover_nested_destination_leg()
+        self.assertTrue(
+            test_validator
+            ._recover_nested_destination_leg_ok(leg))
+        leg_2022 = self._recover_nested_destination_leg(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertTrue(
+            test_validator
+            ._recover_nested_destination_leg_ok(
+                leg_2022, behavior.TOKEN_2022_PROGRAM_ID))
+        # The SPL leg does not pass the Token-2022 gate:
+        # account length, tail, CPI program, and the
+        # missing-destination error kind all differ.
+        self.assertFalse(
+            test_validator
+            ._recover_nested_destination_leg_ok(
+                leg, behavior.TOKEN_2022_PROGRAM_ID))
+        # A destination the recovery created itself --
+        # the first refusal succeeding -- fails, as do a
+        # refusal that moved state, a swapped error kind,
+        # and a missing close CPI on the zero recovery.
+        self.assertFalse(
+            test_validator
+            ._recover_nested_destination_leg_ok(
+                {**leg, "cases": [
+                    {**leg["cases"][0], "actual_ok": True,
+                     "error_kind": None,
+                     "unchanged": False},
+                    *leg["cases"][1:]]}))
+        self.assertFalse(
+            test_validator
+            ._recover_nested_destination_leg_ok(
+                {**leg, "cases": [
+                    {**leg["cases"][0],
+                     "unchanged": False},
+                    *leg["cases"][1:]]}))
+        self.assertFalse(
+            test_validator
+            ._recover_nested_destination_leg_ok(
+                {**leg, "cases": [
+                    {**leg["cases"][0],
+                     "error_kind": "IncorrectProgramId"},
+                    *leg["cases"][1:]]}))
+        zero_recovery = next(
+            i for i, case in enumerate(leg["cases"])
+            if case["label"]
+            == "recover-zero-into-funded-destination")
+        self.assertFalse(
+            test_validator
+            ._recover_nested_destination_leg_ok(
+                {**leg, "cases": [
+                    *leg["cases"][:zero_recovery],
+                    {**leg["cases"][zero_recovery],
+                     "inner_instruction_count": 1},
+                    *leg["cases"][zero_recovery + 1:]]}))
+        # Rent that did not reach the wallet, a
+        # zero-balance recovery that overwrote the
+        # destination's balance, funded lamports lost
+        # in the Create, and a scenario reusing another
+        # scenario's wallet each fail too.
+        summaries = leg["scenarios"]
+        self.assertFalse(
+            test_validator
+            ._recover_nested_destination_leg_ok(
+                {**leg, "scenarios": [
+                    {**summaries[0],
+                     "wallet_lamports_delta": 0},
+                    *summaries[1:]]}))
+        self.assertFalse(
+            test_validator
+            ._recover_nested_destination_leg_ok(
+                {**leg, "scenarios": [
+                    *summaries[:4],
+                    {**summaries[4],
+                     "destination_amount_after": 0,
+                     "destination_decoded":
+                         {"amount": 0}}]}))
+        self.assertFalse(
+            test_validator
+            ._recover_nested_destination_leg_ok(
+                {**leg, "scenarios": [
+                    summaries[0],
+                    {**summaries[1],
+                     "destination_lamports_after":
+                         summaries[1][
+                             "nested_lamports_before"]},
+                    *summaries[2:]]}))
+        self.assertFalse(
+            test_validator
+            ._recover_nested_destination_leg_ok(
+                {**leg, "scenarios": [
+                    summaries[0],
+                    {**summaries[1],
+                     "wallet": summaries[0]["wallet"]},
+                    *summaries[2:]]}))
+
     def test_multisig_model_layout(self):
         members = [bytes([n]) * 32 for n in (41, 42, 43)]
         raw = test_validator.multisig_bytes(2, members)
