@@ -172,6 +172,16 @@ class TransactionShapeTest(unittest.TestCase):
                 {"InstructionError":
                  [1, {"Custom": 42}]}),
             "Custom")
+        self.assertIsNone(
+            test_validator.instruction_error_code(None))
+        self.assertIsNone(
+            test_validator.instruction_error_code(
+                {"InstructionError":
+                 [0, "MissingRequiredSignature"]}))
+        self.assertEqual(
+            test_validator.instruction_error_code(
+                {"InstructionError": [1, {"Custom": 12}]}),
+            12)
 
     def test_token_and_ata_fixtures_are_pinned_deployed_bytes(self):
         # Pins are the hashes in the checked-in receipts
@@ -8737,6 +8747,290 @@ class TransactionShapeTest(unittest.TestCase):
             program_id))
         self.assertFalse(gate(
             {**leg, "bytes_match": {"mint": False}},
+            program_id))
+
+    def _multisig_clear_owner_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "delegate",
+                 "close_key", "freeze_key", "multisig",
+                 "mint", "src", "dst", "rent_destination")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=211)}
+
+    def test_multisig_clear_owner_shapes(self):
+        addresses = self._multisig_clear_owner_addresses()
+        for program_id, stale in (
+                (behavior.TOKEN_PROGRAM_ID, True),
+                (behavior.TOKEN_2022_PROGRAM_ID, False)):
+            cases = test_validator \
+                .multisig_clear_owner_cases(
+                    addresses, program_id)
+            self.assertEqual(len(cases), 30)
+            self.assertEqual(
+                sum(ok for _l, _ix, ok, _r, _s, _m in cases),
+                14)
+            # Every instruction targets the leg's program.
+            self.assertTrue(all(
+                ix[0] == chain.b58decode(program_id)
+                for _l, ix, _ok, _r, _s, _m in cases))
+            # Refusals leave the model untouched, and the
+            # owner is never cleared in any model.
+            for (_l, _ix, ok, _r, _s, model), prev in zip(
+                    cases[1:], cases, strict=False):
+                if not ok:
+                    self.assertEqual(model, prev[5])
+            self.assertTrue(all(
+                model["src_owner"] is not None
+                for _l, _ix, _ok, _r, _s, model in cases))
+            self.assertEqual(
+                [cases[i][5]["src_owner"]
+                 for i in (5, 11, 18, 19, 20, 23, 29)],
+                ["multisig", "multisig", "multisig",
+                 "holder", "holder", "multisig",
+                 "multisig"])
+            final = cases[-1][5]
+            self.assertEqual(final["supply"], 946921)
+            self.assertEqual(final["src_amount"], 0)
+            self.assertEqual(final["dst_amount"], 946921)
+            self.assertTrue(final["src_closed"])
+            self.assertEqual(
+                final["delegate_stale"],
+                "delegate" if stale else None)
+            self.assertEqual(
+                final["close_authority_stale"],
+                "close_key" if stale else None)
+            # SetAuthority type 2 to none is [6, 2, 0] in
+            # every clear form; rotating is [6, 2, 1] plus
+            # the pubkey; clearing the close authority is
+            # [6, 3, 0]; approve/burn/close keep their
+            # discriminants.
+            for index in (0, 5, 6, 11, 15, 18, 20, 24):
+                self.assertEqual(cases[index][1][2],
+                                 bytes([6, 2, 0]))
+            self.assertEqual(
+                cases[19][1][2],
+                bytes([6, 2, 1]) + addresses["holder"])
+            self.assertEqual(
+                cases[23][1][2],
+                bytes([6, 2, 1]) + addresses["multisig"])
+            self.assertEqual(cases[26][1][2],
+                             bytes([6, 3, 0]))
+            self.assertEqual(
+                cases[8][1][2],
+                bytes([4]) + struct.pack("<Q", 400000))
+            self.assertEqual(
+                cases[27][1][2],
+                bytes([8]) + struct.pack("<Q", 53086))
+            self.assertEqual(cases[29][1][2], bytes([9]))
+            # The unsigned-multisig shape lists the
+            # multisig account itself unsigned among the
+            # signer accounts, beside one member.
+            self.assertEqual(
+                cases[3][1][1],
+                [(addresses["src"], False, True),
+                 (addresses["multisig"], False, False),
+                 (addresses["multisig"], False, False),
+                 (addresses["member_a"], True, False)])
+            # The single-key clear lists the holder as a
+            # signing authority with no signer accounts.
+            self.assertEqual(
+                cases[20][1][1],
+                [(addresses["src"], False, True),
+                 (addresses["holder"], True, False)])
+
+    def test_multisig_clear_owner_layout(self):
+        addresses = self._multisig_clear_owner_addresses()
+        pubkeys = {
+            role: addresses[role] for role in (
+                "multisig", "mint", "holder", "delegate",
+                "close_key")}
+        for program_id in (behavior.TOKEN_PROGRAM_ID,
+                           behavior.TOKEN_2022_PROGRAM_ID):
+            cases = test_validator \
+                .multisig_clear_owner_cases(
+                    addresses, program_id)
+            before = test_validator.clear_owner_src_bytes(
+                cases[0][5], pubkeys)
+            # After the delegate and close authority
+            # clear (case 26), before the close.
+            cleared = test_validator.clear_owner_src_bytes(
+                cases[26][5], pubkeys)
+            self.assertEqual(len(before), 165)
+            self.assertEqual(len(cleared), 165)
+            # The owner slot holds the multisig before
+            # and after every refused clear.
+            self.assertEqual(before[32:64],
+                             addresses["multisig"])
+            self.assertEqual(cleared[32:64],
+                             addresses["multisig"])
+            # Cleared COption tags are zero; the stale
+            # pubkey slots (delegate at 76, close
+            # authority at 133) keep the cleared pubkey
+            # under SPL Token and are zeroed under
+            # Token-2022.
+            self.assertEqual(cleared[72:76], bytes(4))
+            self.assertEqual(cleared[129:133], bytes(4))
+            is_spl = program_id == behavior.TOKEN_PROGRAM_ID
+            self.assertEqual(
+                cleared[76:108],
+                addresses["delegate"] if is_spl
+                else bytes(32))
+            self.assertEqual(
+                cleared[133:165],
+                addresses["close_key"] if is_spl
+                else bytes(32))
+            decoded = behavior.decode_account(cleared)
+            self.assertEqual(
+                decoded["owner"],
+                chain.b58encode(addresses["multisig"]))
+            self.assertIsNone(decoded["delegate"])
+            self.assertIsNone(decoded["close_authority"])
+            # Closed is absence, not zeroed bytes.
+            self.assertIsNone(
+                test_validator.clear_owner_src_bytes(
+                    cases[-1][5], pubkeys))
+
+    def _multisig_clear_owner_leg(self, program_id):
+        cases = test_validator.multisig_clear_owner_cases(
+            self._multisig_clear_owner_addresses(),
+            program_id)
+        missing = "MissingRequiredSignature"
+        kinds = (
+            [missing] * 4 + ["Custom"] * 3
+            + [None] * 4 + ["Custom", None, "Custom", None]
+            + ["Custom", "Custom", None, "Custom", None]
+            + ["Custom", "Custom", None, None, "Custom"]
+            + ["Custom", None, None, None, None])
+        codes = (
+            [None] * 4 + [4, 12, 12] + [None] * 4
+            + [12, None, 4, None] + [17, 17, None, 12, None]
+            + [12, 4, None, None, 12]
+            + [4, None, None, None, None])
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": program_id,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": 2, "multisig_n": 3,
+            "members": members,
+            "multisig_account": "multisig",
+            "mint": "mint", "mint_len": 82,
+            "account_len": 165,
+            "src": "src", "dst": "dst",
+            "src_owner_before": "multisig",
+            "src_owner_after": None,
+            "owner_never_cleared": True,
+            "dst_owner": "holder",
+            "holder_account": "holder",
+            "delegate_account": "delegate",
+            "close_authority_account": "close-key",
+            "freeze_authority_account": "freeze-key",
+            "rent_destination": "rent-destination",
+            "clear_owner_error_code": 12,
+            "refusal_amount": 111111,
+            "transfer_amount": 123457,
+            "approved_amount": 400000,
+            "delegate_transfer_amount": 100001,
+            "holder_transfer_amount": 23456,
+            "burn_amount": 53086,
+            "drain_amount": 700000,
+            "src_amount_before": 1000000,
+            "dst_amount_before": 7,
+            "supply_after": 946921,
+            "src_amount_after": 0,
+            "dst_amount_after": 946921,
+            "src_state_after": 1,
+            "src_closed": True, "src_decoded": None,
+            "src_lamports_before_close": 754475,
+            "rent_destination_lamports_before": 0,
+            "rent_destination_lamports_after": 754475,
+            "rent_destination_lamports_delta": 754475,
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind, "error_code": code,
+                 "signers": list(signers),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "model": model}
+                for (label, _ix, ok, _r, signers, model),
+                kind, code in zip(
+                    cases, kinds, codes, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(5)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "mint_decoded": {
+                "supply": 946921, "decimals": 6,
+                "mint_authority": "multisig",
+                "freeze_authority": "freeze-key"},
+            "dst_decoded": {
+                "amount": 946921, "owner": "holder",
+                "state": 1}}
+
+    def test_multisig_clear_owner_gate(self):
+        gate = test_validator._multisig_clear_owner_leg_ok
+        for program_id in (behavior.TOKEN_PROGRAM_ID,
+                           behavior.TOKEN_2022_PROGRAM_ID):
+            leg = self._multisig_clear_owner_leg(program_id)
+            self.assertTrue(gate(leg, program_id))
+            # The other program's shape does not pass:
+            # the stale slots differ by program.
+            other = (behavior.TOKEN_2022_PROGRAM_ID
+                     if program_id
+                     == behavior.TOKEN_PROGRAM_ID
+                     else behavior.TOKEN_PROGRAM_ID)
+            self.assertFalse(gate(leg, other))
+            self.assertFalse(gate(
+                {**leg, "supply_after": 946922}, program_id))
+            self.assertFalse(gate(
+                {**leg, "owner_never_cleared": False},
+                program_id))
+            self.assertFalse(gate(
+                {**leg, "clear_owner_error_code": 4},
+                program_id))
+            self.assertFalse(gate(
+                {**leg, "src_closed": False}, program_id))
+
+    def test_multisig_clear_owner_mutations(self):
+        gate = test_validator._multisig_clear_owner_leg_ok
+        leg = self._multisig_clear_owner_leg(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        program_id = behavior.TOKEN_2022_PROGRAM_ID
+        # A clear succeeding at threshold, above
+        # threshold, with delegate and close authority
+        # preset, while frozen, after thaw, in the
+        # single-key form, or after rotating back each
+        # fails; so does the owner clearing the close
+        # authority.
+        for index in (5, 6, 11, 15, 18, 20, 24, 25):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None,
+                     "error_code": None}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]},
+                program_id))
+        # The none refusal reading as an authority or
+        # frozen refusal (wrong code), a refusal that
+        # moved state, or a stale slot appearing under
+        # Token-2022 each fail.
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "error_code": 4}
+                if i == 5 else case
+                for i, case in enumerate(leg["cases"])]},
+            program_id))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 5 else case
+                for i, case in enumerate(leg["cases"])]},
+            program_id))
+        self.assertFalse(gate(
+            {**leg, "bytes_match": {"src": False}},
             program_id))
 
     def _multisig_memo_cpi_guard_addresses(self):

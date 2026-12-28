@@ -5277,6 +5277,206 @@ def check_token_2022_multisig_mint_authority_rotation(out):
         assert leg["dst"] != spl["dst"], leg
 
 
+def _check_multisig_clear_owner(leg, token_program_id):
+    is_2022 = token_program_id == \
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    assert leg["preload"] == "agave genesis --bpf-program", leg
+    assert leg["all_agree"] and leg["pre_state_match"], leg
+    assert leg["token_program_id"] == token_program_id, leg
+    assert (
+        leg["multisig_len"] == 355 and leg["multisig_m"] == 2
+        and leg["multisig_n"] == 3
+        and len(set(leg["members"])) == 3
+        and leg["mint_len"] == 82
+        and leg["account_len"] == 165), leg
+    # The owner is never cleared: every type-2-to-none
+    # form is refused, and the source closes under the
+    # multisig owner with its rent recovered.
+    assert leg["src_owner_before"] == \
+        leg["multisig_account"], leg
+    assert leg["src_owner_after"] is None, leg
+    assert leg["owner_never_cleared"] is True, leg
+    assert leg["dst_owner"] == leg["holder_account"], leg
+    assert (
+        leg["delegate_account"] not in leg["members"]
+        and leg["close_authority_account"]
+            not in leg["members"]
+        and leg["freeze_authority_account"]
+            not in leg["members"]
+        and len({leg["holder_account"],
+                 leg["delegate_account"],
+                 leg["close_authority_account"],
+                 leg["freeze_authority_account"]}) == 4), leg
+    assert leg["clear_owner_error_code"] == 12, leg
+    assert (
+        leg["refusal_amount"] == 111111
+        and leg["transfer_amount"] == 123457
+        and leg["approved_amount"] == 400000
+        and leg["delegate_transfer_amount"] == 100001
+        and leg["holder_transfer_amount"] == 23456
+        and leg["burn_amount"] == 53086
+        and leg["drain_amount"] == 700000
+        and leg["src_amount_before"] == 1000000
+        and leg["dst_amount_before"] == 7
+        and leg["supply_after"] == 946921
+        and leg["src_amount_after"] == 0
+        and leg["dst_amount_after"] == 946921
+        and leg["src_state_after"] == 1), leg
+    assert leg["src_closed"] is True, leg
+    assert leg["src_decoded"] is None, leg
+    assert leg["rent_destination_lamports_before"] == 0, leg
+    assert leg["rent_destination_lamports_delta"] == \
+        leg["src_lamports_before_close"] > 0, leg
+    assert leg["rent_destination_lamports_after"] == \
+        leg["src_lamports_before_close"], leg
+    missing = "MissingRequiredSignature"
+    assert [c["label"] for c in leg["cases"]] == [
+        "clear-owner-one-member",
+        "clear-owner-duplicate-member",
+        "clear-owner-member-and-nonmember",
+        "clear-owner-unsigned-multisig-beside-one-member",
+        "clear-owner-wrong-authority",
+        "clear-owner-two-members",
+        "clear-owner-three-members",
+        "transfer-after-clear-refusal",
+        "approve-delegate-after-clear-refusal",
+        "delegate-transfer-after-clear-refusal",
+        "set-close-authority-after-clear-refusal",
+        "clear-owner-with-delegate-and-close-authority-set",
+        "revoke-delegate-after-clear-refusal",
+        "delegate-transfer-after-revoke",
+        "freeze-by-freeze-authority",
+        "clear-owner-while-frozen",
+        "rotate-owner-while-frozen",
+        "thaw-by-freeze-authority",
+        "clear-owner-after-thaw",
+        "rotate-owner-to-holder",
+        "clear-owner-by-holder",
+        "clear-owner-by-former-multisig",
+        "transfer-by-holder-after-clear-refusal",
+        "rotate-owner-back-to-multisig",
+        "clear-owner-after-rotate-back",
+        "clear-close-authority-by-owner-multisig",
+        "clear-close-authority-by-close-authority",
+        "burn-after-clear-refusals",
+        "transfer-remainder-to-destination",
+        "close-after-clear-refusals"], leg
+    assert [c["actual_ok"] for c in leg["cases"]] == [
+        False, False, False, False, False, False, False,
+        True, True, True, True, False, True, False,
+        True, False, False, True, False, True, False,
+        False, True, True, False, False, True, True,
+        True, True], leg
+    assert [c["error_kind"] for c in leg["cases"]] == [
+        missing, missing, missing, missing,
+        "Custom", "Custom", "Custom",
+        None, None, None, None, "Custom", None, "Custom",
+        None, "Custom", "Custom", None, "Custom", None,
+        "Custom", "Custom", None, None, "Custom",
+        "Custom", None, None, None, None], leg
+    # Codes pin the check order: threshold, then frozen
+    # (17) and authority (4), then the none refusal (12).
+    assert [c["error_code"] for c in leg["cases"]] == [
+        None, None, None, None, 4, 12, 12,
+        None, None, None, None, 12, None, 4,
+        None, 17, 17, None, 12, None, 12, 4,
+        None, None, 12, 4, None, None, None, None], leg
+    assert [c["signers"] for c in leg["cases"]] == [
+        ["member_a"], ["member_a"],
+        ["member_a", "mallory"], ["member_a"],
+        ["member_a", "member_b"],
+        ["member_a", "member_b"],
+        ["member_a", "member_b", "member_c"],
+        ["member_a", "member_b"],
+        ["member_a", "member_c"], ["delegate"],
+        ["member_b", "member_c"],
+        ["member_a", "member_b"],
+        ["member_a", "member_b"], ["delegate"],
+        ["freeze_key"], ["member_a", "member_b"],
+        ["member_a", "member_b"], ["freeze_key"],
+        ["member_b", "member_c"],
+        ["member_a", "member_c"], ["holder"],
+        ["member_a", "member_b"], ["holder"], ["holder"],
+        ["member_a", "member_b"],
+        ["member_a", "member_b"], ["close_key"],
+        ["member_a", "member_b"],
+        ["member_b", "member_c"],
+        ["member_a", "member_c"]], leg
+    final_model = leg["cases"][-1]["model"]
+    assert final_model["src_owner"] == "multisig", leg
+    assert final_model["src_state"] == 1, leg
+    assert final_model["supply"] == 946921, leg
+    assert final_model["src_amount"] == 0, leg
+    assert final_model["dst_amount"] == 946921, leg
+    assert final_model["delegate"] is None, leg
+    assert final_model["delegate_stale"] == (
+        None if is_2022 else "delegate"), leg
+    assert final_model["close_authority"] is None, leg
+    assert final_model["close_authority_stale"] == (
+        None if is_2022 else "close_key"), leg
+    assert final_model["src_closed"] is True, leg
+    assert all(leg["bytes_match"].values()), leg
+    assert len(leg["bytes_match"]) == 5, leg
+    assert leg["multisig_decoded"]["m"] == 2, leg
+    assert leg["multisig_decoded"]["members"] == \
+        leg["members"], leg
+    assert leg["mint_decoded"]["supply"] == 946921, leg
+    assert leg["mint_decoded"]["decimals"] == 6, leg
+    assert leg["mint_decoded"]["mint_authority"] == \
+        leg["multisig_account"], leg
+    assert leg["mint_decoded"]["freeze_authority"] == \
+        leg["freeze_authority_account"], leg
+    assert leg["dst_decoded"]["amount"] == 946921, leg
+    assert leg["dst_decoded"]["owner"] == \
+        leg["holder_account"], leg
+    assert leg["dst_decoded"]["state"] == 1, leg
+    for case in leg["cases"]:
+        assert case["state_match"], case
+        assert case["lamports_match"], case
+        if not case["actual_ok"]:
+            assert case["unchanged"], case
+        assert case["evidence"]["available"], case
+        assert case["evidence"]["compute_units"] > 0, case
+
+
+def check_token_multisig_clear_owner(out):
+    _check_multisig_clear_owner(
+        out["token_multisig_clear_owner"],
+        "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
+
+
+def check_token_2022_multisig_clear_owner(out):
+    leg = out["token_2022_multisig_clear_owner"]
+    _check_multisig_clear_owner(
+        leg, "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb")
+    spl = out.get("token_multisig_clear_owner")
+    if spl is not None:
+        # The pair runs in one shard on fresh accounts,
+        # and the only divergence is the stale delegate /
+        # close-authority slot bytes: every label,
+        # outcome, error kind and code, signer set, and
+        # model field besides the stale roles is
+        # identical under both programs.
+        assert leg["multisig_account"] != \
+            spl["multisig_account"], leg
+        assert leg["mint"] != spl["mint"], leg
+        assert leg["src"] != spl["src"], leg
+        assert leg["dst"] != spl["dst"], leg
+        for spl_case, case in zip(
+                spl["cases"], leg["cases"], strict=True):
+            for field in ("label", "actual_ok",
+                          "error_kind", "error_code",
+                          "signers"):
+                assert case[field] == spl_case[field], case
+            spl_model = {
+                k: v for k, v in spl_case["model"].items()
+                if not k.endswith("_stale")}
+            model = {
+                k: v for k, v in case["model"].items()
+                if not k.endswith("_stale")}
+            assert model == spl_model, case
+
+
 def check_address_lookup_table(out):
     lookup = out["address_lookup_table"]
     assert lookup["fixture_matches_pin"], lookup
@@ -5551,6 +5751,10 @@ SECTION_CHECKS = {
         check_token_multisig_mint_authority_rotation,
     "token_2022_multisig_mint_authority_rotation":
         check_token_2022_multisig_mint_authority_rotation,
+    "token_multisig_clear_owner":
+        check_token_multisig_clear_owner,
+    "token_2022_multisig_clear_owner":
+        check_token_2022_multisig_clear_owner,
     "address_lookup_table": check_address_lookup_table,
     "address_lookup_table_close_cap": check_address_lookup_table_close_cap,
     "v0_lookup_table": check_v0_lookup_table,
