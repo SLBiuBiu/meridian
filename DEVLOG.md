@@ -1251,3 +1251,33 @@ trial no reply, georgijecerovic45 fork clean (v0 lookup doc only,
 merged inside the fork, no releases, no token/coin signals, no
 upstream PR yet).
 780 tests.
+
+## 2026-12-28 iteration 34
+Validator: v0 lookup-table deactivate/close leg, 13 steps, v0
+TransferChecked+Memo resolves source/destination writable and mint
+readonly through the table, wrong-authority deactivate/close and
+close-before-cooldown and double-deactivate refused with modeled
+bytes/lamports unchanged, v0 resolution still succeeds during the
+deactivation cooldown and is send-refused after the cooldown and
+after close, re-creating the same table address while deactivated
+is a no-op success, close returns the table rent to the authority
+less the fee; filtered local Surfpool run passed, Agave shard CI is
+the ship gate. Bridge: census/abort push over 77 kernel-decided
+Memo executions, 3,350/7,024 instruction starts visited (47.7%),
+conditional jumps 135 both-successors of 629, three new executions
+kernel decided including a wrapped-data-length compact-accounts
+alloc abort, successor-closure and monotone-bounded census theorems
+proved in Lean, opcode 0xaf and 65 of 67 abort sites still
+unvisited, equivalence not proved, unvisited is not unreachable.
+Receipt: Raydium LaunchLab thirty-seventh, ID verified official
+Raydium program-addresses docs, off-curve PDA authority, no
+verified build record, canonical IDL present and mutable under a
+different metadata authority, canonical security metadata absent,
+behavior unchecked, verified fresh, not an audit. Outreach: 0
+stars, 2 forks, starter issues unclaimed, Up For Grabs PR merged,
+awesome-formal-verification PR closed by maintainer (receipt-first,
+equivalence not proved, does not fit that section for now), other
+awesome PRs open, quantum-escrow trial no reply, georgijecerovic45
+fork clean (v0 lookup doc only, no releases, no token/coin
+signals, no upstream PR yet).
+792 tests.
