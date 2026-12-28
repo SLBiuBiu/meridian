@@ -361,12 +361,13 @@ def prior_cases(receipts_dir=sc.RECEIPTS):
     deserialization receipts included), each trace
     tied to its decided chunks. This census is a
     snapshot over its 68 prior / 71 total executions;
-    the serialized-entry leg does not retroactively
-    change that count."""
+    the serialized-entry and census-abort legs do not
+    retroactively change that count."""
     return sc.prior_cases(
         receipts_dir,
         exclude={OWN_RECEIPT,
-                 "memo-serialized-entry-2026-12-28.json"})
+                 "memo-serialized-entry-2026-12-28.json",
+                 "memo-census-abort-2026-12-28.json"})
 
 
 def census_data(elf, cases):
