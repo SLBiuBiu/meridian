@@ -2946,6 +2946,576 @@ def check_token_2022_multisig_metadata_pointer(out):
         assert case["evidence"]["available"], case
         assert case["evidence"]["compute_units"] > 0, case
 
+def check_token_2022_multisig_group_member(out):
+    gm = out["token_2022_multisig_group_member"]
+    assert (
+        gm["preload"] == "agave genesis --bpf-program"
+        ), gm
+    assert gm["all_agree"] and gm["pre_state_match"], gm
+    assert (
+        gm["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        ), gm
+    assert (
+        gm["multisig_len"] == 355 and
+        len(set(gm["members"])) == 3
+        ), gm
+    assert (
+        gm["mint_len_before_group"] == 234 and
+        gm["group_mint_len_after"] == 318 and
+        gm["member_mint_len_after"] == 310 and
+        gm["member2_mint_len_after"] == 310 and
+        gm["member3_mint_len_after"] == 234 and
+        gm["group_mint_lamports"] > 0 and
+        gm["member_mint_lamports"] > 0
+        ), gm
+    assert (
+        gm["group_pointer_authority_after"] is None and
+        gm["group_address_after"] == gm["group_mint"] and
+        gm["group_update_authority_after"] ==
+        gm["multisig_account"] and
+        gm["group_size_after"] == 2 and
+        gm["group_max_size_after"] == 3
+        ), gm
+    assert (
+        gm["member_pointer_authority_after"] is None and
+        gm["member_address_after"] == gm["member_mint"] and
+        gm["member_number_after"] == 1 and
+        gm["member2_pointer_authority_after"] ==
+        gm["multisig_account"] and
+        gm["member2_address_after"] ==
+        gm["member2_mint"] and
+        gm["member2_number_after"] == 2 and
+        gm["member3_pointer_authority_after"] ==
+        gm["multisig_account"] and
+        gm["member3_address_after"] ==
+        gm["member3_mint"] and
+        gm["member3_number_after"] is None
+        ), gm
+    assert (
+        [c["label"] for c in gm["cases"]] ==
+        ['reinitialize-group-pointer',
+        'reinitialize-group-member-pointer',
+        'initialize-group-unsigned-mint-authority',
+        'initialize-group-wrong-mint-authority',
+        'initialize-group',
+        'reinitialize-group',
+        'initialize-member-unsigned-group-authority',
+        'initialize-member-wrong-group-authority',
+        'initialize-member',
+        'reinitialize-member',
+        'initialize-member2-at-cap',
+        'update-max-size-unsigned-authority',
+        'update-max-size-wrong-authority',
+        'update-max-size-below-size',
+        'update-max-size',
+        'initialize-member2',
+        'rotate-group-authority-unsigned',
+        'rotate-group-authority-wrong-authority',
+        'rotate-group-authority',
+        'update-max-size-by-former-authority',
+        'update-max-size-by-new-authority',
+        'rotate-group-authority-back-by-new-authority',
+        'rotate-group-authority-to-multisig',
+        'update-max-size-by-multisig-one-member',
+        'update-max-size-by-multisig-duplicate-member',
+        'update-max-size-by-multisig-member-and-nonmember',
+        'update-max-size-by-multisig-two-members',
+        'rotate-group-authority-by-multisig-two-members',
+        'initialize-member3-by-multisig-one-member',
+        'initialize-member3-by-multisig-duplicate-member',
+        'initialize-member3-by-multisig-member-and-nonmember',
+        'initialize-member3-by-multisig-two-members',
+        'update-group-pointer-one-member',
+        'update-group-pointer-duplicate-member',
+        'update-group-pointer-member-and-nonmember',
+        'update-group-pointer-wrong-authority',
+        'update-group-pointer-two-members',
+        'update-group-pointer-back-two-members',
+        'rotate-group-pointer-authority-one-member',
+        'rotate-group-pointer-authority-duplicate-member',
+        'rotate-group-pointer-authority-member-and-nonmember',
+        'rotate-group-pointer-authority-wrong-authority',
+        'rotate-group-pointer-authority-two-members',
+        'update-group-pointer-by-former-multisig',
+        'update-group-pointer-by-new-authority',
+        'update-group-pointer-back-by-new-authority',
+        'clear-group-pointer-authority',
+        'update-group-pointer-after-clear',
+        'update-member-pointer-one-member',
+        'update-member-pointer-two-members',
+        'update-member-pointer-back-two-members',
+        'rotate-member-pointer-authority-two-members',
+        'update-member-pointer-by-former-multisig',
+        'clear-member-pointer-authority',
+        'update-member-pointer-after-clear',
+        'update-max-size-by-former-holder']
+        ), gm
+    assert (
+        [c["actual_ok"] for c in gm["cases"]] ==
+        [False,
+        False,
+        False,
+        False,
+        True,
+        False,
+        False,
+        False,
+        True,
+        False,
+        False,
+        False,
+        False,
+        False,
+        True,
+        True,
+        False,
+        False,
+        True,
+        False,
+        True,
+        True,
+        True,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        True,
+        True,
+        False,
+        False,
+        False,
+        False,
+        True,
+        False,
+        True,
+        True,
+        True,
+        False,
+        False,
+        True,
+        True,
+        True,
+        False,
+        True,
+        False,
+        False]
+        ), gm
+    assert (
+        [c["error_kind"] for c in gm["cases"]] ==
+        ['Custom',
+        'Custom',
+        'MissingRequiredSignature',
+        'Custom',
+        None,
+        'Custom',
+        'MissingRequiredSignature',
+        'Custom',
+        None,
+        'Custom',
+        'Custom',
+        'MissingRequiredSignature',
+        'Custom',
+        'Custom',
+        None,
+        None,
+        'MissingRequiredSignature',
+        'Custom',
+        None,
+        'Custom',
+        None,
+        None,
+        None,
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'Custom',
+        None,
+        None,
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'Custom',
+        None,
+        'Custom',
+        None,
+        None,
+        None,
+        'Custom',
+        'MissingRequiredSignature',
+        None,
+        None,
+        None,
+        'Custom',
+        None,
+        'Custom',
+        'Custom']
+        ), gm
+    assert (
+        [c["signers"] for c in gm["cases"]] ==
+        [[],
+        [],
+        [],
+        ['mallory'],
+        [],
+        [],
+        [],
+        ['mallory'],
+        ['holder'],
+        ['holder'],
+        ['holder'],
+        [],
+        ['mallory'],
+        ['holder'],
+        ['holder'],
+        ['holder'],
+        [],
+        ['mallory'],
+        ['holder'],
+        ['holder'],
+        ['new_group_authority'],
+        ['new_group_authority'],
+        ['holder'],
+        ['member_a'],
+        ['member_a'],
+        ['member_a', 'mallory'],
+        ['member_a', 'member_b'],
+        ['member_a', 'member_b'],
+        ['member_a'],
+        ['member_a'],
+        ['member_a', 'mallory'],
+        ['member_a', 'member_b'],
+        ['member_a'],
+        ['member_a'],
+        ['member_a', 'mallory'],
+        ['mallory'],
+        ['member_a', 'member_b'],
+        ['member_b', 'member_c'],
+        ['member_c'],
+        ['member_c'],
+        ['member_c', 'mallory'],
+        ['mallory'],
+        ['member_b', 'member_c'],
+        ['member_a', 'member_b'],
+        ['new_pointer_authority'],
+        ['new_pointer_authority'],
+        ['new_pointer_authority'],
+        ['new_pointer_authority'],
+        ['member_a'],
+        ['member_a', 'member_b'],
+        ['member_a', 'member_c'],
+        ['member_b', 'member_c'],
+        ['member_a', 'member_b'],
+        ['new_pointer_authority'],
+        ['new_pointer_authority'],
+        ['holder']]
+        ), gm
+    assert (
+        [c["group_mint_len"] for c in gm["cases"]] ==
+        [234,
+        234,
+        234,
+        234,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318,
+        318]
+        ), gm
+    assert (
+        [c["member_mint_len"] for c in gm["cases"]] ==
+        [234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310]
+        ), gm
+    assert (
+        [c["member2_mint_len"] for c in gm["cases"]] ==
+        [234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310,
+        310]
+        ), gm
+    assert (
+        [c["member3_mint_len"] for c in gm["cases"]] ==
+        [234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234,
+        234]
+        ), gm
+    assert (
+        all(c["state_match"] and c["lamports_match"]
+            for c in gm["cases"])
+        ), gm
+    assert (
+        all(c["unchanged"] for c in gm["cases"] if not
+        c["actual_ok"])
+        ), gm
+    assert (
+        all(gm["bytes_match"].values()) and
+        len(gm["bytes_match"]) == 6
+        ), gm
+    assert (
+        gm["group_mint_decoded"]["supply"] == 0 and
+        gm["group_mint_decoded"]["freeze_authority"] is None
+        ), gm
+    assert (
+        gm["group_decoded"]["pointer_authority"] is None and
+        gm["group_decoded"]["group_address"] ==
+        gm["group_mint"] and
+        gm["group_decoded"]["update_authority"] ==
+        gm["multisig_account"] and
+        gm["group_decoded"]["mint"] == gm["group_mint"] and
+        gm["group_decoded"]["size"] == 2 and
+        gm["group_decoded"]["max_size"] == 3 and
+        gm["member_decoded"]["pointer_authority"] is None and
+        gm["member_decoded"]["member_address"] ==
+        gm["member_mint"] and
+        gm["member_decoded"]["mint"] == gm["member_mint"] and
+        gm["member_decoded"]["group"] == gm["group_mint"] and
+        gm["member_decoded"]["member_number"] == 1 and
+        gm["member2_decoded"]["pointer_authority"] ==
+        gm["multisig_account"] and
+        gm["member2_decoded"]["member_address"] ==
+        gm["member2_mint"] and
+        gm["member2_decoded"]["mint"] ==
+        gm["member2_mint"] and
+        gm["member2_decoded"]["group"] ==
+        gm["group_mint"] and
+        gm["member2_decoded"]["member_number"] == 2 and
+        gm["member3_decoded"]["pointer_authority"] ==
+        gm["multisig_account"] and
+        gm["member3_decoded"]["member_address"] ==
+        gm["member3_mint"] and
+        gm["member3_decoded"]["mint"] is None and
+        gm["member3_decoded"]["group"] is None and
+        gm["member3_decoded"]["member_number"] is None
+        ), gm
+    for case in gm["cases"]:
+        assert case["evidence"]["available"], case
+        assert case["evidence"]["compute_units"] > 0, case
+
 def check_token_2022_multisig_memo_cpi_guard(out):
     mc = out["token_2022_multisig_memo_cpi_guard"]
     assert (
@@ -3471,6 +4041,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_metadata_pointer,
     "token_2022_multisig_memo_cpi_guard":
         check_token_2022_multisig_memo_cpi_guard,
+    "token_2022_multisig_group_member":
+        check_token_2022_multisig_group_member,
     "address_lookup_table": check_address_lookup_table,
     "address_lookup_table_close_cap": check_address_lookup_table_close_cap,
     "v0_lookup_table": check_v0_lookup_table,
