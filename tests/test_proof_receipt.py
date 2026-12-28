@@ -1476,5 +1476,56 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertTrue(r["not_an_audit"])
 
 
+    def test_mango_v4_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "mango-v4-2026-12-28.json")
+        r = json.loads(path.read_text())
+        # ID verified directly in the official
+        # blockworks-foundation/mango-v4 repo at issuance:
+        # programs/mango-v4/src/lib.rs declare_id! and
+        # ts/client/src/constants/index.ts mainnet-beta
+        # constant, commit
+        # ee671d24bb4f9386adc2d146f5180d4760838222.
+        # Labelled Jan 2025 DAO wind-down. This pins
+        # deployed bytes and authority only; behavior is
+        # unchecked and this is not an audit.
+        self.assertEqual(
+            r["label"], "Mango v4 (Jan 2025 DAO wind-down)")
+        self.assertEqual(
+            r["program_id"],
+            "4MangoMjqJ2firMokCjjGgoK8d4MXcrgL7XJaL3w6fVg")
+        self.assertEqual(r["program"]["bytecode_len"], 3585560)
+        self.assertEqual(r["elf"]["text_len"], 3276632)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         330008833)
+        # Live off-curve PDA upgrade authority; which program
+        # derives it, and any threshold, members or timelock
+        # behind it, are not read.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "FP4PxqHTVzeG2c6eZd7974F9WvKUSdBeduUK3rjYyvBw")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        # No verified-build record under the authority;
+        # absence is pinned, so one appearing stales this
+        # receipt. No rebuild is run, so there is no
+        # recorded deploy slot to relate to the deployed
+        # slot, and source correspondence is unchecked.
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        self.assertEqual(
+            r["authority"]["verified_build"]["deployed_slot"],
+            330008833)
+        # Canonical IDL and security metadata both absent;
+        # absences pinned.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
+
 if __name__ == "__main__":
     unittest.main()
