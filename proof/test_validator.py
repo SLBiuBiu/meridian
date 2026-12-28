@@ -526,6 +526,35 @@ case. SetTransferFee, harvesting to the mint,
 withdrawing from the mint, rotating either extension
 authority, and other extensions are not exercised.
 
+Then the Token-2022 default-state multisig leg: one
+2-of-3 multisig starts as a 319-byte mint's freeze
+authority, transfer-fee config authority,
+withdraw-withheld authority, and permanent delegate,
+with a DefaultAccountState extension set to frozen
+(TransferFeeConfig, PermanentDelegate, and
+DefaultAccountState initialized before the mint,
+re-initializing the default state refused). New plain
+accounts and the ATA start frozen, refuse minting and
+inbound transfers, and thaw only at two distinct
+members (one member, a duplicate, a member plus a
+nonmember, and a wrong authority refused). SetAuthority
+rotates the fee config (type 4), withdraw (type 5),
+and permanent delegate (type 8) authorities to new
+keys only at threshold, with the same refusal shapes;
+the former multisig is then refused as fee config
+authority and as permanent delegate, while the rotated
+permanent delegate transfers out of the source.
+UpdateDefaultAccountState moves the default to
+initialized only at threshold under the freeze
+authority, and only an ATA created after it starts
+initialized and accepts a transfer without a thaw.
+Every refusal leaves every watched account's bytes and
+lamports unchanged, exact modeled bytes after every
+case. SetTransferFee, harvesting, withdrawing
+withheld fees, rotating the freeze or mint authority,
+clearing an extension authority to none, and other
+extensions are not exercised.
+
 Then the lookup-table close/cap leg, against the same
 pinned Address Lookup Table bytes: a second table is
 extended in 30-address batches (the largest batch a
@@ -1389,6 +1418,7 @@ LEG_NAMES = (
     "token_multisig_data_shapes",
     "token_2022_multisig_data_shapes",
     "token_2022_multisig_extensions",
+    "token_2022_multisig_default_state",
     "address_lookup_table",
     "address_lookup_table_close_cap",
     "v0_lookup_table",
@@ -1451,6 +1481,8 @@ LEG_RESULT_VARS = {
         "multisig_data_shapes_2022",
     "token_2022_multisig_extensions":
         "multisig_extensions",
+    "token_2022_multisig_default_state":
+        "multisig_default_state",
     "address_lookup_table": "lookup_table",
     "address_lookup_table_close_cap":
         "lookup_table_close_cap",
@@ -2928,12 +2960,13 @@ def multisig_mint_instruction(
 def multisig_freeze_instruction(
         account, mint, authority, signer_accounts,
         token_program_id=behavior.TOKEN_PROGRAM_ID,
-        thaw=False):
+        thaw=False, authority_signer=False):
     """FreezeAccount (thaw=False) or ThawAccount
-    instruction tuple. Pure."""
+    instruction tuple. Pure. authority_signer is the
+    single-key form."""
     return (chain.b58decode(token_program_id),
             [(account, False, True), (mint, False, False),
-             (authority, False, False)]
+             (authority, authority_signer, False)]
             + [(pubkey, signer, False)
                for pubkey, signer in signer_accounts],
             bytes([11 if thaw else 10]))
@@ -10521,30 +10554,35 @@ def extension_mint_bytes(mint_authority, multisig, supply,
             + struct.pack("<HH", 12, 32) + multisig)
 
 
-def extension_account_bytes(mint, owner, amount, withheld):
+def extension_account_bytes(mint, owner, amount, withheld,
+                            state=1):
     """Exact modeled bytes of a plain token account for
     the extension mint. Pure: the 165-byte base account,
-    account type 2, and the TransferFeeAmount TLV."""
+    account type 2, and the TransferFeeAmount TLV. state
+    is the base account state (1 initialized, 2 frozen);
+    the default-state leg's new accounts start frozen."""
     return (behavior.encode_account({
                 "initialized": True, "mint": mint,
                 "owner": owner, "amount": amount,
-                "delegate": None, "state": 1,
+                "delegate": None, "state": state,
                 "is_native": None, "delegated_amount": 0,
                 "close_authority": None})
             + bytes([2]) + struct.pack("<HH", 2, 8)
             + struct.pack("<Q", withheld))
 
 
-def extension_ata_bytes(mint, owner, amount, withheld):
+def extension_ata_bytes(mint, owner, amount, withheld,
+                        state=1):
     """Exact modeled bytes of the ATA for the extension
     mint. Pure: the 165-byte base account, account type
     2, the ImmutableOwner TLV the Associated Token
     program initializes first, then the TransferFeeAmount
-    TLV the mint requires."""
+    TLV the mint requires. state is the base account
+    state, as in extension_account_bytes."""
     return (behavior.encode_account({
                 "initialized": True, "mint": mint,
                 "owner": owner, "amount": amount,
-                "delegate": None, "state": 1,
+                "delegate": None, "state": state,
                 "is_native": None, "delegated_amount": 0,
                 "close_authority": None})
             + bytes([2]) + struct.pack("<HH", 7, 0)
@@ -10994,6 +11032,698 @@ def _multisig_extension_leg(url, payer):
             behavior.decode_account(final["fee_dst"][1]),
         "ata_decoded":
             behavior.decode_account(final["ata"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
+
+# --- pinned Token-2022 default-state multisig leg ----------------
+# The extension leg above left rotating either extension
+# authority unexercised; this leg rotates them, and adds
+# the DefaultAccountState extension neither earlier
+# extension leg carried. One 2-of-3 multisig starts as
+# the mint's freeze authority, transfer-fee config
+# authority, withdraw-withheld authority, and permanent
+# delegate. Layouts and instruction shapes are the SPL
+# Token-2022 interface's (checked against its docs and
+# source, not guessed): DefaultAccountState is extension
+# type 6 with a one-byte AccountState value (1
+# initialized, 2 frozen); InitializeDefaultAccountState
+# is data [28, 0, state], the mint alone writable, before
+# InitializeMint2 like the other extensions;
+# UpdateDefaultAccountState is data [28, 1, state] with
+# accounts mint writable, the freeze authority, then the
+# multisig signer accounts, and only the freeze
+# authority may call it. SetAuthority (data [6, type]
+# plus the new authority COption, accounts mint,
+# authority, signer accounts) rotates the extension
+# authorities by type: 4 transfer-fee config, 5
+# withheld-withdraw, 8 permanent delegate. The mint is
+# 319 bytes: base and padding to 165, account type 1,
+# then the TransferFeeConfig, PermanentDelegate, and
+# DefaultAccountState TLVs in initialization order.
+# New plain accounts and ATAs start frozen and refuse
+# minting and inbound transfers until the multisig
+# thaws them at threshold; updating the default to
+# initialized changes only accounts created after it.
+# Exact bytes and lamports of every watched account are
+# compared after every case, refusals included.
+# SetTransferFee, harvesting, withdrawing withheld
+# fees, rotating the freeze or mint authority, clearing
+# an extension authority to none, and other extensions
+# are not exercised.
+DEFAULT_STATE_MINT_LEN = 319
+ACCOUNT_STATE_INITIALIZED = 1
+ACCOUNT_STATE_FROZEN = 2
+DEFAULT_STATE_SRC_AMOUNT = 1_000_000
+DEFAULT_STATE_LATE_TRANSFER = 10_000
+DEFAULT_STATE_LATE_FEE = 250
+
+
+def initialize_default_account_state_instruction(mint, state):
+    """InitializeDefaultAccountState tuple. Pure. Data
+    [28, 0, state]; the mint alone, writable."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True)], bytes([28, 0, state]))
+
+
+def update_default_account_state_instruction(
+        mint, authority, signer_accounts, state,
+        authority_signer=False):
+    """UpdateDefaultAccountState tuple. Pure. Data
+    [28, 1, state]; accounts are the mint writable, the
+    freeze authority, then the multisig signer accounts.
+    authority_signer is the single-key form."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([28, 1, state]))
+
+
+def default_state_mint_bytes(mint_authority, freeze_authority,
+                             config_authority,
+                             withdraw_authority,
+                             permanent_delegate, default_state,
+                             supply, epoch):
+    """Exact modeled bytes of the default-state mint.
+    Pure. The 82-byte base mint (the payer mint
+    authority, the multisig freeze authority), padding
+    to 165, account type 1, the TransferFeeConfig TLV
+    (both authorities modeled separately so a rotation
+    of one slot is visible, nothing withheld on the
+    mint, older and newer fees stamped with the
+    initialization epoch), the PermanentDelegate TLV,
+    then the DefaultAccountState TLV, in the order the
+    leg initializes them."""
+    fee = struct.pack("<QQH", epoch, EXT_FEE_MAXIMUM,
+                      EXT_FEE_BASIS_POINTS)
+    return (behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": supply,
+                "mint_authority": mint_authority,
+                "freeze_authority": freeze_authority})
+            + bytes(behavior.ACCOUNT_LEN - behavior.MINT_LEN)
+            + bytes([1])
+            + struct.pack("<HH", 1, 108)
+            + config_authority + withdraw_authority
+            + struct.pack("<Q", 0)
+            + fee + fee
+            + struct.pack("<HH", 12, 32) + permanent_delegate
+            + struct.pack("<HH", 6, 1) + bytes([default_state]))
+
+
+def multisig_default_state_cases(addresses):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries member_a..c,
+    mallory, holder, payer, ata_owner, late_ata_owner,
+    multisig, mint, src, dst, ata, late_ata, and the
+    three rotation targets new_config_authority,
+    new_withdraw_authority, and new_permanent_delegate.
+    The multisig is already initialized 2-of-3 and is
+    the freeze, fee config, withdraw, and permanent
+    delegate authority; the payer is mint authority;
+    src and dst exist frozen and empty, neither ATA
+    exists. Model is the exact state after the case:
+    supply, each account's amount, withheld fee, and
+    base state, whether each ATA exists, which role
+    holds each extension authority, and the default
+    state. Each refusal differs from a succeeding
+    instruction in one respect -- threshold, repetition,
+    signer set, authority account, the account being
+    frozen, or the extension already being initialized.
+    The payer-signed mint cases name no extra signers:
+    the fee payer is the mint authority."""
+    members = [addresses[role] for role in
+               ("member_a", "member_b", "member_c")]
+    a, b, c = members
+    multisig, mint = addresses["multisig"], addresses["mint"]
+    src, dst = addresses["src"], addresses["dst"]
+    ata, late_ata = addresses["ata"], addresses["late_ata"]
+    holder, mallory = addresses["holder"], addresses["mallory"]
+    payer = addresses["payer"]
+    new_config = addresses["new_config_authority"]
+    new_withdraw = addresses["new_withdraw_authority"]
+    new_delegate = addresses["new_permanent_delegate"]
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    frozen = ACCOUNT_STATE_FROZEN
+    live = ACCOUNT_STATE_INITIALIZED
+    before = {
+        "supply": 0, "src_amount": 0, "src_state": frozen,
+        "dst_amount": 0, "dst_withheld": 0,
+        "dst_state": frozen,
+        "ata_exists": False, "ata_amount": 0,
+        "ata_withheld": 0, "ata_state": frozen,
+        "late_ata_exists": False, "late_ata_amount": 0,
+        "late_ata_withheld": 0, "late_ata_state": live,
+        "config_authority": "multisig",
+        "withdraw_authority": "multisig",
+        "permanent_delegate": "multisig",
+        "default_state": frozen}
+    src_thawed = {**before, "src_state": live}
+    funded = {**src_thawed, "supply": DEFAULT_STATE_SRC_AMOUNT,
+              "src_amount": DEFAULT_STATE_SRC_AMOUNT}
+    dst_thawed = {**funded, "dst_state": live}
+    after_first = {
+        **dst_thawed,
+        "src_amount": DEFAULT_STATE_SRC_AMOUNT
+                      - EXT_FIRST_TRANSFER,
+        "dst_amount": EXT_FIRST_TRANSFER - EXT_FIRST_FEE,
+        "dst_withheld": EXT_FIRST_FEE}
+    ata_created = {**after_first, "ata_exists": True}
+    ata_thawed = {**ata_created, "ata_state": live}
+    after_ata = {
+        **ata_thawed,
+        "src_amount": ata_thawed["src_amount"]
+                      - EXT_ATA_TRANSFER,
+        "ata_amount": EXT_ATA_TRANSFER - EXT_ATA_FEE,
+        "ata_withheld": EXT_ATA_FEE}
+    config_rotated = {**after_ata,
+                      "config_authority":
+                          "new_config_authority"}
+    withdraw_rotated = {**config_rotated,
+                        "withdraw_authority":
+                            "new_withdraw_authority"}
+    delegate_rotated = {**withdraw_rotated,
+                        "permanent_delegate":
+                            "new_permanent_delegate"}
+    after_delegate = {
+        **delegate_rotated,
+        "src_amount": delegate_rotated["src_amount"]
+                      - EXT_DELEGATE_TRANSFER,
+        "dst_amount": delegate_rotated["dst_amount"]
+                      + EXT_DELEGATE_TRANSFER
+                      - EXT_DELEGATE_FEE,
+        "dst_withheld": delegate_rotated["dst_withheld"]
+                        + EXT_DELEGATE_FEE}
+    default_live = {**after_delegate, "default_state": live}
+    late_created = {**default_live, "late_ata_exists": True}
+    after_late = {
+        **late_created,
+        "src_amount": late_created["src_amount"]
+                      - DEFAULT_STATE_LATE_TRANSFER,
+        "late_ata_amount": DEFAULT_STATE_LATE_TRANSFER
+                           - DEFAULT_STATE_LATE_FEE,
+        "late_ata_withheld": DEFAULT_STATE_LATE_FEE}
+
+    def thaw(account, authority, signer_accounts,
+             authority_signer=False):
+        return multisig_freeze_instruction(
+            account, mint, authority, signer_accounts,
+            behavior.TOKEN_2022_PROGRAM_ID, thaw=True,
+            authority_signer=authority_signer)
+
+    def mint_to(amount):
+        return (token_key,
+                [(mint, False, True), (src, False, True),
+                 (payer, True, False)],
+                bytes([7]) + struct.pack("<Q", amount))
+
+    def transfer(dest, authority, signer_accounts, amount,
+                 authority_signer=False):
+        return extension_transfer_checked_instruction(
+            src, mint, dest, authority, signer_accounts,
+            amount, authority_signer)
+
+    def create_ata(address, owner):
+        return (chain.b58decode(ATA_PROGRAM_ID),
+                [(payer, True, True), (address, False, True),
+                 (owner, False, False), (mint, False, False),
+                 (system_key, False, False),
+                 (token_key, False, False)],
+                b"\x00")
+
+    def rotate(authority, signer_accounts, authority_type,
+               new_authority, authority_signer=False):
+        return multisig_set_authority_instruction(
+            mint, authority, signer_accounts, authority_type,
+            new_authority, behavior.TOKEN_2022_PROGRAM_ID,
+            authority_signer=authority_signer)
+
+    def update_default(authority, signer_accounts,
+                       authority_signer=False):
+        return update_default_account_state_instruction(
+            mint, authority, signer_accounts, live,
+            authority_signer)
+
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    return [
+        ("reinitialize-default-account-state",
+         initialize_default_account_state_instruction(
+             mint, frozen),
+         False, "the default state cannot be initialized "
+                "after the mint", (), before),
+        ("mint-to-frozen-src", mint_to(DEFAULT_STATE_SRC_AMOUNT),
+         False, "the source account starts frozen, so it "
+                "cannot be minted to", (), before),
+        ("thaw-src-one-member", thaw(src, multisig, [(a, True)]),
+         False, threshold, ("member_a",), before),
+        ("thaw-src-duplicate-member",
+         thaw(src, multisig, [(a, True), (a, True)]),
+         False, duplicate, ("member_a",), before),
+        ("thaw-src-member-and-nonmember",
+         thaw(src, multisig, [(a, True), (mallory, True)]),
+         False, nonmember, ("member_a", "mallory"), before),
+        ("thaw-src-wrong-authority",
+         thaw(src, mallory, [], authority_signer=True),
+         False, "the signer is not the freeze authority",
+         ("mallory",), before),
+        ("thaw-src-two-members",
+         thaw(src, multisig, [(a, True), (b, True)]),
+         True, None, ("member_a", "member_b"), src_thawed),
+        ("mint-to-thawed-src",
+         mint_to(DEFAULT_STATE_SRC_AMOUNT),
+         True, None, (), funded),
+        ("transfer-to-frozen-dst",
+         transfer(dst, holder, [], EXT_FIRST_TRANSFER,
+                  authority_signer=True),
+         False, "the destination account starts frozen, "
+                "so its balance cannot change",
+         ("holder",), funded),
+        ("thaw-dst-two-members",
+         thaw(dst, multisig, [(b, True), (c, True)]),
+         True, None, ("member_b", "member_c"), dst_thawed),
+        ("transfer-checked-to-thawed-dst",
+         transfer(dst, holder, [], EXT_FIRST_TRANSFER,
+                  authority_signer=True),
+         True, None, ("holder",), after_first),
+        ("create-ata-default-frozen",
+         create_ata(ata, addresses["ata_owner"]),
+         True, None, (), ata_created),
+        ("transfer-to-frozen-ata",
+         transfer(ata, holder, [], EXT_ATA_TRANSFER,
+                  authority_signer=True),
+         False, "the ATA starts frozen like the plain "
+                "accounts", ("holder",), ata_created),
+        ("thaw-ata-two-members",
+         thaw(ata, multisig, [(a, True), (c, True)]),
+         True, None, ("member_a", "member_c"), ata_thawed),
+        ("transfer-checked-to-thawed-ata",
+         transfer(ata, holder, [], EXT_ATA_TRANSFER,
+                  authority_signer=True),
+         True, None, ("holder",), after_ata),
+        ("rotate-fee-config-one-member",
+         rotate(multisig, [(a, True)], 4, new_config),
+         False, threshold, ("member_a",), after_ata),
+        ("rotate-fee-config-duplicate-member",
+         rotate(multisig, [(a, True), (a, True)], 4,
+                new_config),
+         False, duplicate, ("member_a",), after_ata),
+        ("rotate-fee-config-member-and-nonmember",
+         rotate(multisig, [(a, True), (mallory, True)], 4,
+                new_config),
+         False, nonmember, ("member_a", "mallory"), after_ata),
+        ("rotate-fee-config-wrong-authority",
+         rotate(mallory, [], 4, new_config,
+                authority_signer=True),
+         False, "the signer is not the transfer-fee "
+                "config authority", ("mallory",), after_ata),
+        ("rotate-fee-config-two-members",
+         rotate(multisig, [(a, True), (b, True)], 4,
+                new_config),
+         True, None, ("member_a", "member_b"), config_rotated),
+        ("rotate-fee-config-by-former-multisig",
+         rotate(multisig, [(a, True), (b, True)], 4, mallory),
+         False, "the multisig is no longer the "
+                "transfer-fee config authority",
+         ("member_a", "member_b"), config_rotated),
+        ("rotate-withdraw-one-member",
+         rotate(multisig, [(c, True)], 5, new_withdraw),
+         False, threshold, ("member_c",), config_rotated),
+        ("rotate-withdraw-two-members",
+         rotate(multisig, [(b, True), (c, True)], 5,
+                new_withdraw),
+         True, None, ("member_b", "member_c"),
+         withdraw_rotated),
+        ("rotate-permanent-delegate-one-member",
+         rotate(multisig, [(a, True)], 8, new_delegate),
+         False, threshold, ("member_a",), withdraw_rotated),
+        ("rotate-permanent-delegate-duplicate-member",
+         rotate(multisig, [(a, True), (a, True)], 8,
+                new_delegate),
+         False, duplicate, ("member_a",), withdraw_rotated),
+        ("rotate-permanent-delegate-member-and-nonmember",
+         rotate(multisig, [(a, True), (mallory, True)], 8,
+                new_delegate),
+         False, nonmember, ("member_a", "mallory"),
+         withdraw_rotated),
+        ("rotate-permanent-delegate-wrong-authority",
+         rotate(mallory, [], 8, new_delegate,
+                authority_signer=True),
+         False, "the signer is not the permanent delegate",
+         ("mallory",), withdraw_rotated),
+        ("rotate-permanent-delegate-two-members",
+         rotate(multisig, [(a, True), (c, True)], 8,
+                new_delegate),
+         True, None, ("member_a", "member_c"),
+         delegate_rotated),
+        ("permanent-delegate-transfer-by-former-multisig",
+         transfer(dst, multisig, [(a, True), (b, True)],
+                  EXT_DELEGATE_TRANSFER),
+         False, "the multisig is no longer the permanent "
+                "delegate", ("member_a", "member_b"),
+         delegate_rotated),
+        ("permanent-delegate-transfer-by-new-delegate",
+         transfer(dst, new_delegate, [],
+                  EXT_DELEGATE_TRANSFER,
+                  authority_signer=True),
+         True, None, ("new_permanent_delegate",),
+         after_delegate),
+        ("update-default-state-one-member",
+         update_default(multisig, [(a, True)]),
+         False, threshold, ("member_a",), after_delegate),
+        ("update-default-state-duplicate-member",
+         update_default(multisig, [(a, True), (a, True)]),
+         False, duplicate, ("member_a",), after_delegate),
+        ("update-default-state-member-and-nonmember",
+         update_default(multisig,
+                        [(a, True), (mallory, True)]),
+         False, nonmember, ("member_a", "mallory"),
+         after_delegate),
+        ("update-default-state-wrong-authority",
+         update_default(mallory, [], authority_signer=True),
+         False, "the signer is not the freeze authority",
+         ("mallory",), after_delegate),
+        ("update-default-state-two-members",
+         update_default(multisig, [(b, True), (c, True)]),
+         True, None, ("member_b", "member_c"), default_live),
+        ("create-late-ata-default-initialized",
+         create_ata(late_ata, addresses["late_ata_owner"]),
+         True, None, (), late_created),
+        ("transfer-checked-to-late-ata",
+         transfer(late_ata, holder, [],
+                  DEFAULT_STATE_LATE_TRANSFER,
+                  authority_signer=True),
+         True, None, ("holder",), after_late),
+    ]
+
+
+def _multisig_default_state_leg(url, payer):
+    """Token-2022 default state and extension authority
+    rotation under a 2-of-3 multisig.
+
+    Setup creates and initializes the multisig, creates
+    the 319-byte mint, initializes TransferFeeConfig,
+    PermanentDelegate, and DefaultAccountState (frozen)
+    naming the multisig before InitializeMint2 (the
+    validator payer is mint authority, the multisig
+    freeze authority), and creates 178-byte source and
+    destination accounts, which start frozen and empty.
+    The multisig_default_state_cases sequence then runs
+    as signed transactions with the validator payer as
+    fee payer; bytes and lamports of the multisig,
+    mint, source, destination, ATA, and late ATA are
+    read back after every case and compared to the
+    exact modeled state, refusals included. The fee
+    fields are stamped with the epoch read before the
+    mint initializes, so the mint byte comparison stays
+    exact on either backend. Genesis preload of the
+    pinned Token-2022 bytes, as in the other legs; not
+    an audit."""
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-default-state-{name}".encode()
+        ).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    holder = throwaway("holder")
+    dst_owner = throwaway("destination-owner")
+    ata_owner = throwaway("ata-owner")
+    late_ata_owner = throwaway("late-ata-owner")
+    mallory = throwaway("mallory")
+    new_config = throwaway("new-config-authority")
+    new_withdraw = throwaway("new-withdraw-authority")
+    new_delegate = throwaway("new-permanent-delegate")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint", "src", "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": DEFAULT_STATE_MINT_LEN,
+              "src": EXT_ACCOUNT_LEN, "dst": EXT_ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    epoch = _rpc(url, "getEpochInfo", [])["epoch"]
+    send_step("initialize-transfer-fee-config", [payer], [
+        initialize_transfer_fee_config_instruction(
+            mint, multisig, multisig)])
+    send_step("initialize-permanent-delegate", [payer], [
+        initialize_permanent_delegate_instruction(
+            mint, multisig)])
+    send_step("initialize-default-account-state", [payer], [
+        initialize_default_account_state_instruction(
+            mint, ACCOUNT_STATE_FROZEN)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, payer.pubkey, multisig,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account, owner in (
+            ("initialize-src", src, holder.pubkey),
+            ("initialize-dst", dst, dst_owner.pubkey)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, owner,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+    ata, ata_bump = ata_address(
+        ata_owner.pubkey, mint, behavior.TOKEN_2022_PROGRAM_ID)
+    late_ata, late_ata_bump = ata_address(
+        late_ata_owner.pubkey, mint,
+        behavior.TOKEN_2022_PROGRAM_ID)
+    ata_rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [EXT_ATA_LEN])
+    authority_pubkeys = {
+        "multisig": multisig,
+        "new_config_authority": new_config.pubkey,
+        "new_withdraw_authority": new_withdraw.pubkey,
+        "new_permanent_delegate": new_delegate.pubkey}
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": default_state_mint_bytes(
+                payer.pubkey, multisig,
+                authority_pubkeys[model["config_authority"]],
+                authority_pubkeys[model["withdraw_authority"]],
+                authority_pubkeys[model["permanent_delegate"]],
+                model["default_state"], model["supply"],
+                epoch),
+            "src": extension_account_bytes(
+                mint, holder.pubkey, model["src_amount"], 0,
+                state=model["src_state"]),
+            "dst": extension_account_bytes(
+                mint, dst_owner.pubkey, model["dst_amount"],
+                model["dst_withheld"], state=model["dst_state"]),
+            "ata": extension_ata_bytes(
+                mint, ata_owner.pubkey, model["ata_amount"],
+                model["ata_withheld"], state=model["ata_state"])
+                if model["ata_exists"] else None,
+            "late_ata": extension_ata_bytes(
+                mint, late_ata_owner.pubkey,
+                model["late_ata_amount"],
+                model["late_ata_withheld"],
+                state=model["late_ata_state"])
+                if model["late_ata_exists"] else None,
+        }
+
+    def modeled_lamports(model):
+        return {**rents,
+                "ata": ata_rent if model["ata_exists"] else 0,
+                "late_ata": ata_rent
+                if model["late_ata_exists"] else 0}
+
+    watched = {"multisig": multisig, "mint": mint, "src": src,
+               "dst": dst, "ata": ata, "late_ata": late_ata}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "holder": holder.pubkey,
+        "mallory": mallory.pubkey, "payer": payer.pubkey,
+        "ata_owner": ata_owner.pubkey,
+        "late_ata_owner": late_ata_owner.pubkey,
+        "new_config_authority": new_config.pubkey,
+        "new_withdraw_authority": new_withdraw.pubkey,
+        "new_permanent_delegate": new_delegate.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "holder": holder,
+                  "mallory": mallory,
+                  "new_permanent_delegate": new_delegate}
+    cases = multisig_default_state_cases(addresses)
+    pre_model = cases[0][5]
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at its "
+                "canonical id, as in the token legs; one "
+                "2-of-3 multisig starts as the 319-byte "
+                "mint's freeze authority, transfer-fee "
+                "config authority, withdraw-withheld "
+                "authority, and permanent delegate, and "
+                "the DefaultAccountState extension starts "
+                "frozen. New plain accounts and the ATA "
+                "start frozen, refuse minting and inbound "
+                "transfers, and thaw only at threshold; "
+                "SetAuthority rotates the fee config "
+                "(type 4), withdraw (type 5), and "
+                "permanent delegate (type 8) authorities "
+                "only at threshold, the former multisig "
+                "then refused and the rotated permanent "
+                "delegate live; UpdateDefaultAccountState "
+                "moves the default to initialized only at "
+                "threshold and only accounts created "
+                "after it start initialized. Exact bytes "
+                "and lamports are compared after every "
+                "case. SetTransferFee, harvesting, "
+                "withdrawing withheld fees, rotating the "
+                "freeze or mint authority, clearing an "
+                "extension authority, and other "
+                "extensions are not exercised; not an "
+                "audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "mint_len": DEFAULT_STATE_MINT_LEN,
+        "account_len": EXT_ACCOUNT_LEN,
+        "ata_len": EXT_ATA_LEN,
+        "ata_address": chain.b58encode(ata),
+        "ata_bump": ata_bump,
+        "ata_owner": chain.b58encode(ata_owner.pubkey),
+        "late_ata_address": chain.b58encode(late_ata),
+        "late_ata_bump": late_ata_bump,
+        "late_ata_owner": chain.b58encode(late_ata_owner.pubkey),
+        "fee_basis_points": EXT_FEE_BASIS_POINTS,
+        "fee_maximum": EXT_FEE_MAXIMUM,
+        "fee_epoch": epoch,
+        "src_owner": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(dst_owner.pubkey),
+        "freeze_authority": chain.b58encode(multisig),
+        "config_authority_after": new_config.address,
+        "withdraw_authority_after": new_withdraw.address,
+        "permanent_delegate_after": new_delegate.address,
+        "default_state_before": ACCOUNT_STATE_FROZEN,
+        "default_state_after": final_model["default_state"],
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "src_state_after": final_model["src_state"],
+        "dst_amount_after": final_model["dst_amount"],
+        "dst_withheld_after": final_model["dst_withheld"],
+        "dst_state_after": final_model["dst_state"],
+        "ata_amount_after": final_model["ata_amount"],
+        "ata_withheld_after": final_model["ata_withheld"],
+        "ata_state_after": final_model["ata_state"],
+        "late_ata_amount_after":
+            final_model["late_ata_amount"],
+        "late_ata_withheld_after":
+            final_model["late_ata_withheld"],
+        "late_ata_state_after": final_model["late_ata_state"],
+        "mint_tail_hex": final["mint"][1][
+            behavior.ACCOUNT_LEN:].hex()
+            if final["mint"][1] else None,
+        "expected_mint_tail_hex": modeled_state(final_model)[
+            "mint"][behavior.ACCOUNT_LEN:].hex(),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1]),
+        "src_decoded": behavior.decode_account(final["src"][1]),
+        "dst_decoded": behavior.decode_account(final["dst"][1]),
+        "ata_decoded":
+            behavior.decode_account(final["ata"][1]),
+        "late_ata_decoded":
+            behavior.decode_account(final["late_ata"][1]),
     }
     leg["all_agree"] = bool(
         all(s["err"] is None for s in setup)
@@ -13780,6 +14510,10 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 multisig_extensions = \
                     _multisig_extension_leg(url, payer)
                 multisig_extensions["preload"] = preload
+            if "token_2022_multisig_default_state" in selected:
+                multisig_default_state = \
+                    _multisig_default_state_leg(url, payer)
+                multisig_default_state["preload"] = preload
             if "address_lookup_table" in selected:
                 lookup_table = _lookup_table_leg(url, payer)
                 lookup_table["preload"] = preload
@@ -16095,6 +16829,178 @@ def _multisig_extension_leg_ok(leg):
         and ata.get("mint") == leg.get("mint"))
 
 
+def _multisig_default_state_leg_ok(leg):
+    """Main-gate shape for the Token-2022 default-state
+    multisig leg. Pure. The 319-byte mint starts with
+    the 2-of-3 multisig as freeze, fee config, withdraw,
+    and permanent delegate authority and a frozen
+    default; new accounts start frozen and thaw only at
+    threshold, the three extension authorities rotate
+    only at threshold to three distinct new keys, the
+    rotated permanent delegate moves funds the former
+    multisig no longer can, and the default updates to
+    initialized only at threshold, after which a new
+    ATA starts initialized and accepts a transfer
+    without a thaw."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    mint = leg.get("mint_decoded") or {}
+    src = leg.get("src_decoded") or {}
+    dst = leg.get("dst_decoded") or {}
+    ata = leg.get("ata_decoded") or {}
+    late_ata = leg.get("late_ata_decoded") or {}
+    rotated = [leg.get("config_authority_after"),
+               leg.get("withdraw_authority_after"),
+               leg.get("permanent_delegate_after")]
+    missing = "MissingRequiredSignature"
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len") == DEFAULT_STATE_MINT_LEN
+        and leg.get("account_len") == EXT_ACCOUNT_LEN
+        and leg.get("ata_len") == EXT_ATA_LEN
+        and leg.get("fee_basis_points")
+            == EXT_FEE_BASIS_POINTS
+        and leg.get("fee_maximum") == EXT_FEE_MAXIMUM
+        and leg.get("freeze_authority")
+            == leg.get("multisig_account")
+        and len(set(rotated)) == 3
+        and leg.get("multisig_account") not in rotated
+        and not set(rotated) & set(members)
+        and leg.get("default_state_before")
+            == ACCOUNT_STATE_FROZEN
+        and leg.get("default_state_after")
+            == ACCOUNT_STATE_INITIALIZED
+        and [c.get("label") for c in cases] == [
+            "reinitialize-default-account-state",
+            "mint-to-frozen-src",
+            "thaw-src-one-member",
+            "thaw-src-duplicate-member",
+            "thaw-src-member-and-nonmember",
+            "thaw-src-wrong-authority",
+            "thaw-src-two-members",
+            "mint-to-thawed-src",
+            "transfer-to-frozen-dst",
+            "thaw-dst-two-members",
+            "transfer-checked-to-thawed-dst",
+            "create-ata-default-frozen",
+            "transfer-to-frozen-ata",
+            "thaw-ata-two-members",
+            "transfer-checked-to-thawed-ata",
+            "rotate-fee-config-one-member",
+            "rotate-fee-config-duplicate-member",
+            "rotate-fee-config-member-and-nonmember",
+            "rotate-fee-config-wrong-authority",
+            "rotate-fee-config-two-members",
+            "rotate-fee-config-by-former-multisig",
+            "rotate-withdraw-one-member",
+            "rotate-withdraw-two-members",
+            "rotate-permanent-delegate-one-member",
+            "rotate-permanent-delegate-duplicate-member",
+            "rotate-permanent-delegate-member-and-nonmember",
+            "rotate-permanent-delegate-wrong-authority",
+            "rotate-permanent-delegate-two-members",
+            "permanent-delegate-transfer-by-former-multisig",
+            "permanent-delegate-transfer-by-new-delegate",
+            "update-default-state-one-member",
+            "update-default-state-duplicate-member",
+            "update-default-state-member-and-nonmember",
+            "update-default-state-wrong-authority",
+            "update-default-state-two-members",
+            "create-late-ata-default-initialized",
+            "transfer-checked-to-late-ata"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, False, False,
+            False, True, True, False, True,
+            True, True, False, True, True,
+            False, False, False, False, True,
+            False, False, True, False, False,
+            False, False, True, False, True,
+            False, False, False, False, True,
+            True, True]
+        and [c.get("error_kind") for c in cases] == [
+            "Custom", "Custom", missing, missing, missing,
+            "Custom", None, None, "Custom", None,
+            None, None, "Custom", None, None,
+            missing, missing, missing, "Custom", None,
+            "Custom", missing, None, missing, missing,
+            missing, "Custom", None, "Custom", None,
+            missing, missing, missing, "Custom", None,
+            None, None]
+        and [c.get("signers") for c in cases] == [
+            [], [], ["member_a"], ["member_a"],
+            ["member_a", "mallory"], ["mallory"],
+            ["member_a", "member_b"], [], ["holder"],
+            ["member_b", "member_c"], ["holder"], [],
+            ["holder"], ["member_a", "member_c"], ["holder"],
+            ["member_a"], ["member_a"],
+            ["member_a", "mallory"], ["mallory"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"], ["member_c"],
+            ["member_b", "member_c"], ["member_a"],
+            ["member_a"], ["member_a", "mallory"],
+            ["mallory"], ["member_a", "member_c"],
+            ["member_a", "member_b"],
+            ["new_permanent_delegate"],
+            ["member_a"], ["member_a"],
+            ["member_a", "mallory"], ["mallory"],
+            ["member_b", "member_c"], [], ["holder"]]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 6
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and leg.get("supply_after") == 1_000_000
+        and leg.get("src_amount_after") == 700_000
+        and leg.get("src_state_after")
+            == ACCOUNT_STATE_INITIALIZED
+        and leg.get("dst_amount_after") == 244_750
+        and leg.get("dst_withheld_after") == 5_250
+        and leg.get("dst_state_after")
+            == ACCOUNT_STATE_INITIALIZED
+        and leg.get("ata_amount_after") == 39_000
+        and leg.get("ata_withheld_after") == 1_000
+        and leg.get("ata_state_after")
+            == ACCOUNT_STATE_INITIALIZED
+        and leg.get("late_ata_amount_after") == 9_750
+        and leg.get("late_ata_withheld_after") == 250
+        and leg.get("late_ata_state_after")
+            == ACCOUNT_STATE_INITIALIZED
+        and leg.get("mint_tail_hex")
+            == leg.get("expected_mint_tail_hex")
+        and mint.get("supply") == leg.get("supply_after")
+        and mint.get("decimals") == behavior.DECIMALS
+        and mint.get("freeze_authority")
+            == leg.get("multisig_account")
+        and src.get("amount") == leg.get("src_amount_after")
+        and src.get("owner") == leg.get("src_owner")
+        and src.get("state") == ACCOUNT_STATE_INITIALIZED
+        and dst.get("amount") == leg.get("dst_amount_after")
+        and dst.get("owner") == leg.get("dst_owner")
+        and dst.get("state") == ACCOUNT_STATE_INITIALIZED
+        and ata.get("amount") == leg.get("ata_amount_after")
+        and ata.get("owner") == leg.get("ata_owner")
+        and ata.get("mint") == leg.get("mint")
+        and ata.get("state") == ACCOUNT_STATE_INITIALIZED
+        and late_ata.get("amount")
+            == leg.get("late_ata_amount_after")
+        and late_ata.get("owner")
+            == leg.get("late_ata_owner")
+        and late_ata.get("mint") == leg.get("mint")
+        and late_ata.get("state")
+            == ACCOUNT_STATE_INITIALIZED)
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -16452,6 +17358,10 @@ def _run_ok(out):
         "token_2022_multisig_extensions":
             lambda: _multisig_extension_leg_ok(
                 out.get("token_2022_multisig_extensions")
+                or {}),
+        "token_2022_multisig_default_state":
+            lambda: _multisig_default_state_leg_ok(
+                out.get("token_2022_multisig_default_state")
                 or {}),
         "address_lookup_table": lambda: _lookup_table_leg_ok(
             out.get("address_lookup_table") or {}),

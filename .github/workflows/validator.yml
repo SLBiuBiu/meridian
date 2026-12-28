@@ -61,7 +61,7 @@ jobs:
           - shard: token-ata
             legs: "token,token_2022,associated_token,associated_token_2022,associated_token_recover_nested,associated_token_recover_nested_2022,associated_token_recover_nested_2022_extension"
           - shard: multisig-a
-            legs: "token_multisig,token_2022_multisig,token_multisig_authority,token_2022_multisig_authority,token_multisig_delegate_close,token_2022_multisig_delegate_close"
+            legs: "token_multisig,token_2022_multisig,token_multisig_authority,token_2022_multisig_authority,token_multisig_delegate_close,token_2022_multisig_delegate_close,token_2022_multisig_default_state"
           - shard: multisig-b
             legs: "token_multisig_owner_delegate,token_2022_multisig_owner_delegate,token_multisig_set_authority,token_2022_multisig_set_authority,token_multisig_checked_burn,token_2022_multisig_checked_burn"
           - shard: multisig-c

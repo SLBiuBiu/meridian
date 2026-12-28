@@ -2104,6 +2104,271 @@ def check_token_2022_multisig_extensions(out):
         assert case["evidence"]["compute_units"] > 0, case
 
 
+
+def check_token_2022_multisig_default_state(out):
+    default_state = out["token_2022_multisig_default_state"]
+    assert (
+        default_state["preload"] == "agave genesis --bpf-program"
+    ), default_state
+    assert (
+        default_state["all_agree"] and
+        default_state["pre_state_match"]
+    ), default_state
+    assert (
+        default_state["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    ), default_state
+    assert (
+        default_state["multisig_len"] == 355 and
+        len(set(default_state["members"])) == 3
+    ), default_state
+    assert (
+        default_state["mint_len"] == 319 and
+        default_state["account_len"] == 178 and
+        default_state["ata_len"] == 182
+    ), default_state
+    assert (
+        default_state["fee_basis_points"] == 250 and
+        default_state["fee_maximum"] == 4000
+    ), default_state
+    assert (
+        default_state["freeze_authority"] ==
+        default_state["multisig_account"] and
+        default_state["default_state_before"] == 2 and
+        default_state["default_state_after"] == 1
+    ), default_state
+    rotated = [default_state["config_authority_after"],
+               default_state["withdraw_authority_after"],
+               default_state["permanent_delegate_after"]]
+    assert (
+        len(set(rotated)) == 3 and
+        default_state["multisig_account"] not in rotated and
+        not set(rotated) & set(default_state["members"])
+    ), default_state
+    assert (
+        [c["label"] for c in default_state["cases"]] ==
+        ['reinitialize-default-account-state',
+ 'mint-to-frozen-src',
+ 'thaw-src-one-member',
+ 'thaw-src-duplicate-member',
+ 'thaw-src-member-and-nonmember',
+ 'thaw-src-wrong-authority',
+ 'thaw-src-two-members',
+ 'mint-to-thawed-src',
+ 'transfer-to-frozen-dst',
+ 'thaw-dst-two-members',
+ 'transfer-checked-to-thawed-dst',
+ 'create-ata-default-frozen',
+ 'transfer-to-frozen-ata',
+ 'thaw-ata-two-members',
+ 'transfer-checked-to-thawed-ata',
+ 'rotate-fee-config-one-member',
+ 'rotate-fee-config-duplicate-member',
+ 'rotate-fee-config-member-and-nonmember',
+ 'rotate-fee-config-wrong-authority',
+ 'rotate-fee-config-two-members',
+ 'rotate-fee-config-by-former-multisig',
+ 'rotate-withdraw-one-member',
+ 'rotate-withdraw-two-members',
+ 'rotate-permanent-delegate-one-member',
+ 'rotate-permanent-delegate-duplicate-member',
+ 'rotate-permanent-delegate-member-and-nonmember',
+ 'rotate-permanent-delegate-wrong-authority',
+ 'rotate-permanent-delegate-two-members',
+ 'permanent-delegate-transfer-by-former-multisig',
+ 'permanent-delegate-transfer-by-new-delegate',
+ 'update-default-state-one-member',
+ 'update-default-state-duplicate-member',
+ 'update-default-state-member-and-nonmember',
+ 'update-default-state-wrong-authority',
+ 'update-default-state-two-members',
+ 'create-late-ata-default-initialized',
+ 'transfer-checked-to-late-ata']
+    ), default_state
+    assert (
+        [c["actual_ok"] for c in default_state["cases"]] == [False,
+ False,
+ False,
+ False,
+ False,
+ False,
+ True,
+ True,
+ False,
+ True,
+ True,
+ True,
+ False,
+ True,
+ True,
+ False,
+ False,
+ False,
+ False,
+ True,
+ False,
+ False,
+ True,
+ False,
+ False,
+ False,
+ False,
+ True,
+ False,
+ True,
+ False,
+ False,
+ False,
+ False,
+ True,
+ True,
+ True]
+    ), default_state
+    assert (
+        [c["error_kind"] for c in default_state["cases"]] == ['Custom',
+ 'Custom',
+ 'MissingRequiredSignature',
+ 'MissingRequiredSignature',
+ 'MissingRequiredSignature',
+ 'Custom',
+ None,
+ None,
+ 'Custom',
+ None,
+ None,
+ None,
+ 'Custom',
+ None,
+ None,
+ 'MissingRequiredSignature',
+ 'MissingRequiredSignature',
+ 'MissingRequiredSignature',
+ 'Custom',
+ None,
+ 'Custom',
+ 'MissingRequiredSignature',
+ None,
+ 'MissingRequiredSignature',
+ 'MissingRequiredSignature',
+ 'MissingRequiredSignature',
+ 'Custom',
+ None,
+ 'Custom',
+ None,
+ 'MissingRequiredSignature',
+ 'MissingRequiredSignature',
+ 'MissingRequiredSignature',
+ 'Custom',
+ None,
+ None,
+ None]
+    ), default_state
+    assert (
+        [c["signers"] for c in default_state["cases"]] == [[],
+ [],
+ ['member_a'],
+ ['member_a'],
+ ['member_a', 'mallory'],
+ ['mallory'],
+ ['member_a', 'member_b'],
+ [],
+ ['holder'],
+ ['member_b', 'member_c'],
+ ['holder'],
+ [],
+ ['holder'],
+ ['member_a', 'member_c'],
+ ['holder'],
+ ['member_a'],
+ ['member_a'],
+ ['member_a', 'mallory'],
+ ['mallory'],
+ ['member_a', 'member_b'],
+ ['member_a', 'member_b'],
+ ['member_c'],
+ ['member_b', 'member_c'],
+ ['member_a'],
+ ['member_a'],
+ ['member_a', 'mallory'],
+ ['mallory'],
+ ['member_a', 'member_c'],
+ ['member_a', 'member_b'],
+ ['new_permanent_delegate'],
+ ['member_a'],
+ ['member_a'],
+ ['member_a', 'mallory'],
+ ['mallory'],
+ ['member_b', 'member_c'],
+ [],
+ ['holder']]
+    ), default_state
+    assert (
+        all(c["state_match"] and c["lamports_match"] for c in
+        default_state["cases"])
+    ), default_state
+    assert (
+        all(c["unchanged"] for c in default_state["cases"] if not
+        c["actual_ok"])
+    ), default_state
+    assert (
+        all(default_state["bytes_match"].values()) and
+        len(default_state["bytes_match"]) == 6
+    ), default_state
+    assert (
+        default_state["supply_after"] == 1000000 and
+        default_state["src_amount_after"] == 700000 and
+        default_state["dst_amount_after"] == 244750 and
+        default_state["dst_withheld_after"] == 5250
+    ), default_state
+    assert (
+        default_state["ata_amount_after"] == 39000 and
+        default_state["ata_withheld_after"] == 1000 and
+        default_state["late_ata_amount_after"] == 9750 and
+        default_state["late_ata_withheld_after"] == 250
+    ), default_state
+    assert (
+        default_state["src_state_after"] == 1 and
+        default_state["dst_state_after"] == 1 and
+        default_state["ata_state_after"] == 1 and
+        default_state["late_ata_state_after"] == 1
+    ), default_state
+    assert (
+        default_state["mint_tail_hex"] ==
+        default_state["expected_mint_tail_hex"]
+    ), default_state
+    assert (
+        default_state["mint_decoded"]["supply"] == 1000000 and
+        default_state["mint_decoded"]["freeze_authority"] ==
+        default_state["multisig_account"]
+    ), default_state
+    assert (
+        default_state["src_decoded"]["amount"] == 700000 and
+        default_state["src_decoded"]["owner"] ==
+        default_state["src_owner"] and
+        default_state["src_decoded"]["state"] == 1 and
+        default_state["dst_decoded"]["amount"] == 244750 and
+        default_state["dst_decoded"]["owner"] ==
+        default_state["dst_owner"] and
+        default_state["dst_decoded"]["state"] == 1
+    ), default_state
+    assert (
+        default_state["ata_decoded"]["amount"] == 39000 and
+        default_state["ata_decoded"]["owner"] ==
+        default_state["ata_owner"] and
+        default_state["ata_decoded"]["mint"] ==
+        default_state["mint"] and
+        default_state["ata_decoded"]["state"] == 1 and
+        default_state["late_ata_decoded"]["amount"] == 9750 and
+        default_state["late_ata_decoded"]["owner"] ==
+        default_state["late_ata_owner"] and
+        default_state["late_ata_decoded"]["mint"] ==
+        default_state["mint"] and
+        default_state["late_ata_decoded"]["state"] == 1
+    ), default_state
+    for case in default_state["cases"]:
+        assert case["evidence"]["available"], case
+        assert case["evidence"]["compute_units"] > 0, case
+
 def check_address_lookup_table(out):
     lookup = out["address_lookup_table"]
     assert lookup["fixture_matches_pin"], lookup
@@ -2287,6 +2552,8 @@ SECTION_CHECKS = {
     "token_multisig_data_shapes": check_token_multisig_data_shapes,
     "token_2022_multisig_data_shapes": check_token_2022_multisig_data_shapes,
     "token_2022_multisig_extensions": check_token_2022_multisig_extensions,
+    "token_2022_multisig_default_state":
+        check_token_2022_multisig_default_state,
     "address_lookup_table": check_address_lookup_table,
     "address_lookup_table_close_cap": check_address_lookup_table_close_cap,
     "v0_lookup_table": check_v0_lookup_table,
