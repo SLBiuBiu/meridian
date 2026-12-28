@@ -1431,5 +1431,50 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_jupiter_dca_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "jupiter-dca-2026-12-28.json")
+        r = json.loads(path.read_text())
+        # ID verified only in Jupiter's official
+        # jup-ag/dca-cpi repo (src/lib.rs declare_id!,
+        # commit 545c5ee7ac1324054157a04e028d6d5e512cc756).
+        # Labelled sunset: Jupiter's official docs say
+        # DCA V1 (formerly Recurring V1) is being sunset
+        # and new V1 orders can no longer be created.
+        # This pins deployed bytes and authority only;
+        # behavior is unchecked and this is not an audit.
+        self.assertEqual(r["label"], "Jupiter DCA (sunset)")
+        self.assertEqual(
+            r["program_id"],
+            "DCA265Vj8a9CEuX1eb1LWRnDT7uK6q1xMipnNyatn23M")
+        self.assertEqual(r["program"]["bytecode_len"], 1043392)
+        self.assertEqual(r["elf"]["text_len"], 636376)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         321636439)
+        # Live off-curve PDA upgrade authority; which program
+        # derives it, and any threshold, members or timelock
+        # behind it, are not read.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "CvQZZ23qYDWF2RUpxYJ8y9K4skmuvYEEjH7fK58jtipQ")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        # No verified-build record under the authority;
+        # absence is pinned, so one appearing stales this
+        # receipt. No rebuild is run and source
+        # correspondence is unchecked.
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent;
+        # absences pinned.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
+
 if __name__ == "__main__":
     unittest.main()

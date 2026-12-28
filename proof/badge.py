@@ -112,6 +112,8 @@ RECEIPTS = {
         "metaplex-core-candy-guard-2026-12-28.json",
     "drift-vaults":
         "proof/receipts/drift-vaults-2026-12-28.json",
+    "jupiter-dca":
+        "proof/receipts/jupiter-dca-2026-12-28.json",
 }
 
 COLORS = {
