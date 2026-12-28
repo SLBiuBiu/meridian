@@ -1229,6 +1229,39 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_spl_stake_pool_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "spl-stake-pool-2026-12-28.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy")
+        self.assertEqual(r["program"]["bytecode_len"], 1080464)
+        self.assertEqual(r["elf"]["text_len"], 279584)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         469669929)
+        # Live off-curve PDA upgrade authority; which program
+        # derives it, and any threshold, members or timelock
+        # behind it, are not read. No verified-build record
+        # under it; absence is pinned, so one appearing stales
+        # this receipt. No rebuild is run and source
+        # correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "dPpFfahSWhm5M2RB3nVaHsXfnh9ooz5bWtR3WeUguDH")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL and security metadata both absent.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()
