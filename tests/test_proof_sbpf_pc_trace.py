@@ -38,12 +38,12 @@ import sbpf_entrypoint_slice as es  # noqa: E402
 import sbpf_outcome_class as oc  # noqa: E402
 import sbpf_outcome_trace as ot  # noqa: E402
 import sbpf_overlay_signers as ov  # noqa: E402
+import sbpf_pc_trace as pt  # noqa: E402
 import sbpf_serialized_entry as se  # noqa: E402
 import sbpf_signed as ss  # noqa: E402
 import sbpf_signer_matrix as sm  # noqa: E402
 import sbpf_site_census as sc  # noqa: E402
 import sbpf_slice  # noqa: E402
-import sbpf_pc_trace as pt  # noqa: E402
 import sbpf_slice_guard as sg  # noqa: E402
 import sbpf_slice_p as sp  # noqa: E402
 import sbpf_trace_log as tl  # noqa: E402
