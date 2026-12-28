@@ -1151,3 +1151,17 @@ thirty-first, ID verified from official published crate, off-curve
 PDA authority, no verified build record, verified fresh. Outreach:
 0 stars, 2 forks (up from 1), starter issues unclaimed.
 709 tests.
+
+## 2026-12-27 iteration 29
+Validator: RecoverNested destination/zero-balance legs both token
+programs, 13 steps each, missing or lamports-only destination refuses
+unchanged (SPL InvalidAccountData vs Token-2022 IncorrectProgramId),
+zero recovery still transfers and closes nested, re-recovery refused;
+filtered local run 45.2s. Bridge: abstract/fast simulation relation
+proved in Lean (step/fuel/checkpoint transfer, two-way outcome kinds,
+log/abort cases), three further abort Memo executions kernel decided
+(62 inputs), equivalence not proved. Receipt: Jupiter Perps
+thirty-second, ID verified via official custody accounts/IDL repo,
+off-curve PDA authority, no verified build record, verified fresh.
+Outreach unchanged (0 stars, 2 forks).
+720 tests.
