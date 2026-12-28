@@ -127,10 +127,27 @@
   for the visited bitmap and jump-edge list of the
   sixty-five kernel-decided Memo executions, plus three
   further executions that reach previously unvisited
-  sites. A census of visited sites is not a proof that
-  unvisited sites are unreachable or that the model
-  matches the ELF on other inputs, so equivalence is
-  not proved.
+  sites. Census monotonicity and reachable-site
+  restriction (takenObserved_append /
+  fallObserved_append, testBit_sitesBitmap_append_left /
+  _right, branchOutcome_both_append_edges,
+  branchOutcome_unvisited_append_edges,
+  branchOutcome_ne_unvisited_append_visited,
+  distinctSites_subset_visited,
+  branchOutcome_fall_successor /
+  branchOutcome_taken_successor,
+  trace_fallthrough_outcome) state that appending more
+  executions never un-visits a site or loses a
+  both-successors outcome and that a trace inside a
+  visited list contributes only sites from that list;
+  they do not bound the reachable set from above.
+  proof/sbpf_census_push.py kernel-decides the census
+  over seventy-one executions, three of them new
+  invalid-UTF-8 shapes reaching previously unvisited
+  conditional-jump successors. A census of visited
+  sites is not a proof that unvisited sites are
+  unreachable or that the model matches the ELF on
+  other inputs, so equivalence is not proved.
   The serialized-input deserialization correspondence at
   the end of this file (serializeInput / deserializeInput,
   SerEntriesWF) models the runtime input buffer layout the
@@ -6363,6 +6380,198 @@ theorem siteCensus_kind_totals (packed slotCount : Nat) :
         Prod.snd)
       = (packedCensus packed slotCount).2.2 := by
   rw [decodePackedSites_map_snd, packedCensus_kinds]
+
+/-- The census count list as its six segments (starts,
+    kind totals, kind visited, conditional outcomes,
+    ja outcomes, call/syscall rows), each segment an
+    expression over the decoded sites alone. This is
+    the definition unfolded; it lets a kernel decide
+    of a concrete census run segment by segment in
+    one process instead of re-evaluating the whole
+    list (and the decode under it) at once. -/
+theorem siteCensus_segments (packed slotCount bm : Nat)
+    (edges : List (Nat × Nat))
+    (syscalls : List (Nat × Syscall)) :
+    siteCensus packed slotCount bm edges syscalls
+      = [(decodePackedSites packed slotCount).length,
+          ((decodePackedSites packed slotCount).filter
+            fun s => bm.testBit s.1).length]
+        ++ kindCounts
+            ((decodePackedSites packed slotCount).map
+              Prod.snd)
+        ++ kindCounts
+            (((decodePackedSites packed
+                slotCount).filter
+              fun s => bm.testBit s.1).map Prod.snd)
+        ++ [(condJumpSites
+              (decodePackedSites packed
+                slotCount)).length]
+        ++ branchOutcomeCounts
+            (condJumpSites
+              (decodePackedSites packed slotCount))
+            bm edges
+        ++ [(jaSites
+              (decodePackedSites packed
+                slotCount)).length]
+        ++ branchOutcomeCounts
+            (jaSites
+              (decodePackedSites packed slotCount))
+            bm edges
+        ++ [((decodePackedSites packed slotCount).filter
+              fun s => isCallImm s.2).length,
+            (((decodePackedSites packed
+                slotCount).filter
+              fun s => isCallImm s.2).filter
+              fun s => bm.testBit s.1).length,
+            (((decodePackedSites packed
+                slotCount).filter
+              fun s => isCallImm s.2).filter fun s =>
+              !(syscalls.map Prod.fst).contains
+                s.1).length,
+            ((((decodePackedSites packed
+                  slotCount).filter
+                fun s => isCallImm s.2).filter fun s =>
+                !(syscalls.map Prod.fst).contains
+                  s.1).filter
+              fun s => bm.testBit s.1).length,
+            syscalls.length,
+            (syscalls.filter
+              fun s => bm.testBit s.1).length,
+            (syscalls.filter
+              fun s => s.2 = .abort).length,
+            (syscalls.filter fun s =>
+              s.2 = .abort && bm.testBit s.1).length,
+            (syscalls.filter
+              fun s => s.2 = .log).length,
+            (syscalls.filter fun s =>
+              s.2 = .log && bm.testBit s.1).length] :=
+  rfl
+
+/- Census monotonicity and reachable-site restriction:
+   appending more executions (more visited sites, more
+   observed edges) never un-visits a site and never
+   loses a both-successors outcome, and a trace whose
+   pcs all lie in a visited list contributes only sites
+   from that list. These restrict what a growing census
+   can do; they do not bound the reachable set from
+   above, and unvisited still does not mean
+   unreachable. -/
+
+theorem takenObserved_append {edges more :
+    List (Nat × Nat)} {pc : Nat} {off : Int}
+    (h : takenObserved edges pc off = true) :
+    takenObserved (edges ++ more) pc off = true := by
+  unfold takenObserved at h ⊢
+  rw [List.any_append, h]
+  simp
+
+theorem fallObserved_append {edges more :
+    List (Nat × Nat)} {pc : Nat}
+    (h : fallObserved edges pc = true) :
+    fallObserved (edges ++ more) pc = true := by
+  rw [fallObserved_iff] at h ⊢
+  exact List.mem_append_left more h
+
+theorem testBit_sitesBitmap_append_left {p : Nat}
+    {l m : List Nat} (h : p ∈ l) :
+    (sitesBitmap (l ++ m)).testBit p = true :=
+  testBit_sitesBitmap.mpr (List.mem_append_left m h)
+
+theorem testBit_sitesBitmap_append_right {p : Nat}
+    {l m : List Nat} (h : p ∈ m) :
+    (sitesBitmap (l ++ m)).testBit p = true :=
+  testBit_sitesBitmap.mpr (List.mem_append_right l h)
+
+theorem branchOutcome_both_append_edges {bm : Nat}
+    {edges more : List (Nat × Nat)} {pc : Nat}
+    {off : Int}
+    (h : branchOutcome bm edges pc off = .both) :
+    branchOutcome bm (edges ++ more) pc off = .both := by
+  have hbit : bm.testBit pc = true :=
+    visited_of_branchOutcome_ne_unvisited
+      (by rw [h]; simp)
+  obtain ⟨htaken, hfall⟩ :=
+    (branchOutcome_both_iff hbit).mp h
+  exact (branchOutcome_both_iff hbit).mpr
+    ⟨takenObserved_append htaken,
+      List.mem_append_left more hfall⟩
+
+theorem branchOutcome_unvisited_append_edges {bm : Nat}
+    {edges more : List (Nat × Nat)} {pc : Nat}
+    {off : Int}
+    (h : branchOutcome bm edges pc off = .unvisited) :
+    branchOutcome bm (edges ++ more) pc off
+      = .unvisited := by
+  by_cases hbit : bm.testBit pc = true
+  · exact absurd h
+      (branchOutcome_ne_unvisited_of_visited hbit)
+  · have hfalse : bm.testBit pc = false := by
+      cases hb : bm.testBit pc with
+      | false => rfl
+      | true => exact absurd hb hbit
+    exact branchOutcome_unvisited hfalse
+
+theorem branchOutcome_ne_unvisited_append_visited
+    {l m : List Nat} {edges : List (Nat × Nat)}
+    {pc : Nat} {off : Int}
+    (h : branchOutcome (sitesBitmap l) edges pc off
+      ≠ .unvisited) :
+    branchOutcome (sitesBitmap (l ++ m)) edges pc off
+      ≠ .unvisited := by
+  have hbit : (sitesBitmap l).testBit pc = true :=
+    visited_of_branchOutcome_ne_unvisited h
+  have hmem : pc ∈ l := testBit_sitesBitmap.mp hbit
+  exact branchOutcome_ne_unvisited_of_visited
+    (testBit_sitesBitmap_append_left hmem)
+
+theorem distinctSites_subset_visited {trace visited :
+    List Nat}
+    (h : ∀ p ∈ trace, p ∈ visited) :
+    ∀ p ∈ distinctSites trace, p ∈ visited :=
+  fun p hp => h p ((mem_distinctSites trace p).mp hp)
+
+theorem branchOutcome_fall_successor {bm : Nat}
+    {edges : List (Nat × Nat)} {pc : Nat} {off : Int}
+    (hbit : bm.testBit pc = true)
+    (hfall : (pc, pc + 1) ∈ edges) :
+    branchOutcome bm edges pc off = .both
+      ∨ branchOutcome bm edges pc off = .fallOnly := by
+  cases ht : takenObserved edges pc off with
+  | true =>
+      exact Or.inl ((branchOutcome_both_iff hbit).mpr
+        ⟨ht, hfall⟩)
+  | false =>
+      exact Or.inr ((branchOutcome_fallOnly_iff hbit).mpr
+        ⟨ht, hfall⟩)
+
+theorem branchOutcome_taken_successor {bm : Nat}
+    {edges : List (Nat × Nat)} {pc : Nat} {off : Int}
+    (hbit : bm.testBit pc = true)
+    (htaken : takenObserved edges pc off = true) :
+    branchOutcome bm edges pc off = .both
+      ∨ branchOutcome bm edges pc off = .takenOnly := by
+  by_cases hfall : (pc, pc + 1) ∈ edges
+  · exact Or.inl ((branchOutcome_both_iff hbit).mpr
+      ⟨htaken, hfall⟩)
+  · exact Or.inr
+      ((branchOutcome_takenOnly_iff hbit).mpr
+        ⟨htaken, hfall⟩)
+
+theorem trace_fallthrough_outcome {trace : List Nat}
+    {pre post : List Nat} {pc : Nat} {off : Int}
+    (h : trace = pre ++ pc :: (pc + 1) :: post) :
+    branchOutcome (sitesBitmap trace)
+        (traceEdges trace) pc off = .both
+      ∨ branchOutcome (sitesBitmap trace)
+          (traceEdges trace) pc off = .fallOnly := by
+  have hmem : pc ∈ trace := by
+    rw [h]
+    exact List.mem_append_right pre (by simp)
+  have hedge : (pc, pc + 1) ∈ traceEdges trace := by
+    rw [h]
+    exact mem_traceEdges_of_append
+  exact branchOutcome_fall_successor
+    (testBit_sitesBitmap.mpr hmem) hedge
 
 /- Serialized-input deserialization correspondence.
 

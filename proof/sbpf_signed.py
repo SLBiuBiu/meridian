@@ -301,7 +301,8 @@ def _checkpoint(snapshot):
 
 
 def _run_case(loaded, program_key, layout, signers, data,
-              chunked=False, accounts=None, buf_override=None):
+              chunked=False, accounts=None, buf_override=None,
+              chunk_steps=None):
     # accounts overrides the fixture layout accounts (for
     # flag variants the layout cannot express, e.g. a
     # readonly signer); signers still states the model's
@@ -313,6 +314,10 @@ def _run_case(loaded, program_key, layout, signers, data,
     # well-formed base the override was mutated from, and
     # the acceptance-model agreement check is expected to
     # disagree on those shapes, labelled by the caller.
+    # chunk_steps overrides CHUNK_STEPS for this case
+    # only (a case whose 2,500-step chunk decide does
+    # not fit the memory ceiling is decided in smaller
+    # chunks; the size is recorded on the row).
     if accounts is None:
         accounts = mb._interp_accounts(layout, signers, {},
                                        None)
@@ -355,7 +360,9 @@ def _run_case(loaded, program_key, layout, signers, data,
     }
     if chunked:
         steps = out["steps"]
-        boundaries = list(range(0, steps, CHUNK_STEPS))
+        if chunk_steps is None:
+            chunk_steps = CHUNK_STEPS
+        boundaries = list(range(0, steps, chunk_steps))
         # A faulting final step (abort) leaves the state
         # exactly as it was before that step, so the final
         # checkpoint is the snapshot one step before the
@@ -370,7 +377,7 @@ def _run_case(loaded, program_key, layout, signers, data,
         assert snap["steps"] == steps
         chunks = []
         for index, start in enumerate(boundaries):
-            end = min(start + CHUNK_STEPS, steps)
+            end = min(start + chunk_steps, steps)
             init = _checkpoint(snap["snapshots"][start])
             start_writes = snap["snapshots"][start]["writes"]
             fault_tag, fault = 0, None
@@ -424,7 +431,7 @@ def _run_case(loaded, program_key, layout, signers, data,
                 "pc_max": max(segment),
             })
         row["chunks"] = chunks
-        row["chunk_steps"] = CHUNK_STEPS
+        row["chunk_steps"] = chunk_steps
     return row
 
 
