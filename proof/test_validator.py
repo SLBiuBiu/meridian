@@ -157,6 +157,27 @@ destination the recovery itself creates, a
 zero-balance nested account, and extensions other than
 TransferFeeConfig are not exercised there.
 
+Then the RecoverNested withheld-fee leg: the nested
+account is funded by a transfer instead of MintTo, so
+it carries a withheld fee of its own, and RecoverNested
+is refused outright while that fee sits there -- the
+transfer CPI moves the spendable balance, the close CPI
+refuses an account still holding withheld fees, and the
+whole transaction rolls back with every watched
+account's bytes and lamports unchanged, the
+destination's pre-existing withheld fee included.
+Recovery lands only after the nested withheld fee is
+cleared, by permissionless harvest to the mint (a
+wrong-mint harvest silently skips the nested account)
+or by withdraw under the withdraw-withheld authority
+(wrong or unsigned authority refused unchanged); a
+zero-balance nested account whose whole 1-unit transfer
+was withheld as the fee is sampled too, and the
+harvested mint total and the destination's accumulated
+withheld fee are then withdrawn in turn, zero-total
+repeats succeeding as no-ops. Exact modeled bytes and
+lamports after every case.
+
 Then the RecoverNested destination legs, against each
 pinned token program in turn, sampling the destination
 and zero-balance shapes the legs above leave out, five
@@ -1752,6 +1773,7 @@ LEG_NAMES = (
     "associated_token_recover_nested",
     "associated_token_recover_nested_2022",
     "associated_token_recover_nested_2022_extension",
+    "associated_token_recover_nested_2022_withheld",
     "associated_token_recover_nested_destination",
     "associated_token_recover_nested_destination_2022",
     "token_multisig",
@@ -1814,6 +1836,8 @@ LEG_RESULT_VARS = {
         "recover_nested_2022",
     "associated_token_recover_nested_2022_extension":
         "recover_nested_2022_extension",
+    "associated_token_recover_nested_2022_withheld":
+        "recover_nested_2022_withheld",
     "associated_token_recover_nested_destination":
         "recover_nested_destination",
     "associated_token_recover_nested_destination_2022":
@@ -20953,6 +20977,674 @@ def _recover_nested_extension_leg(url, payer):
     return leg
 
 
+# --- pinned RecoverNested withheld-fee leg ------------------------
+# The extension leg above funds the nested account by
+# MintTo, so it holds no withheld fee and closes cleanly.
+# This leg funds the nested account the way a real sender
+# would -- a TransferChecked from a funder ATA -- so the
+# nested account itself carries a TransferFeeAmount tail
+# with a nonzero withheld fee, on top of its spendable
+# balance. The pinned bytes then refuse RecoverNested
+# outright: the transfer CPI moves the spendable balance
+# (charging a second fee, withheld in the destination),
+# but the close CPI refuses an account still holding
+# withheld fees, and the whole transaction rolls back --
+# every watched account's bytes and lamports identical,
+# the destination's pre-existing withheld fee included.
+# Recovery only lands after the nested withheld fee is
+# cleared first, and both clearing paths are sampled:
+# HarvestWithheldTokensToMint (permissionless, no
+# authority account; a wrong-mint harvest silently skips
+# the nested account and clears nothing) and
+# WithdrawWithheldTokensFromAccounts under the
+# withdraw-withheld authority (wrong or unsigned
+# authority refused unchanged). Three scenarios on fresh
+# wallets and mints: a funded nested account cleared by
+# harvest, then the harvested mint total and the
+# destination's accumulated withheld fee withdrawn in
+# turn (wrong authority refused at each step, zero-total
+# repeats succeeding as no-ops); a zero-balance nested
+# account whose whole 1-unit transfer was withheld as
+# the fee, cleared by harvest and recovered at zero; and
+# a funded nested account cleared by direct withdraw to
+# the destination. Every case compares the exact modeled
+# bytes and lamports of the nested, destination, owner,
+# and funder ATAs, both mints, and the wallet. A
+# permanent delegate, a multisig withdraw authority, and
+# extensions other than TransferFeeConfig are not
+# exercised.
+RECOVER_WITHHELD_FUNDER_AMOUNT = 1_000_000
+RECOVER_WITHHELD_DESTINATION_TRANSFER = 40_003
+RECOVER_WITHHELD_NESTED_TRANSFER = 100_003
+RECOVER_WITHHELD_TINY_TRANSFER = 1
+
+
+def recover_nested_withheld_scenarios():
+    """Scenario specs for the withheld-fee leg. Pure.
+
+    Each scenario: name, destination_mint_amount (minted
+    straight to the destination, withholding nothing),
+    destination_transfer and nested_transfer (funder
+    TransferChecked amounts, each withholding its fee in
+    the receiving account), and steps of {label, action,
+    expect_ok, error_kind, reason}. error_kind is pinned
+    only where the shape fixes it: a re-recovery after
+    the close is IllegalOwner, as in the destination
+    legs; the withheld-close and wrong-authority kinds
+    are recorded in the rows, not pinned here, because
+    they surface through a CPI / authority check whose
+    kind is the token program's to name. Exactly one
+    recovery per scenario succeeds, and only after the
+    nested withheld fee has been cleared."""
+    def step(label, action, expect_ok, reason=None,
+             error_kind=None, error_code=None):
+        return {"label": label, "action": action,
+                "expect_ok": expect_ok,
+                "error_kind": error_kind,
+                "error_code": error_code, "reason": reason}
+
+    return [
+        {"name": "funded-nested-harvest",
+         "destination_mint_amount": 0,
+         "destination_transfer":
+             RECOVER_WITHHELD_DESTINATION_TRANSFER,
+         "nested_transfer":
+             RECOVER_WITHHELD_NESTED_TRANSFER,
+         "steps": [
+             step("recover-wrong-wallet", "recover_wrong_wallet",
+                  False, "destination and owner ATA do not "
+                         "derive from this wallet",
+                  error_kind="InvalidSeeds"),
+             step("recover-unsigned-wallet",
+                  "recover_unsigned", False,
+                  "the wallet must sign the recovery",
+                  error_kind="MissingRequiredSignature"),
+             step("recover-with-nested-withheld", "recover",
+                  False, "the close CPI refuses a nested "
+                         "account still holding withheld "
+                         "fees; the transfer rolls back",
+                  error_kind="Custom", error_code=35),
+             step("withdraw-nested-wrong-authority",
+                  "withdraw_nested_wrong", False,
+                  "the signer is not the withdraw-withheld "
+                  "authority", error_kind="Custom",
+                  error_code=4),
+             step("harvest-wrong-mint-source-skipped",
+                  "harvest_wrong_mint", True,
+                  "a source belonging to another mint is "
+                  "silently skipped, clearing nothing"),
+             step("harvest-nested-to-mint", "harvest_nested",
+                  True),
+             step("recover-nested-after-harvest", "recover",
+                  True),
+             step("recover-again-after-close", "recover",
+                  False, "the nested account is already "
+                         "closed",
+                  error_kind="IllegalOwner"),
+             step("withdraw-mint-wrong-authority",
+                  "withdraw_mint_wrong", False,
+                  "the signer is not the withdraw-withheld "
+                  "authority", error_kind="Custom",
+                  error_code=4),
+             step("withdraw-mint-to-destination",
+                  "withdraw_mint", True),
+             step("withdraw-destination-wrong-authority",
+                  "withdraw_destination_wrong", False,
+                  "the signer is not the withdraw-withheld "
+                  "authority", error_kind="Custom",
+                  error_code=4),
+             step("withdraw-destination-to-funder",
+                  "withdraw_destination", True),
+             step("withdraw-destination-again-zero",
+                  "withdraw_destination", True,
+                  "withdrawing a zero withheld total "
+                  "succeeds as a no-op"),
+             step("harvest-destination-again-zero",
+                  "harvest_destination", True,
+                  "harvesting a zero withheld total "
+                  "succeeds as a no-op"),
+         ]},
+        {"name": "zero-balance-nested-harvest",
+         "destination_mint_amount":
+             RECOVER_DESTINATION_AMOUNT,
+         "destination_transfer": 0,
+         "nested_transfer": RECOVER_WITHHELD_TINY_TRANSFER,
+         "steps": [
+             step("recover-zero-with-withheld", "recover",
+                  False, "the whole transfer was withheld "
+                         "as the fee, so the zero-balance "
+                         "nested account still cannot "
+                         "close",
+                  error_kind="Custom", error_code=35),
+             step("harvest-nested-to-mint", "harvest_nested",
+                  True),
+             step("recover-zero-after-harvest", "recover",
+                  True),
+             step("recover-again-after-close", "recover",
+                  False, "the nested account is already "
+                         "closed",
+                  error_kind="IllegalOwner"),
+             step("withdraw-mint-wrong-authority",
+                  "withdraw_mint_wrong", False,
+                  "the signer is not the withdraw-withheld "
+                  "authority", error_kind="Custom",
+                  error_code=4),
+             step("withdraw-mint-to-destination",
+                  "withdraw_mint", True),
+         ]},
+        {"name": "funded-nested-withdraw",
+         "destination_mint_amount":
+             RECOVER_DESTINATION_AMOUNT,
+         "destination_transfer": 0,
+         "nested_transfer":
+             RECOVER_WITHHELD_NESTED_TRANSFER,
+         "steps": [
+             step("recover-with-nested-withheld", "recover",
+                  False, "the close CPI refuses a nested "
+                         "account still holding withheld "
+                         "fees; the transfer rolls back",
+                  error_kind="Custom", error_code=35),
+             step("withdraw-nested-unsigned-authority",
+                  "withdraw_nested_unsigned", False,
+                  "the named withdraw-withheld authority "
+                  "does not sign",
+                  error_kind="MissingRequiredSignature"),
+             step("withdraw-nested-wrong-authority",
+                  "withdraw_nested_wrong", False,
+                  "the signer is not the withdraw-withheld "
+                  "authority", error_kind="Custom",
+                  error_code=4),
+             step("withdraw-nested-to-destination",
+                  "withdraw_nested", True),
+             step("recover-nested-after-withdraw", "recover",
+                  True),
+             step("recover-again-after-close", "recover",
+                  False, "the nested account is already "
+                         "closed",
+                  error_kind="IllegalOwner"),
+         ]},
+    ]
+
+
+def recover_nested_withheld_initial_model(scenario):
+    """Exact modeled state before a scenario's cases. Pure.
+
+    The funder is minted RECOVER_WITHHELD_FUNDER_AMOUNT
+    and transfers to the destination and the nested
+    account; each transfer withholds its fee in the
+    receiving account, so the nested spendable balance
+    is the transfer minus its fee and its withheld tail
+    holds the fee. The destination may also be minted to
+    directly. Supply counts both mints-to; transfers and
+    withheld fees do not change it."""
+    destination_transfer = scenario["destination_transfer"]
+    nested_transfer = scenario["nested_transfer"]
+    return {
+        "nested_amount": nested_transfer
+            - extension_fee(nested_transfer),
+        "nested_withheld": extension_fee(nested_transfer),
+        "nested_closed": False,
+        "destination_amount":
+            scenario["destination_mint_amount"]
+            + destination_transfer
+            - extension_fee(destination_transfer),
+        "destination_withheld":
+            extension_fee(destination_transfer),
+        "funder_amount": RECOVER_WITHHELD_FUNDER_AMOUNT
+            - destination_transfer - nested_transfer,
+        "funder_withheld": 0,
+        "owner_amount": RECOVER_OWNER_AMOUNT,
+        "mint_withheld": 0,
+        "supply": RECOVER_WITHHELD_FUNDER_AMOUNT
+            + scenario["destination_mint_amount"],
+        "wallet_rent_received": False,
+    }
+
+
+def recover_nested_withheld_models(scenario):
+    """Exact modeled state after each scenario step. Pure.
+
+    Refusals and zero-total repeats leave the model
+    untouched -- the withheld-close recovery refusal
+    included, because the transfer CPI that precedes the
+    refused close rolls back with the transaction. A
+    successful recovery moves the nested spendable
+    balance minus a second withheld fee into the
+    destination, on top of whatever withheld fee the
+    destination already holds, then closes the nested
+    account and lands its rent in the wallet."""
+    model = recover_nested_withheld_initial_model(scenario)
+    models = []
+    for step in scenario["steps"]:
+        action = step["action"]
+        model = dict(model)
+        if action == "harvest_nested":
+            model["mint_withheld"] += model["nested_withheld"]
+            model["nested_withheld"] = 0
+        elif action == "harvest_destination":
+            model["mint_withheld"] += \
+                model["destination_withheld"]
+            model["destination_withheld"] = 0
+        elif action == "withdraw_nested":
+            model["destination_amount"] += \
+                model["nested_withheld"]
+            model["nested_withheld"] = 0
+        elif action == "withdraw_mint":
+            model["destination_amount"] += \
+                model["mint_withheld"]
+            model["mint_withheld"] = 0
+        elif action == "withdraw_destination":
+            model["funder_amount"] += \
+                model["destination_withheld"]
+            model["destination_withheld"] = 0
+        elif action == "recover" and step["expect_ok"]:
+            fee = extension_fee(model["nested_amount"])
+            model["destination_amount"] += \
+                model["nested_amount"] - fee
+            model["destination_withheld"] += fee
+            model["nested_amount"] = 0
+            model["nested_closed"] = True
+            model["wallet_rent_received"] = True
+        models.append(model)
+    return models
+
+
+def _recover_nested_withheld_leg(url, payer):
+    """Recover nested ATAs that hold withheld fees.
+
+    Each scenario in recover_nested_withheld_scenarios
+    runs on fresh throwaway keys: two 278-byte
+    TransferFeeConfig mints (fee config initialized
+    before InitializeMint2, the validator payer mint
+    authority, a separate fee authority, no permanent
+    delegate), owner/nested/destination ATAs for the
+    wallet, and a funder ATA for the payer, all 182
+    bytes. The nested account is funded by a funder
+    TransferChecked, so it carries a withheld fee; the
+    scenario steps then run in order, each signed by
+    the fee payer plus the key the action names. Bytes
+    and lamports of every watched account are read back
+    after every case and compared to the exact modeled
+    state: refusals must leave the snapshot identical,
+    and the one successful recovery per scenario must
+    close the nested account and move its rent to the
+    wallet. Genesis preload of the pinned Associated
+    Token and Token-2022 bytes, as in the other legs;
+    not an audit."""
+    ata_key = chain.b58decode(ATA_PROGRAM_ID)
+    token_key = chain.b58decode(
+        behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    setup = []
+    rows = []
+    summaries = []
+    pre_state_match = True
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+
+    def run_scenario(scenario):
+            name = scenario["name"]
+
+            def throwaway(role, _name=name):
+                return Keypair(hashlib.sha256(
+                    f"meridian-recover-nested-withheld-"
+                    f"{_name}-{role}".encode()).digest())
+
+            wallet = throwaway("wallet")
+            mallory = throwaway("mallory")
+            fee_authority = throwaway("fee-authority")
+            mint_kps = {"owner_mint": throwaway("owner-mint"),
+                        "nested_mint": throwaway("nested-mint")}
+            send_step(f"{name}-fund-wallet", [payer], [(
+                system_key,
+                [(payer.pubkey, True, True),
+                 (wallet.pubkey, False, True)],
+                struct.pack("<IQ", 2, 1_000_000))])
+            fee_epochs = {}
+            for role, kp in mint_kps.items():
+                rent = _rpc(
+                    url, "getMinimumBalanceForRentExemption",
+                    [RECOVER_EXT_MINT_LEN])
+                send_step(f"{name}-create-{role}", [payer, kp], [(
+                    system_key,
+                    [(payer.pubkey, True, True),
+                     (kp.pubkey, True, True)],
+                    struct.pack("<IQQ", 0, rent,
+                                RECOVER_EXT_MINT_LEN)
+                    + token_key)])
+                fee_epochs[role] = _rpc(
+                    url, "getEpochInfo", [])["epoch"]
+                send_step(
+                    f"{name}-initialize-transfer-fee-config-{role}",
+                    [payer], [
+                        initialize_transfer_fee_config_instruction(
+                            kp.pubkey, fee_authority.pubkey,
+                            fee_authority.pubkey)])
+                send_step(f"{name}-initialize-{role}", [payer], [
+                    initialize_mint2_instruction(
+                        kp.pubkey, behavior.DECIMALS, payer.pubkey,
+                        None, behavior.TOKEN_2022_PROGRAM_ID)])
+            owner_mint = mint_kps["owner_mint"].pubkey
+            nested_mint = mint_kps["nested_mint"].pubkey
+            owner_ata, _bump = ata_address(
+                wallet.pubkey, owner_mint,
+                behavior.TOKEN_2022_PROGRAM_ID)
+            nested, _bump = ata_address(
+                owner_ata, nested_mint,
+                behavior.TOKEN_2022_PROGRAM_ID)
+            destination, _bump = ata_address(
+                wallet.pubkey, nested_mint,
+                behavior.TOKEN_2022_PROGRAM_ID)
+            funder, _bump = ata_address(
+                payer.pubkey, nested_mint,
+                behavior.TOKEN_2022_PROGRAM_ID)
+            for step, address, owner, mint in (
+                    ("create-owner-ata", owner_ata, wallet.pubkey,
+                     owner_mint),
+                    ("create-nested-ata", nested, owner_ata,
+                     nested_mint),
+                    ("create-destination-ata", destination,
+                     wallet.pubkey, nested_mint),
+                    ("create-funder-ata", funder, payer.pubkey,
+                     nested_mint)):
+                send_step(f"{name}-{step}", [payer], [(
+                    ata_key,
+                    [(payer.pubkey, True, True),
+                     (address, False, True),
+                     (owner, False, False),
+                     (mint, False, False),
+                     (system_key, False, False),
+                     (token_key, False, False)],
+                    b"\x00")])
+            for step, mint, dest, amount in (
+                    ("mint-owner-amount", owner_mint, owner_ata,
+                     RECOVER_OWNER_AMOUNT),
+                    ("mint-funder-amount", nested_mint, funder,
+                     RECOVER_WITHHELD_FUNDER_AMOUNT),
+                    ("mint-destination-amount", nested_mint,
+                     destination,
+                     scenario["destination_mint_amount"])):
+                if amount:
+                    send_step(f"{name}-{step}", [payer], [(
+                        token_key,
+                        [(mint, False, True), (dest, False, True),
+                         (payer.pubkey, True, False)],
+                        bytes([7]) + struct.pack("<Q", amount))])
+            for step, dest, amount in (
+                    ("transfer-to-destination", destination,
+                     scenario["destination_transfer"]),
+                    ("transfer-to-nested", nested,
+                     scenario["nested_transfer"])):
+                if amount:
+                    send_step(f"{name}-{step}", [payer], [
+                        extension_transfer_checked_instruction(
+                            funder, nested_mint, dest,
+                            payer.pubkey, [], amount,
+                            authority_signer=True)])
+
+            initial = recover_nested_withheld_initial_model(
+                scenario)
+            models = recover_nested_withheld_models(scenario)
+            watched = {"nested": nested,
+                       "destination": destination,
+                       "owner_ata": owner_ata, "funder": funder,
+                       "wallet": wallet.pubkey,
+                       "owner_mint": owner_mint,
+                       "nested_mint": nested_mint}
+
+            def snapshot():
+                return {role: _read_account(url, pubkey)
+                        for role, pubkey in watched.items()}
+
+            def modeled(model, lamports):
+                fee_triple = (
+                    fee_epochs["nested_mint"], EXT_FEE_MAXIMUM,
+                    EXT_FEE_BASIS_POINTS)
+                owner_fee_triple = (
+                    fee_epochs["owner_mint"], EXT_FEE_MAXIMUM,
+                    EXT_FEE_BASIS_POINTS)
+                nested_state = (
+                    (0, None) if model["nested_closed"] else
+                    (lamports["nested"],
+                     extension_ata_bytes(
+                         nested_mint, owner_ata,
+                         model["nested_amount"],
+                         model["nested_withheld"])))
+                wallet_lamports = lamports["wallet"] + (
+                    lamports["nested"]
+                    if model["wallet_rent_received"] else 0)
+                return {
+                    "nested": nested_state,
+                    "destination": (
+                        lamports["destination"],
+                        extension_ata_bytes(
+                            nested_mint, wallet.pubkey,
+                            model["destination_amount"],
+                            model["destination_withheld"])),
+                    "owner_ata": (
+                        lamports["owner_ata"],
+                        extension_ata_bytes(
+                            owner_mint, wallet.pubkey,
+                            model["owner_amount"], 0)),
+                    "funder": (
+                        lamports["funder"],
+                        extension_ata_bytes(
+                            nested_mint, payer.pubkey,
+                            model["funder_amount"],
+                            model["funder_withheld"])),
+                    "wallet": (wallet_lamports,
+                               before["wallet"][1]),
+                    "owner_mint": (
+                        lamports["owner_mint"],
+                        transfer_fee_lifecycle_mint_bytes(
+                            payer.pubkey, fee_authority.pubkey,
+                            RECOVER_OWNER_AMOUNT, 0,
+                            owner_fee_triple, owner_fee_triple)),
+                    "nested_mint": (
+                        lamports["nested_mint"],
+                        transfer_fee_lifecycle_mint_bytes(
+                            payer.pubkey, fee_authority.pubkey,
+                            model["supply"],
+                            model["mint_withheld"],
+                            fee_triple, fee_triple)),
+                }
+
+            before = snapshot()
+            lamports = {role: before[role][0] for role in watched}
+            scenario_pre_match = before == modeled(
+                initial, lamports)
+
+            def instruction_for(action):
+                recover = recover_nested_instruction(
+                    nested, nested_mint, destination, owner_ata,
+                    owner_mint, wallet.pubkey,
+                    behavior.TOKEN_2022_PROGRAM_ID)
+                if action == "recover":
+                    return recover, [wallet]
+                if action == "recover_wrong_wallet":
+                    return recover_nested_instruction(
+                        nested, nested_mint, destination,
+                        owner_ata, owner_mint, mallory.pubkey,
+                        behavior.TOKEN_2022_PROGRAM_ID), [mallory]
+                if action == "recover_unsigned":
+                    return recover_nested_instruction(
+                        nested, nested_mint, destination,
+                        owner_ata, owner_mint, wallet.pubkey,
+                        behavior.TOKEN_2022_PROGRAM_ID,
+                        wallet_signer=False), []
+                if action == "harvest_nested":
+                    return harvest_withheld_instruction(
+                        nested_mint, [nested]), []
+                if action == "harvest_destination":
+                    return harvest_withheld_instruction(
+                        nested_mint, [destination]), []
+                if action == "harvest_wrong_mint":
+                    return harvest_withheld_instruction(
+                        owner_mint, [nested]), []
+                if action == "withdraw_nested":
+                    return withdraw_withheld_instruction(
+                        nested_mint, destination,
+                        fee_authority.pubkey, [nested], [],
+                        authority_signer=True), [fee_authority]
+                if action == "withdraw_nested_wrong":
+                    return withdraw_withheld_instruction(
+                        nested_mint, destination, mallory.pubkey,
+                        [nested], [], authority_signer=True), \
+                        [mallory]
+                if action == "withdraw_nested_unsigned":
+                    return withdraw_withheld_instruction(
+                        nested_mint, destination,
+                        fee_authority.pubkey, [nested], [],
+                        authority_signer=False), [mallory]
+                if action == "withdraw_mint":
+                    return withdraw_withheld_from_mint_instruction(
+                        nested_mint, destination,
+                        fee_authority.pubkey, [],
+                        authority_signer=True), [fee_authority]
+                if action == "withdraw_mint_wrong":
+                    return withdraw_withheld_from_mint_instruction(
+                        nested_mint, destination, mallory.pubkey,
+                        [], authority_signer=True), [mallory]
+                if action == "withdraw_destination":
+                    return withdraw_withheld_instruction(
+                        nested_mint, funder,
+                        fee_authority.pubkey, [destination], [],
+                        authority_signer=True), [fee_authority]
+                if action == "withdraw_destination_wrong":
+                    return withdraw_withheld_instruction(
+                        nested_mint, funder, mallory.pubkey,
+                        [destination], [],
+                        authority_signer=True), [mallory]
+                raise ValueError(f"unknown action {action}")
+
+            previous = before
+            previous_model = initial
+            for step, model in zip(scenario["steps"], models,
+                                   strict=True):
+                instruction, extra_signers = instruction_for(
+                    step["action"])
+                sig, status = _send(
+                    url, payer, [payer, *extra_signers],
+                    [instruction])
+                err = status.get("err")
+                after = snapshot()
+                evidence = _tx_evidence(url, sig)
+                rows.append({
+                    "scenario": name,
+                    "label": step["label"],
+                    "action": step["action"],
+                    "expect_ok": step["expect_ok"],
+                    "expect_reason": step["reason"],
+                    "expect_error_kind": step["error_kind"],
+                    "expect_error_code": step["error_code"],
+                    "sig": sig,
+                    "err": err,
+                    "error_kind": instruction_error_kind(err),
+                    "actual_ok": err is None,
+                    "unchanged": after == previous,
+                    "expect_unchanged": model == previous_model,
+                    "state_match": after == modeled(
+                        model, lamports),
+                    "model": model,
+                    "evidence": evidence,
+                    "inner_instruction_count":
+                        evidence["inner_instruction_count"],
+                    "cpi_max_depth": evidence["cpi"]["max_depth"],
+                    "cpi_inner_program_ids":
+                        evidence["cpi"]["inner_program_ids"],
+                })
+                previous = after
+                previous_model = model
+            return {
+                "name": name,
+                "wallet": wallet.address,
+                "fee_authority": fee_authority.address,
+                "owner_mint": chain.b58encode(owner_mint),
+                "nested_mint": chain.b58encode(nested_mint),
+                "owner_ata": chain.b58encode(owner_ata),
+                "nested_ata": chain.b58encode(nested),
+                "destination_ata": chain.b58encode(destination),
+                "funder_ata": chain.b58encode(funder),
+                "fee_epochs": fee_epochs,
+                "initial_model": initial,
+                "final_model": models[-1],
+                "pre_state_match": scenario_pre_match,
+                "nested_closed": previous["nested"] == (0, None),
+                "nested_lamports_before": lamports["nested"],
+                "wallet_lamports_delta":
+                    previous["wallet"][0] - lamports["wallet"],
+                "destination_tail_hex":
+                    previous["destination"][1][
+                        behavior.ACCOUNT_LEN:].hex()
+                    if previous["destination"][1] else None,
+            }, scenario_pre_match
+
+    for scenario in recover_nested_withheld_scenarios():
+        summary, scenario_pre_match = run_scenario(scenario)
+        summaries.append(summary)
+        pre_state_match = pre_state_match and \
+            scenario_pre_match
+
+    leg = {
+        "note": "pinned Associated Token and Token-2022 "
+                "bytes preloaded at their canonical ids, "
+                "as in the ATA legs; both mints carry a "
+                "TransferFeeConfig extension (no permanent "
+                "delegate, a separate fee authority), and "
+                "the nested account is funded by a "
+                "transfer, so it holds a withheld fee of "
+                "its own. RecoverNested is refused while "
+                "that withheld fee sits in the nested "
+                "account -- the close CPI refuses it and "
+                "the transfer rolls back -- and lands "
+                "only after the withheld fee is harvested "
+                "to the mint or withdrawn under the "
+                "withdraw-withheld authority. A multisig "
+                "withdraw authority and other extensions "
+                "are not exercised; not an audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "account_data_len": EXT_ATA_LEN,
+        "mint_len": RECOVER_EXT_MINT_LEN,
+        "fee_basis_points": EXT_FEE_BASIS_POINTS,
+        "fee_maximum": EXT_FEE_MAXIMUM,
+        "wallet_signed": True,
+        "funder_amount": RECOVER_WITHHELD_FUNDER_AMOUNT,
+        "destination_transfer":
+            RECOVER_WITHHELD_DESTINATION_TRANSFER,
+        "nested_transfer": RECOVER_WITHHELD_NESTED_TRANSFER,
+        "tiny_transfer": RECOVER_WITHHELD_TINY_TRANSFER,
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "scenarios": summaries,
+        "cases": rows,
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["unchanged"] == r["expect_unchanged"]
+                for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(s["nested_closed"]
+                and s["wallet_lamports_delta"]
+                == s["nested_lamports_before"] > 0
+                for s in summaries)
+        and all(r["cpi_max_depth"] == 2
+                and r["cpi_inner_program_ids"]
+                == [behavior.TOKEN_2022_PROGRAM_ID]
+                and r["inner_instruction_count"] == 2
+                for r in rows
+                if r["action"] == "recover"
+                and (r["expect_ok"]
+                     or r["expect_error_code"] == 35)))
+    return leg
+
+
 # --- pinned RecoverNested destination/zero-balance legs -----------
 # The RecoverNested legs above recover into a destination
 # ATA that already holds a balance; these legs sample
@@ -24325,6 +25017,12 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                     _recover_nested_extension_leg(url, payer)
                 recover_nested_2022_extension["preload"] = \
                     preload
+            if "associated_token_recover_nested_2022_withheld" \
+                    in selected:
+                recover_nested_2022_withheld = \
+                    _recover_nested_withheld_leg(url, payer)
+                recover_nested_2022_withheld["preload"] = \
+                    preload
             if "associated_token_recover_nested_destination" \
                     in selected:
                 recover_nested_destination = \
@@ -24850,6 +25548,113 @@ def _recover_nested_extension_leg_ok(leg):
         and leg.get("cpi_inner_program_ids")
             == [behavior.TOKEN_2022_PROGRAM_ID]
         and leg.get("inner_instruction_count") == 2)
+
+
+def _recover_nested_withheld_leg_ok(leg):
+    """Main-gate shape for the RecoverNested withheld-fee
+    leg. Pure. The three scenarios and their steps must
+    match the pure spec exactly, with the exact modeled
+    state after every case: RecoverNested refused
+    unchanged while the nested account holds a withheld
+    fee (funded and zero-balance shapes), wrong/unsigned
+    withdraw authority refused unchanged, a wrong-mint
+    harvest succeeding as a no-op, and the one successful
+    recovery per scenario -- only after the withheld fee
+    is harvested or withdrawn -- closing the nested
+    account, moving its rent to the wallet, and running
+    both token CPIs. The harvested mint total and the
+    destination's accumulated withheld fee end withdrawn,
+    zero-total repeats included."""
+    scenarios = recover_nested_withheld_scenarios()
+    cases = leg.get("cases") or []
+    summaries = leg.get("scenarios") or []
+    expected = [
+        (scenario, step, model)
+        for scenario in scenarios
+        for step, model in zip(
+            scenario["steps"],
+            recover_nested_withheld_models(scenario),
+            strict=True)]
+    if len(cases) != len(expected) or \
+            len(summaries) != len(scenarios):
+        return False
+    previous_model = {}
+    for case, (scenario, step, model) in zip(
+            cases, expected, strict=True):
+        initial = recover_nested_withheld_initial_model(
+            scenario)
+        before_model = previous_model.get(
+            scenario["name"], initial)
+        if not (
+                case.get("scenario") == scenario["name"]
+                and case.get("label") == step["label"]
+                and case.get("action") == step["action"]
+                and case.get("expect_ok") == step["expect_ok"]
+                and case.get("actual_ok") == step["expect_ok"]
+                and (step["error_kind"] is None
+                     or case.get("error_kind")
+                     == step["error_kind"])
+                and (step["error_code"] is None
+                     or case.get("err") == {
+                         "InstructionError": [
+                             0, {"Custom":
+                                 step["error_code"]}]})
+                and case.get("state_match")
+                and case.get("model") == model
+                and case.get("unchanged")
+                == (model == before_model)
+                and case.get("expect_unchanged")
+                == (model == before_model)
+                and (step["action"] != "recover"
+                     or not (step["expect_ok"]
+                             or before_model[
+                                 "nested_withheld"])
+                     or (case.get("cpi_max_depth") == 2
+                         and case.get(
+                             "cpi_inner_program_ids")
+                         == [behavior.TOKEN_2022_PROGRAM_ID]
+                         and case.get(
+                             "inner_instruction_count")
+                         == 2))):
+            return False
+        previous_model[scenario["name"]] = model
+    for summary, scenario in zip(
+            summaries, scenarios, strict=True):
+        if not (
+                summary.get("name") == scenario["name"]
+                and summary.get("initial_model")
+                == recover_nested_withheld_initial_model(
+                    scenario)
+                and summary.get("final_model")
+                == recover_nested_withheld_models(
+                    scenario)[-1]
+                and summary.get("pre_state_match")
+                and summary.get("nested_closed")
+                and summary.get("nested_lamports_before")
+                and summary.get("wallet_lamports_delta")
+                == summary.get("nested_lamports_before")
+                and summary.get("fee_authority")
+                not in (None, summary.get("wallet"))):
+            return False
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("wallet_signed") is True
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("account_data_len") == EXT_ATA_LEN
+        and leg.get("mint_len") == RECOVER_EXT_MINT_LEN
+        and leg.get("fee_basis_points")
+            == EXT_FEE_BASIS_POINTS
+        and leg.get("fee_maximum") == EXT_FEE_MAXIMUM
+        and leg.get("funder_amount")
+            == RECOVER_WITHHELD_FUNDER_AMOUNT
+        and leg.get("destination_transfer")
+            == RECOVER_WITHHELD_DESTINATION_TRANSFER
+        and leg.get("nested_transfer")
+            == RECOVER_WITHHELD_NESTED_TRANSFER
+        and leg.get("tiny_transfer")
+            == RECOVER_WITHHELD_TINY_TRANSFER)
 
 
 def _recover_nested_destination_leg_ok(
@@ -29999,6 +30804,11 @@ def _run_ok(out):
                 out.get(
                     "associated_token_recover_nested_2022"
                     "_extension") or {}),
+        "associated_token_recover_nested_2022_withheld":
+            lambda: _recover_nested_withheld_leg_ok(
+                out.get(
+                    "associated_token_recover_nested_2022"
+                    "_withheld") or {}),
         "associated_token_recover_nested_destination":
             lambda: _recover_nested_destination_leg_ok(
                 out.get(
