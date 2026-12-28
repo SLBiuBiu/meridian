@@ -7968,6 +7968,305 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertFalse(gate(
             {**leg, "mint_withheld_after": 0}))
 
+    def _multisig_mint_authority_rotation_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "other_member_a", "other_member_b",
+                 "other_member_c", "mallory", "holder",
+                 "plain_authority", "freeze_key",
+                 "multisig", "other_multisig", "mint", "dst")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=201)}
+
+    def test_multisig_mint_authority_rotation_shapes(self):
+        addresses = self \
+            ._multisig_mint_authority_rotation_addresses()
+        for program_id, stale in (
+                (behavior.TOKEN_PROGRAM_ID, "other_multisig"),
+                (behavior.TOKEN_2022_PROGRAM_ID, None)):
+            cases = test_validator \
+                .multisig_mint_authority_rotation_cases(
+                    addresses, program_id)
+            self.assertEqual(len(cases), 44)
+            self.assertEqual(
+                sum(ok for _l, _ix, ok, _r, _s, _m in cases),
+                12)
+            # Every instruction targets the leg's program.
+            self.assertTrue(all(
+                ix[0] == chain.b58decode(program_id)
+                for _l, ix, _ok, _r, _s, _m in cases))
+            # Refusals leave the model untouched throughout.
+            for (_l, _ix, ok, _r, _s, model), prev in zip(
+                    cases[1:], cases, strict=False):
+                if not ok:
+                    self.assertEqual(model, prev[5])
+            # The authority chain: first multisig, second
+            # multisig, plain key, back to the second
+            # multisig, then cleared for good.
+            self.assertEqual(
+                [cases[i][5]["mint_authority"]
+                 for i in (4, 9, 15, 20, 30, 32, 37)],
+                ["multisig", "other_multisig",
+                 "other_multisig", "plain_authority",
+                 "other_multisig", "other_multisig", None])
+            final = cases[-1][5]
+            self.assertEqual(final["supply"], 850000)
+            self.assertEqual(final["dst_state"], 1)
+            self.assertIsNone(final["mint_authority"])
+            self.assertEqual(
+                final["mint_authority_stale"], stale)
+            # MintTo data is [7] plus the u64 amount;
+            # SetAuthority type 0 is [6, 0] plus the COption
+            # new authority (tag and pubkey, or the bare
+            # zero tag to clear); freeze/thaw are [10]/[11].
+            self.assertEqual(
+                cases[4][1][2],
+                bytes([7]) + struct.pack("<Q", 500000))
+            self.assertEqual(
+                cases[9][1][2],
+                bytes([6, 0, 1]) + addresses["other_multisig"])
+            self.assertEqual(
+                cases[20][1][2],
+                bytes([6, 0, 1])
+                + addresses["plain_authority"])
+            self.assertEqual(
+                cases[30][1][2],
+                bytes([6, 0, 1]) + addresses["other_multisig"])
+            self.assertEqual(cases[37][1][2], bytes([6, 0, 0]))
+            self.assertEqual(cases[25][1][2], bytes([10]))
+            self.assertEqual(cases[27][1][2], bytes([11]))
+            # The unsigned-multisig shapes list the
+            # multisig account itself unsigned among the
+            # signer accounts, beside one member.
+            self.assertEqual(
+                cases[3][1][1],
+                [(addresses["mint"], False, True),
+                 (addresses["dst"], False, True),
+                 (addresses["multisig"], False, False),
+                 (addresses["multisig"], False, False),
+                 (addresses["member_a"], True, False)])
+            self.assertEqual(
+                cases[36][1][1],
+                [(addresses["mint"], False, True),
+                 (addresses["other_multisig"], False, False),
+                 (addresses["other_multisig"], False, False),
+                 (addresses["other_member_a"], True, False)])
+            # After the clear, both former authorities are
+            # refused minting and setting, in that order.
+            self.assertEqual(
+                [label for label, *_rest in cases[38:42]],
+                ["mint-after-clear-by-other-multisig",
+                 "mint-after-clear-by-plain-authority",
+                 "set-mint-authority-after-clear-by-"
+                 "other-multisig",
+                 "set-mint-authority-after-clear-by-"
+                 "plain-authority"])
+
+    def test_multisig_mint_authority_rotation_layout(self):
+        addresses = self \
+            ._multisig_mint_authority_rotation_addresses()
+        pubkeys = {
+            role: addresses[role] for role in (
+                "multisig", "other_multisig", "mint",
+                "plain_authority", "freeze_key")}
+        for program_id, mint_len in (
+                (behavior.TOKEN_PROGRAM_ID, 82),
+                (behavior.TOKEN_2022_PROGRAM_ID, 234)):
+            cases = test_validator \
+                .multisig_mint_authority_rotation_cases(
+                    addresses, program_id)
+            before = test_validator \
+                .mint_authority_rotation_mint_bytes(
+                    cases[0][5], pubkeys, program_id)
+            after = test_validator \
+                .mint_authority_rotation_mint_bytes(
+                    cases[-1][5], pubkeys, program_id)
+            self.assertEqual(len(before), mint_len)
+            self.assertEqual(len(after), mint_len)
+            # The freeze field never moves; the cleared
+            # mint-authority slot is stale under SPL Token
+            # and zeroed under Token-2022.
+            self.assertEqual(before[46:82], after[46:82])
+            self.assertEqual(after[0:4], bytes(4))
+            self.assertEqual(
+                after[4:36],
+                addresses["other_multisig"]
+                if program_id == behavior.TOKEN_PROGRAM_ID
+                else bytes(32))
+            self.assertEqual(
+                struct.unpack_from("<Q", after, 36)[0],
+                850000)
+            decoded = behavior.decode_mint(after)
+            self.assertIsNone(decoded["mint_authority"])
+            self.assertEqual(decoded["supply"], 850000)
+            if program_id == behavior.TOKEN_2022_PROGRAM_ID:
+                # Padding, account type, and the
+                # MetadataPointer TLV tail are identical
+                # before and after the whole chain.
+                self.assertEqual(before[82:], after[82:])
+                self.assertEqual(after[82:165], bytes(83))
+                self.assertEqual(after[165], 1)
+                self.assertEqual(
+                    struct.unpack_from("<HH", after, 166),
+                    (18, 64))
+                pointer = test_validator \
+                    .metadata_pointer_decode(after)
+                self.assertEqual(
+                    pointer["pointer_authority"],
+                    addresses["multisig"])
+                self.assertEqual(
+                    pointer["metadata_address"],
+                    addresses["mint"])
+                self.assertIsNone(pointer["metadata"])
+
+    def _multisig_mint_authority_rotation_leg(
+            self, program_id):
+        cases = test_validator \
+            .multisig_mint_authority_rotation_cases(
+                self
+                ._multisig_mint_authority_rotation_addresses(),
+                program_id)
+        missing = "MissingRequiredSignature"
+        kinds = (
+            [missing] * 4 + [None] + [missing] * 4 + [None]
+            + ["Custom", "Custom", missing, missing, missing,
+               None]
+            + [missing] * 4 + [None]
+            + ["Custom", missing, None, "Custom", None,
+               "Custom", None, "Custom", missing, None,
+               "Custom", None]
+            + [missing] * 4 + [None]
+            + ["Custom"] * 4 + [None, None])
+        is_2022 = program_id == behavior.TOKEN_2022_PROGRAM_ID
+        members = ["member-a", "member-b", "member-c"]
+        other_members = ["other-a", "other-b", "other-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id": program_id,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": 2, "multisig_n": 3,
+            "members": members,
+            "other_members": other_members,
+            "multisig_account": "multisig",
+            "other_multisig_account": "other-multisig",
+            "mint": "mint",
+            "mint_len": 234 if is_2022 else 82,
+            "account_len": 165,
+            "dst": "dst", "dst_owner": "holder",
+            "holder_account": "holder",
+            "plain_authority_account": "plain",
+            "freeze_authority_account": "freeze-key",
+            "mint_authority_before": "multisig",
+            "mint_authority_after": None,
+            "mint_authority_stale_after":
+                None if is_2022 else "other-multisig",
+            "freeze_authority_after": "freeze-key",
+            "extension":
+                "metadata-pointer" if is_2022 else None,
+            "metadata_pointer_authority_after":
+                "multisig" if is_2022 else None,
+            "metadata_address_after":
+                "mint" if is_2022 else None,
+            "refusal_amount": 111111,
+            "first_mint": 500000,
+            "other_multisig_mint": 250000,
+            "plain_mint": 60000,
+            "rotate_back_mint": 40000,
+            "supply_after": 850000,
+            "dst_amount_after": 850000,
+            "dst_state_after": 1,
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind,
+                 "signers": list(signers),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "model": model}
+                for (label, _ix, ok, _r, signers, model),
+                kind in zip(cases, kinds, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(4)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "other_multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": other_members},
+            "mint_decoded": {
+                "supply": 850000, "decimals": 6,
+                "mint_authority": None,
+                "freeze_authority": "freeze-key"},
+            "dst_decoded": {
+                "amount": 850000, "owner": "holder",
+                "state": 1}}
+
+    def test_multisig_mint_authority_rotation_gate(self):
+        gate = test_validator \
+            ._multisig_mint_authority_rotation_leg_ok
+        for program_id in (behavior.TOKEN_PROGRAM_ID,
+                           behavior.TOKEN_2022_PROGRAM_ID):
+            leg = self._multisig_mint_authority_rotation_leg(
+                program_id)
+            self.assertTrue(gate(leg, program_id))
+            # The other program's shape does not pass:
+            # mint length, extension tail, and the stale
+            # slot all differ by program.
+            other = (behavior.TOKEN_2022_PROGRAM_ID
+                     if program_id
+                     == behavior.TOKEN_PROGRAM_ID
+                     else behavior.TOKEN_PROGRAM_ID)
+            self.assertFalse(gate(leg, other))
+            self.assertFalse(gate(
+                {**leg, "supply_after": 850001}, program_id))
+            self.assertFalse(gate(
+                {**leg, "mint_authority_after": "multisig"},
+                program_id))
+            self.assertFalse(gate(
+                {**leg, "freeze_authority_after": "multisig"},
+                program_id))
+
+    def test_multisig_mint_authority_rotation_mutations(
+            self):
+        gate = test_validator \
+            ._multisig_mint_authority_rotation_leg_ok
+        leg = self._multisig_mint_authority_rotation_leg(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        program_id = behavior.TOKEN_2022_PROGRAM_ID
+        # A below-threshold or unsigned-multisig mint, a
+        # former-authority mint or rotate-back, the
+        # former members beside the unsigned second
+        # multisig, minting into the frozen destination,
+        # or minting/setting after the clear each
+        # succeeding fails.
+        for index in (0, 3, 10, 11, 13, 26, 38, 40):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]},
+                program_id))
+        # A refusal that moved state, a moved pointer
+        # tail, or a stale slot appearing under
+        # Token-2022 each fail.
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 0 else case
+                for i, case in enumerate(leg["cases"])]},
+            program_id))
+        self.assertFalse(gate(
+            {**leg,
+             "metadata_pointer_authority_after":
+                 "other-multisig"}, program_id))
+        self.assertFalse(gate(
+            {**leg,
+             "mint_authority_stale_after": "other-multisig"},
+            program_id))
+        self.assertFalse(gate(
+            {**leg, "bytes_match": {"mint": False}},
+            program_id))
+
     def _multisig_memo_cpi_guard_addresses(self):
         roles = ("member_a", "member_b", "member_c",
                  "mallory", "holder", "delegate",

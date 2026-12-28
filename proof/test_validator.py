@@ -806,6 +806,43 @@ after every case, the interest timestamps read back
 and checked as in the interest leg. Other extensions
 and rotating the mint authority are not exercised.
 
+Then the multisig mint-authority rotation/clearing
+legs, against each pinned token program in turn: a
+first 2-of-3 multisig starts as mint authority (the
+Token-2022 mint also carries a MetadataPointer
+extension, pointer authority the first multisig,
+aiming at the mint itself, whose tail no case moves),
+with a separate keypair as freeze authority
+throughout. MintTo and SetAuthority type 0
+(MintTokens, the first AuthorityType variant in both
+interfaces; both processors refuse FixedSupply once
+the stored authority is none, validate the stored
+authority the multisig way, then write the new
+COption authority) move only at two distinct members:
+one member, a duplicate, a member plus a nonmember,
+and the unsigned multisig listed beside one member
+are refused on each. The authority rotates to a
+second 2-of-3 multisig over disjoint members -- the
+former multisig then can neither mint nor rotate
+back, and only the second multisig's own members
+count -- then to a plain keypair, which mints only
+signing itself. The freeze key is the control: the
+former mint multisig cannot freeze, the freeze key
+freezes (MintTo into the frozen destination is
+refused) and thaws, and still freezes and thaws
+after the clear. The plain key rotates back to the
+second multisig, which mints again and clears the
+mint authority to none at threshold; after the clear
+MintTo and SetAuthority type 0 are refused for every
+former authority, so the supply is capped, and the
+cleared COption slot keeps its stale pubkey bytes
+under SPL Token and is zeroed under Token-2022.
+Every refusal leaves both multisigs, the mint, and
+the destination bytes and lamports unchanged, exact
+modeled bytes after every case. MintToChecked,
+rotating the freeze or pointer authority, and other
+extensions are not exercised.
+
 Then the lookup-table close/cap leg, against the same
 pinned Address Lookup Table bytes: a second table is
 extended in 30-address batches (the largest batch a
@@ -1703,6 +1740,8 @@ LEG_NAMES = (
     "token_2022_multisig_group_member",
     "token_2022_multisig_transfer_fee_lifecycle",
     "token_2022_multisig_extension_authority_rotation",
+    "token_multisig_mint_authority_rotation",
+    "token_2022_multisig_mint_authority_rotation",
     "address_lookup_table",
     "address_lookup_table_close_cap",
     "v0_lookup_table",
@@ -1786,6 +1825,10 @@ LEG_RESULT_VARS = {
         "multisig_transfer_fee_lifecycle",
     "token_2022_multisig_extension_authority_rotation":
         "multisig_extension_authority_rotation",
+    "token_multisig_mint_authority_rotation":
+        "multisig_mint_authority_rotation",
+    "token_2022_multisig_mint_authority_rotation":
+        "multisig_mint_authority_rotation_2022",
     "address_lookup_table": "lookup_table",
     "address_lookup_table_close_cap":
         "lookup_table_close_cap",
@@ -17462,6 +17505,706 @@ def _multisig_extension_authority_rotation_leg(url, payer):
     return leg
 
 
+# --- multisig mint-authority rotation/clearing legs -------------
+# The earlier multisig legs rotate the mint authority once,
+# to a single key, or clear it from the multisig that
+# started with it; this pair walks the whole chain against
+# each pinned token program in turn. SetAuthority type 0
+# is AuthorityType::MintTokens in both interfaces (the
+# first variant, encoded 0), and both processors'
+# process_set_authority MintTokens arm does the same
+# three things, checked against the SPL Token and
+# Token-2022 source: it refuses FixedSupply when the
+# stored mint authority is already none, validate_owner
+# against the stored authority (the multisig form: the
+# unsigned authority account beside the member signer
+# accounts, distinct members counted against the stored
+# threshold), then writes the new COption authority,
+# none included. MintTo validates the same stored
+# authority the same way and likewise refuses
+# FixedSupply once it is none, so a cleared mint
+# authority caps the supply for good: neither minting
+# nor setting a new authority can undo it. The chain
+# here: a first 2-of-3 multisig mints only at threshold
+# (one member, a duplicate, a member plus a nonmember,
+# and the unsigned multisig listed beside one member --
+# the multisig account is not its own member -- are
+# refused on MintTo and again on rotating), rotates at
+# threshold to a second 2-of-3 multisig over disjoint
+# members, after which the first multisig can neither
+# mint nor rotate back and only the second multisig's
+# own members count (the first multisig's members
+# signing beside the unsigned second multisig are
+# refused). The second multisig rotates at threshold to
+# a plain keypair, which mints only signing itself; a
+# separate freeze-authority keypair is the control
+# throughout -- the former mint multisig cannot freeze,
+# the freeze key freezes (MintTo into the frozen
+# destination is refused) and thaws, and it still
+# freezes and thaws after the mint authority clears,
+# because rotating or clearing type 0 never touches
+# the freeze field. The plain key rotates back to the
+# second multisig, which mints again and then clears
+# the mint authority to none at threshold (the same
+# four refusal shapes first); after the clear, MintTo
+# and SetAuthority type 0 are refused for the second
+# multisig and the plain key alike. The Token-2022 mint
+# carries a MetadataPointer extension (type 18, pointer
+# authority the first multisig, aiming at the mint
+# itself, 234 bytes) whose tail must stay byte-identical
+# through every rotation and the clear; the SPL mint is
+# the plain 82-byte base. Clearing leaves the stale
+# pubkey bytes in the COption slot under the pinned SPL
+# Token bytes and zeroes them under Token-2022, as in
+# the set-authority leg, and the model carries that
+# slot exactly. Refusals leave both multisigs, the
+# mint, and the destination bytes and lamports
+# unchanged; exact modeled bytes and lamports are
+# compared after every case. MintToChecked, rotating
+# the freeze or pointer authority, and other extensions
+# are not exercised.
+MAR_MINT_LEN_2022 = 234
+MAR_REFUSAL_AMOUNT = 111_111
+MAR_FIRST_MINT = 500_000
+MAR_OTHER_MINT = 250_000
+MAR_PLAIN_MINT = 60_000
+MAR_ROTATE_BACK_MINT = 40_000
+
+
+def mint_authority_rotation_mint_bytes(
+        model, pubkeys,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Exact modeled bytes of the rotation mint. Pure.
+    The 82-byte base mint (the modeled mint authority
+    role or its cleared COption slot -- stale pubkey
+    bytes kept under SPL Token, zeroed under Token-2022,
+    per the model's stale role -- the modeled supply,
+    and the freeze-key control authority), plus, under
+    Token-2022, padding to 165, account type 1, and the
+    MetadataPointer TLV (type 18, 64 bytes: the first
+    multisig as pointer authority, the mint itself as
+    the metadata address), which no case moves."""
+    authority = model["mint_authority"]
+    base = behavior.encode_mint({
+        "initialized": True,
+        "decimals": behavior.DECIMALS,
+        "supply": model["supply"],
+        "mint_authority": (pubkeys[authority]
+                           if authority else None),
+        "freeze_authority": pubkeys["freeze_key"]})
+    stale = model["mint_authority_stale"]
+    if authority is None and stale is not None:
+        base = base[:4] + pubkeys[stale] + base[36:]
+    if token_program_id == behavior.TOKEN_PROGRAM_ID:
+        return base
+    return (base
+            + bytes(behavior.ACCOUNT_LEN - behavior.MINT_LEN)
+            + bytes([1])
+            + struct.pack("<HH", 18, 64)
+            + pubkeys["multisig"] + pubkeys["mint"])
+
+
+def multisig_mint_authority_rotation_cases(
+        addresses,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries member_a..c,
+    other_member_a..c, mallory, holder, plain_authority,
+    freeze_key, multisig, other_multisig, mint, and dst.
+    Both multisigs are already initialized 2-of-3 over
+    disjoint members; the first starts as mint authority
+    and freeze_key as freeze authority, the destination
+    is holder-owned at zero. Model is the exact state
+    after the case: supply (the destination amount with
+    it), destination state (1 initialized, 2 frozen),
+    which role holds the mint authority (None once
+    cleared), and the stale COption slot role after the
+    clear (the second multisig under SPL Token, None
+    under Token-2022). Each refusal differs from a
+    succeeding instruction in one respect -- threshold,
+    repetition, signer set, the unsigned multisig
+    listed as a signer account, a rotated or cleared
+    authority, the wrong authority account, or the
+    frozen destination."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    oa, ob, oc = (addresses[role] for role in
+                  ("other_member_a", "other_member_b",
+                   "other_member_c"))
+    multisig = addresses["multisig"]
+    other_multisig = addresses["other_multisig"]
+    mint, dst = addresses["mint"], addresses["dst"]
+    mallory = addresses["mallory"]
+    plain = addresses["plain_authority"]
+    freeze_key = addresses["freeze_key"]
+    model = {"supply": 0, "dst_state": 1,
+             "mint_authority": "multisig",
+             "mint_authority_stale": None}
+    rows = []
+
+    def add(label, instruction, expect_ok, reason, signers,
+            **updates):
+        nonlocal model
+        model = {**model, **updates}
+        rows.append((label, instruction, expect_ok, reason,
+                     signers, model))
+
+    def mint_to(authority, signer_accounts, amount,
+                authority_signer=False):
+        return multisig_mint_instruction(
+            mint, dst, authority, signer_accounts, amount,
+            token_program_id,
+            authority_signer=authority_signer)
+
+    def rotate(authority, signer_accounts, new_authority,
+               authority_signer=False):
+        return multisig_set_authority_instruction(
+            mint, authority, signer_accounts, 0,
+            new_authority, token_program_id,
+            authority_signer=authority_signer)
+
+    def freeze(authority, signer_accounts, thaw=False,
+               authority_signer=False):
+        return multisig_freeze_instruction(
+            dst, mint, authority, signer_accounts,
+            token_program_id, thaw=thaw,
+            authority_signer=authority_signer)
+
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    unsigned = ("the unsigned multisig account listed "
+                "beside one member is not its own member "
+                "and does not count toward the threshold")
+    refusal = MAR_REFUSAL_AMOUNT
+    # MintTo under the first multisig: threshold first.
+    add("mint-one-member",
+        mint_to(multisig, [(a, True)], refusal),
+        False, threshold, ("member_a",))
+    add("mint-duplicate-member",
+        mint_to(multisig, [(a, True), (a, True)], refusal),
+        False, duplicate, ("member_a",))
+    add("mint-member-and-nonmember",
+        mint_to(multisig, [(a, True), (mallory, True)],
+                refusal),
+        False, nonmember, ("member_a", "mallory"))
+    add("mint-unsigned-multisig-beside-one-member",
+        mint_to(multisig, [(multisig, False), (a, True)],
+                refusal),
+        False, unsigned, ("member_a",))
+    add("mint-two-members",
+        mint_to(multisig, [(a, True), (b, True)],
+                MAR_FIRST_MINT),
+        True, None, ("member_a", "member_b"),
+        supply=MAR_FIRST_MINT)
+    # Rotate type 0 to the second multisig: same shapes.
+    add("rotate-to-other-multisig-one-member",
+        rotate(multisig, [(c, True)], other_multisig),
+        False, threshold, ("member_c",))
+    add("rotate-to-other-multisig-duplicate-member",
+        rotate(multisig, [(c, True), (c, True)],
+               other_multisig),
+        False, duplicate, ("member_c",))
+    add("rotate-to-other-multisig-member-and-nonmember",
+        rotate(multisig, [(c, True), (mallory, True)],
+               other_multisig),
+        False, nonmember, ("member_c", "mallory"))
+    add("rotate-to-other-multisig-unsigned-multisig-"
+        "beside-one-member",
+        rotate(multisig, [(multisig, False), (c, True)],
+               other_multisig),
+        False, unsigned, ("member_c",))
+    add("rotate-to-other-multisig-two-members",
+        rotate(multisig, [(a, True), (c, True)],
+               other_multisig),
+        True, None, ("member_a", "member_c"),
+        mint_authority="other_multisig")
+    add("mint-by-former-multisig",
+        mint_to(multisig, [(a, True), (b, True)], refusal),
+        False, "the first multisig is no longer the mint "
+               "authority",
+        ("member_a", "member_b"))
+    add("rotate-back-by-former-multisig",
+        rotate(multisig, [(a, True), (b, True)], multisig),
+        False, "the first multisig is no longer the mint "
+               "authority, so it cannot rotate it back",
+        ("member_a", "member_b"))
+    # Only the second multisig's own members count now.
+    add("mint-by-other-multisig-one-member",
+        mint_to(other_multisig, [(oa, True)], refusal),
+        False, threshold, ("other_member_a",))
+    add("mint-by-former-members-beside-unsigned-"
+        "other-multisig",
+        mint_to(other_multisig, [(a, True), (b, True)],
+                refusal),
+        False, "the first multisig's members are not "
+               "members of the second multisig",
+        ("member_a", "member_b"))
+    add("mint-by-other-multisig-unsigned-beside-"
+        "one-member",
+        mint_to(other_multisig,
+                [(other_multisig, False), (oa, True)],
+                refusal),
+        False, unsigned, ("other_member_a",))
+    add("mint-by-other-multisig-two-members",
+        mint_to(other_multisig, [(oa, True), (ob, True)],
+                MAR_OTHER_MINT),
+        True, None, ("other_member_a", "other_member_b"),
+        supply=MAR_FIRST_MINT + MAR_OTHER_MINT)
+    # Rotate to the plain keypair at threshold.
+    add("rotate-to-plain-one-member",
+        rotate(other_multisig, [(oc, True)], plain),
+        False, threshold, ("other_member_c",))
+    add("rotate-to-plain-duplicate-member",
+        rotate(other_multisig, [(oc, True), (oc, True)],
+               plain),
+        False, duplicate, ("other_member_c",))
+    add("rotate-to-plain-member-and-nonmember",
+        rotate(other_multisig,
+               [(oc, True), (mallory, True)], plain),
+        False, nonmember, ("other_member_c", "mallory"))
+    add("rotate-to-plain-unsigned-other-multisig-"
+        "beside-one-member",
+        rotate(other_multisig,
+               [(other_multisig, False), (oc, True)], plain),
+        False, unsigned, ("other_member_c",))
+    add("rotate-to-plain-two-members",
+        rotate(other_multisig, [(oa, True), (oc, True)],
+               plain),
+        True, None, ("other_member_a", "other_member_c"),
+        mint_authority="plain_authority")
+    add("mint-by-former-other-multisig",
+        mint_to(other_multisig, [(oa, True), (ob, True)],
+                refusal),
+        False, "the second multisig is no longer the mint "
+               "authority",
+        ("other_member_a", "other_member_b"))
+    add("mint-by-plain-authority-unsigned",
+        mint_to(plain, [], refusal),
+        False, "the plain mint authority account does not "
+               "sign", ())
+    add("mint-by-plain-authority",
+        mint_to(plain, [], MAR_PLAIN_MINT,
+                authority_signer=True),
+        True, None, ("plain_authority",),
+        supply=(MAR_FIRST_MINT + MAR_OTHER_MINT
+                + MAR_PLAIN_MINT))
+    # Freeze control: the freeze key never moved.
+    add("freeze-by-former-mint-multisig",
+        freeze(multisig, [(a, True), (b, True)]),
+        False, "the mint multisig is not the freeze "
+               "authority",
+        ("member_a", "member_b"))
+    add("freeze-by-freeze-authority",
+        freeze(freeze_key, [], authority_signer=True),
+        True, None, ("freeze_key",), dst_state=2)
+    add("mint-to-frozen-by-plain-authority",
+        mint_to(plain, [], refusal, authority_signer=True),
+        False, "the destination account is frozen",
+        ("plain_authority",))
+    add("thaw-by-freeze-authority",
+        freeze(freeze_key, [], thaw=True,
+               authority_signer=True),
+        True, None, ("freeze_key",), dst_state=1)
+    # The plain key rotates back to the second multisig.
+    add("rotate-back-by-wrong-authority",
+        rotate(mallory, [], other_multisig,
+               authority_signer=True),
+        False, "the signer is not the mint authority",
+        ("mallory",))
+    add("rotate-back-by-plain-authority-unsigned",
+        rotate(plain, [], other_multisig),
+        False, "the plain mint authority account does not "
+               "sign", ())
+    add("rotate-back-to-other-multisig-by-"
+        "plain-authority",
+        rotate(plain, [], other_multisig,
+               authority_signer=True),
+        True, None, ("plain_authority",),
+        mint_authority="other_multisig")
+    add("mint-by-former-plain-authority",
+        mint_to(plain, [], refusal, authority_signer=True),
+        False, "the plain key is no longer the mint "
+               "authority", ("plain_authority",))
+    add("mint-by-other-multisig-after-rotate-back",
+        mint_to(other_multisig, [(ob, True), (oc, True)],
+                MAR_ROTATE_BACK_MINT),
+        True, None, ("other_member_b", "other_member_c"),
+        supply=(MAR_FIRST_MINT + MAR_OTHER_MINT
+                + MAR_PLAIN_MINT + MAR_ROTATE_BACK_MINT))
+    # Clear to none at threshold; the supply is capped.
+    add("clear-mint-authority-one-member",
+        rotate(other_multisig, [(oa, True)], None),
+        False, threshold, ("other_member_a",))
+    add("clear-mint-authority-duplicate-member",
+        rotate(other_multisig, [(oa, True), (oa, True)],
+               None),
+        False, duplicate, ("other_member_a",))
+    add("clear-mint-authority-member-and-nonmember",
+        rotate(other_multisig,
+               [(oa, True), (mallory, True)], None),
+        False, nonmember, ("other_member_a", "mallory"))
+    add("clear-mint-authority-unsigned-other-multisig-"
+        "beside-one-member",
+        rotate(other_multisig,
+               [(other_multisig, False), (oa, True)], None),
+        False, unsigned, ("other_member_a",))
+    add("clear-mint-authority-two-members",
+        rotate(other_multisig, [(oa, True), (ob, True)],
+               None),
+        True, None, ("other_member_a", "other_member_b"),
+        mint_authority=None,
+        mint_authority_stale=(
+            "other_multisig"
+            if token_program_id
+            == behavior.TOKEN_PROGRAM_ID else None))
+    add("mint-after-clear-by-other-multisig",
+        mint_to(other_multisig, [(oa, True), (ob, True)],
+                refusal),
+        False, "the mint authority was cleared; the "
+               "supply is fixed",
+        ("other_member_a", "other_member_b"))
+    add("mint-after-clear-by-plain-authority",
+        mint_to(plain, [], refusal, authority_signer=True),
+        False, "the mint authority was cleared; the "
+               "supply is fixed", ("plain_authority",))
+    add("set-mint-authority-after-clear-by-"
+        "other-multisig",
+        rotate(other_multisig, [(oa, True), (oc, True)],
+               plain),
+        False, "a cleared mint authority cannot be set "
+               "again",
+        ("other_member_a", "other_member_c"))
+    add("set-mint-authority-after-clear-by-"
+        "plain-authority",
+        rotate(plain, [], other_multisig,
+               authority_signer=True),
+        False, "a cleared mint authority cannot be set "
+               "again", ("plain_authority",))
+    # The freeze control still works after the clear.
+    add("freeze-after-clear-by-freeze-authority",
+        freeze(freeze_key, [], authority_signer=True),
+        True, None, ("freeze_key",), dst_state=2)
+    add("thaw-after-clear-by-freeze-authority",
+        freeze(freeze_key, [], thaw=True,
+               authority_signer=True),
+        True, None, ("freeze_key",), dst_state=1)
+    return rows
+
+
+def _multisig_mint_authority_rotation_leg(
+        url, payer,
+        token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Mint-authority rotation/clearing chain under
+    2-of-3 multisigs on the validator.
+
+    Setup creates both 355-byte multisigs, the mint
+    (82 bytes under SPL Token; 234 under Token-2022,
+    where a MetadataPointer extension naming the first
+    multisig as pointer authority and aiming at the
+    mint itself is initialized before InitializeMint2),
+    and a holder-owned destination; the first multisig
+    starts as mint authority and a separate keypair as
+    freeze authority. The
+    multisig_mint_authority_rotation_cases sequence
+    then runs as signed transactions with the validator
+    payer as fee payer only; bytes and lamports of both
+    multisigs, the mint, and the destination are read
+    back after every case and compared to the exact
+    modeled state, refusals included. Run for both
+    pinned token programs. MintToChecked, rotating the
+    freeze or pointer authority, and other extensions
+    are not exercised."""
+    token_key = chain.b58decode(token_program_id)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    suffix = "-2022" if is_2022 else ""
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-mint-authority-rotation"
+            f"{suffix}-{name}".encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    other_member_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("other_member_a", "other_member_b",
+                     "other_member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    plain = throwaway("plain-authority")
+    freeze_key = throwaway("freeze-key")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "other_multisig", "mint",
+                     "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    mint_len = (MAR_MINT_LEN_2022 if is_2022
+                else behavior.MINT_LEN)
+    spaces = {"multisig": MULTISIG_LEN,
+              "other_multisig": MULTISIG_LEN,
+              "mint": mint_len,
+              "dst": behavior.ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    other_multisig = account_kps["other_multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    dst = account_kps["dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    other_members = [other_member_kps[role].pubkey
+                     for role in ("other_member_a",
+                                  "other_member_b",
+                                  "other_member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            token_program_id)])
+    send_step("initialize-other-multisig", [payer], [
+        initialize_multisig_instruction(
+            other_multisig, other_members, MULTISIG_M,
+            token_program_id)])
+    if is_2022:
+        send_step("initialize-metadata-pointer", [payer], [
+            initialize_metadata_pointer_instruction(
+                mint, multisig, mint)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, multisig,
+            freeze_key.pubkey, token_program_id)])
+    send_step("initialize-dst", [payer], [
+        initialize_account3_instruction(
+            dst, mint, holder.pubkey, token_program_id)])
+
+    pubkeys = {
+        "multisig": multisig,
+        "other_multisig": other_multisig,
+        "mint": mint,
+        "plain_authority": plain.pubkey,
+        "freeze_key": freeze_key.pubkey,
+    }
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "other_multisig": multisig_bytes(
+                MULTISIG_M, other_members),
+            "mint": mint_authority_rotation_mint_bytes(
+                model, pubkeys, token_program_id),
+            "dst": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": holder.pubkey,
+                "amount": model["supply"], "delegate": None,
+                "state": model["dst_state"],
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None}),
+        }
+
+    watched = {"multisig": multisig,
+               "other_multisig": other_multisig,
+               "mint": mint, "dst": dst}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "mallory": mallory.pubkey,
+        "holder": holder.pubkey,
+        "plain_authority": plain.pubkey,
+        "freeze_key": freeze_key.pubkey,
+        **{role: kp.pubkey for role, kp in
+           member_kps.items()},
+        **{role: kp.pubkey for role, kp in
+           other_member_kps.items()}}
+    signer_kps = {**member_kps, **other_member_kps,
+                  "mallory": mallory, "holder": holder,
+                  "plain_authority": plain,
+                  "freeze_key": freeze_key}
+    cases = multisig_mint_authority_rotation_cases(
+        addresses, token_program_id)
+    pre_model = cases[0][5]
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (rents[role], modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == rents[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    pointer = (metadata_pointer_decode(final["mint"][1])
+               if is_2022 else None) or {}
+
+    def b58_or_none(pubkey):
+        return (None if pubkey is None
+                else chain.b58encode(pubkey))
+
+    leg = {
+        "note": "pinned "
+                + ("Token-2022" if is_2022 else "SPL Token")
+                + " bytes preloaded at its canonical id, "
+                "as in the token legs; a first 2-of-3 "
+                "multisig starts as mint authority"
+                + (", on a 234-byte mint carrying a "
+                   "MetadataPointer extension (pointer "
+                   "authority the first multisig, aiming "
+                   "at the mint itself) whose tail no "
+                   "case moves" if is_2022 else
+                   " on a plain 82-byte mint")
+                + ", with a separate keypair as freeze "
+                "authority throughout. MintTo and "
+                "SetAuthority type 0 (MintTokens) move "
+                "only at two distinct members -- one "
+                "member, a duplicate, a member plus a "
+                "nonmember, and the unsigned multisig "
+                "listed beside one member are refused "
+                "on each -- rotating first to a second "
+                "2-of-3 multisig over disjoint members "
+                "(the former multisig then can neither "
+                "mint nor rotate back, and only the "
+                "second multisig's own members count), "
+                "then to a plain keypair, which mints "
+                "only signing itself and rotates back "
+                "to the second multisig. The freeze key "
+                "freezes and thaws as the control, "
+                "including after the second multisig "
+                "clears the mint authority to none at "
+                "threshold, after which MintTo and "
+                "SetAuthority type 0 are refused for "
+                "every former authority and the supply "
+                "is capped. The fee payer is a separate "
+                "key and signs no case as a member. "
+                "MintToChecked, rotating the freeze or "
+                "pointer authority, and other "
+                "extensions are not exercised; not an "
+                "audit",
+        "token_program_id": token_program_id,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "other_members": [chain.b58encode(m)
+                          for m in other_members],
+        "multisig_account": chain.b58encode(multisig),
+        "other_multisig_account":
+            chain.b58encode(other_multisig),
+        "mint": chain.b58encode(mint),
+        "mint_len": mint_len,
+        "account_len": behavior.ACCOUNT_LEN,
+        "dst": chain.b58encode(dst),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "holder_account": chain.b58encode(holder.pubkey),
+        "plain_authority_account":
+            chain.b58encode(plain.pubkey),
+        "freeze_authority_account":
+            chain.b58encode(freeze_key.pubkey),
+        "mint_authority_before": chain.b58encode(multisig),
+        "mint_authority_after": None,
+        "mint_authority_stale_after": (
+            chain.b58encode(other_multisig)
+            if not is_2022 else None),
+        "freeze_authority_after":
+            chain.b58encode(freeze_key.pubkey),
+        "extension": ("metadata-pointer" if is_2022
+                      else None),
+        "metadata_pointer_authority_after": b58_or_none(
+            pointer.get("pointer_authority")),
+        "metadata_address_after": b58_or_none(
+            pointer.get("metadata_address")),
+        "refusal_amount": MAR_REFUSAL_AMOUNT,
+        "first_mint": MAR_FIRST_MINT,
+        "other_multisig_mint": MAR_OTHER_MINT,
+        "plain_mint": MAR_PLAIN_MINT,
+        "rotate_back_mint": MAR_ROTATE_BACK_MINT,
+        "supply_after": final_model["supply"],
+        "dst_amount_after": final_model["supply"],
+        "dst_state_after": final_model["dst_state"],
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "other_multisig_decoded":
+            multisig_decode(final["other_multisig"][1]),
+        "mint_decoded": behavior.decode_mint(
+            final["mint"][1]),
+        "dst_decoded": behavior.decode_account(
+            final["dst"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["expect_ok"])
+        and all(not r["unchanged"] for r in rows
+                if r["expect_ok"])
+        and all(leg["bytes_match"].values())
+        and final_model["mint_authority"] is None
+        and final_model["dst_state"] == 1
+        and final_model["supply"]
+            == (MAR_FIRST_MINT + MAR_OTHER_MINT
+                + MAR_PLAIN_MINT + MAR_ROTATE_BACK_MINT))
+    return leg
+
+
 # --- pinned Token-2022 memo-transfer / CPI-guard leg -------------
 # The extension legs above left the two account extensions
 # MemoTransfer and CpiGuard unexercised; this leg puts both
@@ -22236,6 +22979,21 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                         url, payer)
                 multisig_extension_authority_rotation[
                     "preload"] = preload
+            if "token_multisig_mint_authority_rotation" \
+                    in selected:
+                multisig_mint_authority_rotation = \
+                    _multisig_mint_authority_rotation_leg(
+                        url, payer)
+                multisig_mint_authority_rotation[
+                    "preload"] = preload
+            if "token_2022_multisig_mint_authority_rotation" \
+                    in selected:
+                multisig_mint_authority_rotation_2022 = \
+                    _multisig_mint_authority_rotation_leg(
+                        url, payer,
+                        behavior.TOKEN_2022_PROGRAM_ID)
+                multisig_mint_authority_rotation_2022[
+                    "preload"] = preload
             if "address_lookup_table" in selected:
                 lookup_table = _lookup_table_leg(url, payer)
                 lookup_table["preload"] = preload
@@ -26571,6 +27329,220 @@ def _multisig_extension_authority_rotation_leg_ok(leg):
             "amount") == leg.get("fee_dst_amount_after"))
 
 
+def _multisig_mint_authority_rotation_leg_ok(
+        leg, token_program_id=behavior.TOKEN_PROGRAM_ID):
+    """Main-gate shape for a multisig mint-authority
+    rotation/clearing leg against one token program.
+    Pure. MintTo and SetAuthority type 0 refuse one
+    member, a duplicate, a member plus a nonmember, and
+    the unsigned multisig beside one member at every
+    multisig stage, the former authority can neither
+    mint nor rotate back, the plain key mints and
+    rotates back only signing itself, the freeze key
+    freezes and thaws throughout (MintTo into the
+    frozen destination refused), and after the clear
+    MintTo and SetAuthority type 0 are refused for
+    every former authority with the supply capped at
+    the four modeled mints; the Token-2022
+    MetadataPointer tail and the freeze field never
+    move, and the cleared slot is stale under SPL
+    Token and zeroed under Token-2022."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    other_members = leg.get("other_members") or []
+    is_2022 = token_program_id == \
+        behavior.TOKEN_2022_PROGRAM_ID
+    missing = "MissingRequiredSignature"
+    supply = (MAR_FIRST_MINT + MAR_OTHER_MINT
+              + MAR_PLAIN_MINT + MAR_ROTATE_BACK_MINT)
+    final_model = (cases[-1].get("model") or {}) if cases \
+        else {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id") == token_program_id
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(members) == 3
+        and len(set(members)) == 3
+        and len(other_members) == 3
+        and len(set(other_members)) == 3
+        and not set(members) & set(other_members)
+        and leg.get("multisig_account")
+            != leg.get("other_multisig_account")
+        and leg.get("mint_len")
+            == (MAR_MINT_LEN_2022 if is_2022
+                else behavior.MINT_LEN)
+        and leg.get("account_len") == behavior.ACCOUNT_LEN
+        and leg.get("dst_owner") == leg.get("holder_account")
+        and leg.get("plain_authority_account")
+            not in members + other_members
+        and leg.get("freeze_authority_account")
+            not in members + other_members
+        and leg.get("plain_authority_account")
+            != leg.get("freeze_authority_account")
+        and leg.get("mint_authority_before")
+            == leg.get("multisig_account")
+        and leg.get("mint_authority_after") is None
+        and leg.get("mint_authority_stale_after")
+            == (None if is_2022
+                else leg.get("other_multisig_account"))
+        and leg.get("freeze_authority_after")
+            == leg.get("freeze_authority_account")
+        and leg.get("extension")
+            == ("metadata-pointer" if is_2022 else None)
+        and leg.get("metadata_pointer_authority_after")
+            == (leg.get("multisig_account") if is_2022
+                else None)
+        and leg.get("metadata_address_after")
+            == (leg.get("mint") if is_2022 else None)
+        and leg.get("refusal_amount") == MAR_REFUSAL_AMOUNT
+        and leg.get("first_mint") == MAR_FIRST_MINT
+        and leg.get("other_multisig_mint") == MAR_OTHER_MINT
+        and leg.get("plain_mint") == MAR_PLAIN_MINT
+        and leg.get("rotate_back_mint")
+            == MAR_ROTATE_BACK_MINT
+        and leg.get("supply_after") == supply
+        and leg.get("dst_amount_after") == supply
+        and leg.get("dst_state_after") == 1
+        and [c.get("label") for c in cases] == [
+            "mint-one-member",
+            "mint-duplicate-member",
+            "mint-member-and-nonmember",
+            "mint-unsigned-multisig-beside-one-member",
+            "mint-two-members",
+            "rotate-to-other-multisig-one-member",
+            "rotate-to-other-multisig-duplicate-member",
+            "rotate-to-other-multisig-member-and-"
+            "nonmember",
+            "rotate-to-other-multisig-unsigned-multisig-"
+            "beside-one-member",
+            "rotate-to-other-multisig-two-members",
+            "mint-by-former-multisig",
+            "rotate-back-by-former-multisig",
+            "mint-by-other-multisig-one-member",
+            "mint-by-former-members-beside-unsigned-"
+            "other-multisig",
+            "mint-by-other-multisig-unsigned-beside-"
+            "one-member",
+            "mint-by-other-multisig-two-members",
+            "rotate-to-plain-one-member",
+            "rotate-to-plain-duplicate-member",
+            "rotate-to-plain-member-and-nonmember",
+            "rotate-to-plain-unsigned-other-multisig-"
+            "beside-one-member",
+            "rotate-to-plain-two-members",
+            "mint-by-former-other-multisig",
+            "mint-by-plain-authority-unsigned",
+            "mint-by-plain-authority",
+            "freeze-by-former-mint-multisig",
+            "freeze-by-freeze-authority",
+            "mint-to-frozen-by-plain-authority",
+            "thaw-by-freeze-authority",
+            "rotate-back-by-wrong-authority",
+            "rotate-back-by-plain-authority-unsigned",
+            "rotate-back-to-other-multisig-by-"
+            "plain-authority",
+            "mint-by-former-plain-authority",
+            "mint-by-other-multisig-after-rotate-back",
+            "clear-mint-authority-one-member",
+            "clear-mint-authority-duplicate-member",
+            "clear-mint-authority-member-and-nonmember",
+            "clear-mint-authority-unsigned-"
+            "other-multisig-beside-one-member",
+            "clear-mint-authority-two-members",
+            "mint-after-clear-by-other-multisig",
+            "mint-after-clear-by-plain-authority",
+            "set-mint-authority-after-clear-by-"
+            "other-multisig",
+            "set-mint-authority-after-clear-by-"
+            "plain-authority",
+            "freeze-after-clear-by-freeze-authority",
+            "thaw-after-clear-by-freeze-authority"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, False, True,
+            False, False, False, False, True,
+            False, False, False, False, False, True,
+            False, False, False, False, True,
+            False, False, True, False, True, False, True,
+            False, False, True, False, True,
+            False, False, False, False, True,
+            False, False, False, False, True, True]
+        and [c.get("error_kind") for c in cases] == [
+            missing, missing, missing, missing, None,
+            missing, missing, missing, missing, None,
+            "Custom", "Custom", missing, missing, missing,
+            None, missing, missing, missing, missing, None,
+            "Custom", missing, None, "Custom", None,
+            "Custom", None, "Custom", missing, None,
+            "Custom", None, missing, missing, missing,
+            missing, None, "Custom", "Custom", "Custom",
+            "Custom", None, None]
+        and [c.get("signers") for c in cases] == [
+            ["member_a"], ["member_a"],
+            ["member_a", "mallory"], ["member_a"],
+            ["member_a", "member_b"],
+            ["member_c"], ["member_c"],
+            ["member_c", "mallory"], ["member_c"],
+            ["member_a", "member_c"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["other_member_a"], ["member_a", "member_b"],
+            ["other_member_a"],
+            ["other_member_a", "other_member_b"],
+            ["other_member_c"], ["other_member_c"],
+            ["other_member_c", "mallory"], ["other_member_c"],
+            ["other_member_a", "other_member_c"],
+            ["other_member_a", "other_member_b"], [],
+            ["plain_authority"], ["member_a", "member_b"],
+            ["freeze_key"], ["plain_authority"],
+            ["freeze_key"], ["mallory"], [],
+            ["plain_authority"], ["plain_authority"],
+            ["other_member_b", "other_member_c"],
+            ["other_member_a"], ["other_member_a"],
+            ["other_member_a", "mallory"], ["other_member_a"],
+            ["other_member_a", "other_member_b"],
+            ["other_member_a", "other_member_b"],
+            ["plain_authority"],
+            ["other_member_a", "other_member_c"],
+            ["plain_authority"], ["freeze_key"],
+            ["freeze_key"]]
+        and final_model.get("mint_authority") is None
+        and final_model.get("mint_authority_stale")
+            == (None if is_2022 else "other_multisig")
+        and final_model.get("supply") == supply
+        and final_model.get("dst_state") == 1
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 4
+        and (leg.get("multisig_decoded") or {}).get("m")
+            == MULTISIG_M
+        and (leg.get("multisig_decoded") or {}).get(
+            "members") == members
+        and (leg.get("other_multisig_decoded") or {}).get(
+            "m") == MULTISIG_M
+        and (leg.get("other_multisig_decoded") or {}).get(
+            "members") == other_members
+        and (leg.get("mint_decoded") or {}).get("supply")
+            == supply
+        and (leg.get("mint_decoded") or {}).get("decimals")
+            == behavior.DECIMALS
+        and (leg.get("mint_decoded") or {}).get(
+            "mint_authority") is None
+        and (leg.get("mint_decoded") or {}).get(
+            "freeze_authority")
+            == leg.get("freeze_authority_account")
+        and (leg.get("dst_decoded") or {}).get("amount")
+            == supply
+        and (leg.get("dst_decoded") or {}).get("owner")
+            == leg.get("holder_account")
+        and (leg.get("dst_decoded") or {}).get("state") == 1)
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -27060,6 +28032,17 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_extension_authority_rotation") or {}),
+        "token_multisig_mint_authority_rotation":
+            lambda: _multisig_mint_authority_rotation_leg_ok(
+                out.get(
+                    "token_multisig"
+                    "_mint_authority_rotation") or {}),
+        "token_2022_multisig_mint_authority_rotation":
+            lambda: _multisig_mint_authority_rotation_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_mint_authority_rotation") or {},
+                behavior.TOKEN_2022_PROGRAM_ID),
         "address_lookup_table": lambda: _lookup_table_leg_ok(
             out.get("address_lookup_table") or {}),
         "address_lookup_table_close_cap": lambda:
