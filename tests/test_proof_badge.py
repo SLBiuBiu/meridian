@@ -66,7 +66,7 @@ class GenerateTest(unittest.TestCase):
             self.assertEqual(payload["message"], "unknown")
 
     def test_checked_in_receipts_exist(self):
-        self.assertEqual(len(badge.RECEIPTS), 36)
+        self.assertEqual(len(badge.RECEIPTS), 37)
         self.assertIn("tensor-marketplace", badge.RECEIPTS)
         self.assertIn("sanctum-infinity", badge.RECEIPTS)
         self.assertIn("metaplex-bubblegum", badge.RECEIPTS)
@@ -77,6 +77,7 @@ class GenerateTest(unittest.TestCase):
         self.assertIn("metaplex-core-candy-machine",
                       badge.RECEIPTS)
         self.assertIn("spl-stake-pool", badge.RECEIPTS)
+        self.assertIn("raydium-launchlab", badge.RECEIPTS)
         for slug, path in badge.RECEIPTS.items():
             self.assertTrue((ROOT / path).exists(), slug)
 

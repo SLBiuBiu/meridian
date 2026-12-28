@@ -1262,6 +1262,44 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_raydium_launchlab_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "raydium-launchlab-2026-12-28.json")
+        r = json.loads(path.read_text())
+        self.assertEqual(
+            r["program_id"],
+            "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj")
+        self.assertEqual(r["program"]["bytecode_len"], 999240)
+        self.assertEqual(r["elf"]["text_len"], 966976)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         484231613)
+        # Live off-curve PDA upgrade authority; which program
+        # derives it, and any threshold, members or timelock
+        # behind it, are not read. No verified-build record
+        # under it; absence is pinned, so one appearing stales
+        # this receipt. No rebuild is run and source
+        # correspondence is unchecked.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "FytDrVzDybM1TwFQPGb8qaxZR7dBCzNeqT3vtQsceZQK")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        # Canonical IDL present, mutable, under an authority
+        # that differs from the upgrade authority; contents
+        # hashed, not parsed. Canonical security metadata
+        # absent; absence pinned.
+        pins = r["metadata"]["pins"]
+        self.assertEqual([p["exists"] for p in pins],
+                         [True, False])
+        self.assertTrue(pins[0]["mutable"])
+        self.assertFalse(pins[0]["authority_matches_upgrade"])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()
