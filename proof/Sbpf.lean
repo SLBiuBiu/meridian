@@ -63,6 +63,16 @@
   the steps and deciding those executions still does not
   prove that every reachable abort/log site in the ELF
   behaves as modelled, so equivalence is not proved.
+  RunningCheckpoints generalizes the concrete one- to
+  six-checkpoint trace-length composition to an
+  arbitrary list of checkpoint segments by induction
+  (outcome, trace length and packed trace across the
+  whole chain); proof/sbpf_checkpoint_induction.py
+  kernel-decides three further malformed-serialization
+  abort executions, including the allocation-failure
+  abort site. Arbitrary checkpoint composition is a
+  model theorem about chunk chaining; it does not
+  prove model-to-ELF equivalence for any input.
   No CPI, no CU metering, stack-gap
   accesses are not faulted (matching the interpreter's stated
   limits).
@@ -3927,6 +3937,161 @@ theorem runFastTraceFuel_append_seven_running_trace_length
       s'''' s''''' h5,
     runFastTraceFuel_trace_length_eq_of_running fp q
       s''''' s'''''' h6]
+
+
+/-- A chain of running checkpoints over an arbitrary
+    list of fuel segments: starting in `s`, each segment
+    in `ms` ends still running in the next checkpoint
+    state, and the last segment ends still running in
+    `send`. The empty list is the zero-checkpoint chain
+    (`send = s`); `cons` prepends one running segment.
+    This is the arbitrary-length form of the concrete
+    one- to six-checkpoint hypotheses above: a chunked
+    kernel decide with any number of chunks is a chain
+    over its chunk fuels, not only up to six. -/
+inductive RunningCheckpoints (fp : FProg) :
+    FState → List Nat → FState → Prop where
+  | nil (s : FState) : RunningCheckpoints fp s [] s
+  | cons {s s' s'' : FState} {m : Nat} {ms : List Nat}
+      (h : (runFastTraceFuel fp m s).1 = .running s')
+      (rest : RunningCheckpoints fp s' ms s'') :
+      RunningCheckpoints fp s (m :: ms) s''
+
+/-- Checkpoint chains compose: a chain over `ms` from
+    `s` to `smid` followed by a chain over `ns` from
+    `smid` to `send` is a chain over `ms ++ ns` from
+    `s` to `send`, for arbitrary segment counts on both
+    sides. Induction on the first chain; the boundary
+    state `smid` is shared, so no segment is dropped or
+    duplicated at the join. -/
+theorem runningCheckpoints_append {fp : FProg}
+    {s smid send : FState} {ms ns : List Nat}
+    (h1 : RunningCheckpoints fp s ms smid)
+    (h2 : RunningCheckpoints fp smid ns send) :
+    RunningCheckpoints fp s (ms ++ ns) send := by
+  induction h1 with
+  | nil _ => exact h2
+  | cons h _ ih => exact .cons h (ih h2)
+
+/-- Arbitrary checkpoint composition, by induction on
+    the chain: if `ms` is a chain of running checkpoint
+    segments from `s` to `send`, then for every final
+    fuel `k` the whole `ms.sum + k` run is the final
+    segment from `send`, with the whole trace a prefix
+    trace of length exactly `ms.sum` (the concatenation
+    of the chain segments' traces, in order) followed
+    by the final segment's trace. This generalizes the
+    concrete one- to six-checkpoint composition
+    theorems above (`runFastTraceFuel_append_running`
+    through `runFastTraceFuel_append_seven_running`) to
+    an arbitrary number of checkpoints: each running
+    segment contributes its full fuel to the prefix
+    length (`runFastTraceFuel_trace_length_eq_of_running`)
+    and the traces concatenate at every boundary
+    (`runFastTraceFuel_append_running`), so a chunked
+    kernel decide over any number of chunks chains into
+    the unsegmented execution with every boundary
+    counted once. -/
+theorem runFastTraceFuel_runningCheckpoints
+    {fp : FProg} {s send : FState} {ms : List Nat}
+    (hchain : RunningCheckpoints fp s ms send)
+    (k : Nat) :
+    ∃ pre : List Nat, pre.length = ms.sum
+      ∧ runFastTraceFuel fp (ms.sum + k) s
+        = ((runFastTraceFuel fp k send).1,
+            pre ++ (runFastTraceFuel fp k send).2) := by
+  induction hchain with
+  | nil s =>
+      exact ⟨[], rfl, by simp⟩
+  | @cons s s' s'' m ms h _ ih =>
+      obtain ⟨pre, hlen, hwhole⟩ := ih
+      refine ⟨(runFastTraceFuel fp m s).2 ++ pre, ?_, ?_⟩
+      · rw [List.length_append,
+          runFastTraceFuel_trace_length_eq_of_running
+            fp m s s' h, hlen]
+        rfl
+      · have hsplit := runFastTraceFuel_append_running
+          fp m (ms.sum + k) s s' h
+        have hfuel : (m :: ms).sum + k
+            = m + (ms.sum + k) := by
+          simp [Nat.add_assoc]
+        rw [hfuel, hsplit, hwhole]
+        simp [List.append_assoc]
+
+/-- Trace length across an arbitrary checkpoint chain:
+    the whole `ms.sum + k` run's trace has exactly
+    `ms.sum` pcs from the chain segments plus the final
+    segment's trace length from `send`, for a chain of
+    any length. This is the arbitrary-checkpoint form
+    of the concrete trace-length theorems above
+    (`runFastTraceFuel_append_running_trace_length`
+    through
+    `runFastTraceFuel_append_seven_running_trace_length`):
+    no boundary drops or duplicates a pc, however many
+    chunks the decide spans. Composed from
+    `runFastTraceFuel_runningCheckpoints` and
+    `List.length_append`. -/
+theorem runFastTraceFuel_runningCheckpoints_trace_length
+    {fp : FProg} {s send : FState} {ms : List Nat}
+    (hchain : RunningCheckpoints fp s ms send)
+    (k : Nat) :
+    (runFastTraceFuel fp (ms.sum + k) s).2.length
+      = ms.sum
+        + (runFastTraceFuel fp k send).2.length := by
+  obtain ⟨pre, hlen, hwhole⟩ :=
+    runFastTraceFuel_runningCheckpoints hchain k
+  rw [hwhole]
+  simp only []
+  rw [List.length_append, hlen]
+
+/-- Outcome across an arbitrary checkpoint chain: the
+    whole `ms.sum + k` run's outcome is exactly the
+    final segment's outcome from `send`, for a chain of
+    any length -- the chain segments, all still running
+    at their boundaries, decide nothing about the final
+    outcome beyond reaching `send`. Composed from
+    `runFastTraceFuel_runningCheckpoints`. -/
+theorem runFastTraceFuel_runningCheckpoints_outcome
+    {fp : FProg} {s send : FState} {ms : List Nat}
+    (hchain : RunningCheckpoints fp s ms send)
+    (k : Nat) :
+    (runFastTraceFuel fp (ms.sum + k) s).1
+      = (runFastTraceFuel fp k send).1 := by
+  obtain ⟨pre, _, hwhole⟩ :=
+    runFastTraceFuel_runningCheckpoints hchain k
+  rw [hwhole]
+
+/-- Packed trace across an arbitrary checkpoint chain:
+    for every base, the packed trace of the whole
+    `ms.sum + k` run is the packed prefix trace (length
+    exactly `ms.sum`) plus `base ^ ms.sum` times the
+    packed final segment from `send`, for a chain of
+    any length. This is the arbitrary-checkpoint form
+    of `runFastTraceFuel_append_running_packTrace`: the
+    packed segments a chunk decide pins sit at exactly
+    their cumulative fuel offsets in the whole
+    execution's packed trace, however many chunks there
+    are. Composed from
+    `runFastTraceFuel_runningCheckpoints` and
+    `packTrace_append`. -/
+theorem runFastTraceFuel_runningCheckpoints_packTrace
+    {fp : FProg} {s send : FState} {ms : List Nat}
+    (hchain : RunningCheckpoints fp s ms send)
+    (k base : Nat) :
+    ∃ pre : List Nat, pre.length = ms.sum
+      ∧ packTrace base
+          (runFastTraceFuel fp (ms.sum + k) s).2
+        = packTrace base pre
+          + base ^ ms.sum
+            * packTrace base
+                (runFastTraceFuel fp k send).2 := by
+  obtain ⟨pre, hlen, hwhole⟩ :=
+    runFastTraceFuel_runningCheckpoints hchain k
+  refine ⟨pre, hlen, ?_⟩
+  rw [hwhole]
+  simp only []
+  rw [packTrace_append, hlen]
+
 
 /-- Trace composition across a checkpoint: if the first
     fuel segment ends still running in `s'`, the whole
