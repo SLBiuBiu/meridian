@@ -4396,6 +4396,204 @@ def check_token_2022_multisig_extension_authority_rotation(out):
         assert case["evidence"]["compute_units"] > 0, case
 
 
+def _check_multisig_mint_authority_rotation(
+        leg, token_program_id, mint_len):
+    is_2022 = mint_len == 234
+    assert leg["preload"] == "agave genesis --bpf-program", leg
+    assert leg["all_agree"] and leg["pre_state_match"], leg
+    assert leg["token_program_id"] == token_program_id, leg
+    assert (
+        leg["multisig_len"] == 355 and leg["multisig_m"] == 2
+        and leg["multisig_n"] == 3
+        and len(set(leg["members"])) == 3
+        and len(set(leg["other_members"])) == 3
+        and not set(leg["members"]) & set(leg["other_members"])
+        and leg["multisig_account"]
+            != leg["other_multisig_account"]
+        and leg["mint_len"] == mint_len
+        and leg["account_len"] == 165), leg
+    assert leg["dst_owner"] == leg["holder_account"], leg
+    assert (
+        leg["plain_authority_account"]
+            not in leg["members"] + leg["other_members"]
+        and leg["freeze_authority_account"]
+            not in leg["members"] + leg["other_members"]
+        and leg["plain_authority_account"]
+            != leg["freeze_authority_account"]), leg
+    # The chain ends cleared with the supply capped; the
+    # freeze control and, on Token-2022, the
+    # MetadataPointer tail never move. The cleared slot
+    # is stale under SPL Token, zeroed under Token-2022.
+    assert leg["mint_authority_before"] == \
+        leg["multisig_account"], leg
+    assert leg["mint_authority_after"] is None, leg
+    assert leg["mint_authority_stale_after"] == (
+        None if is_2022 else leg["other_multisig_account"]), leg
+    assert leg["freeze_authority_after"] == \
+        leg["freeze_authority_account"], leg
+    assert leg["extension"] == (
+        "metadata-pointer" if is_2022 else None), leg
+    assert leg["metadata_pointer_authority_after"] == (
+        leg["multisig_account"] if is_2022 else None), leg
+    assert leg["metadata_address_after"] == (
+        leg["mint"] if is_2022 else None), leg
+    assert (
+        leg["refusal_amount"] == 111111
+        and leg["first_mint"] == 500000
+        and leg["other_multisig_mint"] == 250000
+        and leg["plain_mint"] == 60000
+        and leg["rotate_back_mint"] == 40000
+        and leg["supply_after"] == 850000
+        and leg["dst_amount_after"] == 850000
+        and leg["dst_state_after"] == 1), leg
+    missing = "MissingRequiredSignature"
+    assert [c["label"] for c in leg["cases"]] == [
+        "mint-one-member",
+        "mint-duplicate-member",
+        "mint-member-and-nonmember",
+        "mint-unsigned-multisig-beside-one-member",
+        "mint-two-members",
+        "rotate-to-other-multisig-one-member",
+        "rotate-to-other-multisig-duplicate-member",
+        "rotate-to-other-multisig-member-and-nonmember",
+        "rotate-to-other-multisig-unsigned-multisig-"
+        "beside-one-member",
+        "rotate-to-other-multisig-two-members",
+        "mint-by-former-multisig",
+        "rotate-back-by-former-multisig",
+        "mint-by-other-multisig-one-member",
+        "mint-by-former-members-beside-unsigned-"
+        "other-multisig",
+        "mint-by-other-multisig-unsigned-beside-one-member",
+        "mint-by-other-multisig-two-members",
+        "rotate-to-plain-one-member",
+        "rotate-to-plain-duplicate-member",
+        "rotate-to-plain-member-and-nonmember",
+        "rotate-to-plain-unsigned-other-multisig-"
+        "beside-one-member",
+        "rotate-to-plain-two-members",
+        "mint-by-former-other-multisig",
+        "mint-by-plain-authority-unsigned",
+        "mint-by-plain-authority",
+        "freeze-by-former-mint-multisig",
+        "freeze-by-freeze-authority",
+        "mint-to-frozen-by-plain-authority",
+        "thaw-by-freeze-authority",
+        "rotate-back-by-wrong-authority",
+        "rotate-back-by-plain-authority-unsigned",
+        "rotate-back-to-other-multisig-by-plain-authority",
+        "mint-by-former-plain-authority",
+        "mint-by-other-multisig-after-rotate-back",
+        "clear-mint-authority-one-member",
+        "clear-mint-authority-duplicate-member",
+        "clear-mint-authority-member-and-nonmember",
+        "clear-mint-authority-unsigned-other-multisig-"
+        "beside-one-member",
+        "clear-mint-authority-two-members",
+        "mint-after-clear-by-other-multisig",
+        "mint-after-clear-by-plain-authority",
+        "set-mint-authority-after-clear-by-other-multisig",
+        "set-mint-authority-after-clear-by-plain-authority",
+        "freeze-after-clear-by-freeze-authority",
+        "thaw-after-clear-by-freeze-authority"], leg
+    assert [c["actual_ok"] for c in leg["cases"]] == [
+        False, False, False, False, True,
+        False, False, False, False, True,
+        False, False, False, False, False, True,
+        False, False, False, False, True,
+        False, False, True, False, True, False, True,
+        False, False, True, False, True,
+        False, False, False, False, True,
+        False, False, False, False, True, True], leg
+    assert [c["error_kind"] for c in leg["cases"]] == [
+        missing, missing, missing, missing, None,
+        missing, missing, missing, missing, None,
+        "Custom", "Custom", missing, missing, missing, None,
+        missing, missing, missing, missing, None,
+        "Custom", missing, None, "Custom", None,
+        "Custom", None, "Custom", missing, None,
+        "Custom", None, missing, missing, missing, missing,
+        None, "Custom", "Custom", "Custom", "Custom",
+        None, None], leg
+    assert [c["signers"] for c in leg["cases"]] == [
+        ["member_a"], ["member_a"], ["member_a", "mallory"],
+        ["member_a"], ["member_a", "member_b"],
+        ["member_c"], ["member_c"], ["member_c", "mallory"],
+        ["member_c"], ["member_a", "member_c"],
+        ["member_a", "member_b"], ["member_a", "member_b"],
+        ["other_member_a"], ["member_a", "member_b"],
+        ["other_member_a"],
+        ["other_member_a", "other_member_b"],
+        ["other_member_c"], ["other_member_c"],
+        ["other_member_c", "mallory"], ["other_member_c"],
+        ["other_member_a", "other_member_c"],
+        ["other_member_a", "other_member_b"], [],
+        ["plain_authority"], ["member_a", "member_b"],
+        ["freeze_key"], ["plain_authority"], ["freeze_key"],
+        ["mallory"], [], ["plain_authority"],
+        ["plain_authority"],
+        ["other_member_b", "other_member_c"],
+        ["other_member_a"], ["other_member_a"],
+        ["other_member_a", "mallory"], ["other_member_a"],
+        ["other_member_a", "other_member_b"],
+        ["other_member_a", "other_member_b"],
+        ["plain_authority"],
+        ["other_member_a", "other_member_c"],
+        ["plain_authority"], ["freeze_key"],
+        ["freeze_key"]], leg
+    final_model = leg["cases"][-1]["model"]
+    assert final_model["mint_authority"] is None, leg
+    assert final_model["mint_authority_stale"] == (
+        None if is_2022 else "other_multisig"), leg
+    assert final_model["supply"] == 850000, leg
+    assert final_model["dst_state"] == 1, leg
+    assert all(leg["bytes_match"].values()), leg
+    assert len(leg["bytes_match"]) == 4, leg
+    assert leg["multisig_decoded"]["m"] == 2, leg
+    assert leg["multisig_decoded"]["members"] == \
+        leg["members"], leg
+    assert leg["other_multisig_decoded"]["m"] == 2, leg
+    assert leg["other_multisig_decoded"]["members"] == \
+        leg["other_members"], leg
+    assert leg["mint_decoded"]["supply"] == 850000, leg
+    assert leg["mint_decoded"]["mint_authority"] is None, leg
+    assert leg["mint_decoded"]["freeze_authority"] == \
+        leg["freeze_authority_account"], leg
+    assert leg["dst_decoded"]["amount"] == 850000, leg
+    assert leg["dst_decoded"]["owner"] == \
+        leg["holder_account"], leg
+    assert leg["dst_decoded"]["state"] == 1, leg
+    for case in leg["cases"]:
+        assert case["state_match"], case
+        assert case["lamports_match"], case
+        if not case["actual_ok"]:
+            assert case["unchanged"], case
+        assert case["evidence"]["available"], case
+        assert case["evidence"]["compute_units"] > 0, case
+
+
+def check_token_multisig_mint_authority_rotation(out):
+    _check_multisig_mint_authority_rotation(
+        out["token_multisig_mint_authority_rotation"],
+        "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", 82)
+
+
+def check_token_2022_multisig_mint_authority_rotation(out):
+    leg = out["token_2022_multisig_mint_authority_rotation"]
+    _check_multisig_mint_authority_rotation(
+        leg, "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+        234)
+    spl = out.get("token_multisig_mint_authority_rotation")
+    if spl is not None:
+        # The pair runs in one shard on fresh accounts.
+        assert leg["multisig_account"] != \
+            spl["multisig_account"], leg
+        assert leg["other_multisig_account"] != \
+            spl["other_multisig_account"], leg
+        assert leg["mint"] != spl["mint"], leg
+        assert leg["dst"] != spl["dst"], leg
+
+
 def check_address_lookup_table(out):
     lookup = out["address_lookup_table"]
     assert lookup["fixture_matches_pin"], lookup
@@ -4660,6 +4858,10 @@ SECTION_CHECKS = {
         check_token_2022_multisig_transfer_fee_lifecycle,
     "token_2022_multisig_extension_authority_rotation":
         check_token_2022_multisig_extension_authority_rotation,
+    "token_multisig_mint_authority_rotation":
+        check_token_multisig_mint_authority_rotation,
+    "token_2022_multisig_mint_authority_rotation":
+        check_token_2022_multisig_mint_authority_rotation,
     "address_lookup_table": check_address_lookup_table,
     "address_lookup_table_close_cap": check_address_lookup_table_close_cap,
     "v0_lookup_table": check_v0_lookup_table,
