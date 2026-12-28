@@ -116,6 +116,8 @@ RECEIPTS = {
         "proof/receipts/jupiter-dca-2026-12-28.json",
     "mango-v4":
         "proof/receipts/mango-v4-2026-12-28.json",
+    "spl-name-service":
+        "proof/receipts/spl-name-service-2026-12-28.json",
 }
 
 COLORS = {
