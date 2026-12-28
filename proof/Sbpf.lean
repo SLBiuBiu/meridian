@@ -6573,6 +6573,131 @@ theorem trace_fallthrough_outcome {trace : List Nat}
   exact branchOutcome_fall_successor
     (testBit_sitesBitmap.mpr hmem) hedge
 
+/- Census restriction, second step: outcome classes
+   under appending executions on both axes at once
+   (visited list and edge list grow together), the
+   visited count monotone in the visited list and
+   bounded by the instruction-start count, and
+   successor closure -- both endpoints of an observed
+   trace edge are visited sites of that trace, so an
+   observed successor of a visited jump is itself
+   visited. These restrict how the census can move
+   as executions append (a one-sided outcome can only
+   stay one-sided or become both; both never
+   regresses; the visited count never drops and
+   never exceeds the start count); they do not bound
+   the reachable set from above, and unvisited does
+   not mean unreachable.
+   proof/sbpf_census_abort.py kernel-decides the
+   census over seventy-seven executions. -/
+
+theorem mem_trace_of_mem_traceEdges {trace : List Nat}
+    {a b : Nat} (h : (a, b) ∈ traceEdges trace) :
+    a ∈ trace ∧ b ∈ trace := by
+  obtain ⟨pre, post, htrace⟩ :=
+    mem_traceEdges_iff.mp h
+  constructor <;> rw [htrace] <;>
+    exact List.mem_append_right pre (by simp)
+
+theorem branchOutcome_both_append_visited_edges
+    {l m : List Nat} {edges more : List (Nat × Nat)}
+    {pc : Nat} {off : Int}
+    (h : branchOutcome (sitesBitmap l) edges pc off
+      = .both) :
+    branchOutcome (sitesBitmap (l ++ m))
+        (edges ++ more) pc off = .both := by
+  have hbit : (sitesBitmap l).testBit pc = true :=
+    visited_of_branchOutcome_ne_unvisited
+      (by rw [h]; simp)
+  have hmem : pc ∈ l := testBit_sitesBitmap.mp hbit
+  obtain ⟨htaken, hfall⟩ :=
+    (branchOutcome_both_iff hbit).mp h
+  exact (branchOutcome_both_iff
+    (testBit_sitesBitmap_append_left hmem)).mpr
+    ⟨takenObserved_append htaken,
+      List.mem_append_left more hfall⟩
+
+theorem branchOutcome_takenOnly_append_visited_edges
+    {l m : List Nat} {edges more : List (Nat × Nat)}
+    {pc : Nat} {off : Int}
+    (h : branchOutcome (sitesBitmap l) edges pc off
+      = .takenOnly) :
+    branchOutcome (sitesBitmap (l ++ m))
+          (edges ++ more) pc off = .takenOnly
+      ∨ branchOutcome (sitesBitmap (l ++ m))
+          (edges ++ more) pc off = .both := by
+  have hbit : (sitesBitmap l).testBit pc = true :=
+    visited_of_branchOutcome_ne_unvisited
+      (by rw [h]; simp)
+  have hmem : pc ∈ l := testBit_sitesBitmap.mp hbit
+  have hbit' : (sitesBitmap (l ++ m)).testBit pc
+      = true := testBit_sitesBitmap_append_left hmem
+  obtain ⟨htaken, -⟩ :=
+    (branchOutcome_takenOnly_iff hbit).mp h
+  exact (branchOutcome_taken_successor hbit'
+    (takenObserved_append htaken)).symm
+
+theorem branchOutcome_fallOnly_append_visited_edges
+    {l m : List Nat} {edges more : List (Nat × Nat)}
+    {pc : Nat} {off : Int}
+    (h : branchOutcome (sitesBitmap l) edges pc off
+      = .fallOnly) :
+    branchOutcome (sitesBitmap (l ++ m))
+          (edges ++ more) pc off = .fallOnly
+      ∨ branchOutcome (sitesBitmap (l ++ m))
+          (edges ++ more) pc off = .both := by
+  have hbit : (sitesBitmap l).testBit pc = true :=
+    visited_of_branchOutcome_ne_unvisited
+      (by rw [h]; simp)
+  have hmem : pc ∈ l := testBit_sitesBitmap.mp hbit
+  have hbit' : (sitesBitmap (l ++ m)).testBit pc
+      = true := testBit_sitesBitmap_append_left hmem
+  obtain ⟨-, hfall⟩ :=
+    (branchOutcome_fallOnly_iff hbit).mp h
+  exact (branchOutcome_fall_successor hbit'
+    (List.mem_append_left more hfall)).symm
+
+theorem filter_length_mono_of_imp {α : Type}
+    {p q : α → Bool} (h : ∀ x, p x = true → q x = true) :
+    ∀ (l : List α),
+      (l.filter p).length ≤ (l.filter q).length := by
+  intro l
+  induction l with
+  | nil => simp
+  | cons x xs ih =>
+      by_cases hp : p x = true
+      · have hq : q x = true := h x hp
+        simp [hp, hq, ih]
+      · have hp' : p x = false := by
+          cases hpx : p x with
+          | false => rfl
+          | true => exact absurd hpx hp
+        by_cases hq : q x = true
+        · simp [hp', hq]
+          omega
+        · have hq' : q x = false := by
+            cases hqx : q x with
+            | false => rfl
+            | true => exact absurd hqx hq
+          simp [hp', hq', ih]
+
+theorem visited_count_append_mono_bounded
+    (packed slotCount : Nat) (l m : List Nat) :
+    ((decodePackedSites packed slotCount).filter
+        fun s => (sitesBitmap l).testBit s.1).length
+      ≤ ((decodePackedSites packed slotCount).filter
+          fun s =>
+            (sitesBitmap (l ++ m)).testBit s.1).length
+    ∧ ((decodePackedSites packed slotCount).filter
+          fun s =>
+            (sitesBitmap (l ++ m)).testBit s.1).length
+        ≤ (decodePackedSites packed slotCount).length :=
+  ⟨filter_length_mono_of_imp
+      (fun s hs =>
+        testBit_sitesBitmap_append_left
+          (testBit_sitesBitmap.mp hs)) _,
+    List.length_filter_le _ _⟩
+
 /- Serialized-input deserialization correspondence.
 
    The byte layout is the runtime input serialization the
