@@ -4173,6 +4173,67 @@ def check_v0_lookup_table(out):
         assert step["evidence"]["compute_units"] > 0, step
 
 
+def check_v0_lookup_table_deactivate_close(out):
+    lookup = out["v0_lookup_table_deactivate_close"]
+    assert lookup["all_agree"], lookup
+    assert lookup["program_id"] == "AddressLookupTab1e1111111111111111111111111", lookup
+    assert lookup["setup_at_run_start"], lookup
+    steps = lookup["steps"]
+    by_name = {s["step"]: s for s in steps}
+    assert (
+            [s["step"] for s in steps] == ["createLookupTable",
+            "extendLookupTable", "v0TransferBeforeDeactivate",
+            "deactivateWrongAuthority", "deactivateLookupTable",
+            "deactivateAgain", "recreateWhileDeactivated",
+            "closeBeforeCooldown", "v0TransferDuringCooldown",
+            "v0TransferAfterCooldown", "closeWrongAuthority",
+            "closeLookupTable", "v0TransferAfterClose"]
+        ), lookup
+    assert (
+            [s["actual_ok"] for s in steps] == [True, True, True,
+            False, True, False, True, False, True, False, False,
+            True, False]
+        ), lookup
+    assert (
+            [s["error_kind"] for s in steps] == [None, None, None,
+            "IncorrectAuthority", None, "InvalidArgument", None,
+            "InvalidArgument", None, None, "IncorrectAuthority",
+            None, None]
+        ), lookup
+    for step in steps:
+        assert step["agree"] and step["state_match"], step
+        assert step["lamports_match"] and step["owner_match"], step
+        assert step["payer_lamports_delta"] == step["payer_delta_expected"], step
+        if not step["expect_ok"]:
+            assert step["unchanged"], step
+    # Membership evidence for the SlotHashes races: create and
+    # re-create recent slots already in the sysvar, the
+    # before-cooldown close's deactivation slot still in it.
+    assert by_name["createLookupTable"]["recent_slot_in_slot_hashes"] is True, lookup
+    assert by_name["recreateWhileDeactivated"][
+        "recent_slot_in_slot_hashes"] is True, lookup
+    assert by_name["closeBeforeCooldown"]["deactivation_in_slot_hashes"] is True, lookup
+    assert lookup["deactivation_in_hashes_before_cooldown_v0"] is True, lookup
+    assert by_name["v0TransferBeforeDeactivate"]["loaded_match"], lookup
+    assert by_name["v0TransferDuringCooldown"]["loaded_match"], lookup
+    assert by_name["v0TransferAfterCooldown"]["rejected"], lookup
+    assert by_name["v0TransferAfterCooldown"]["payer_lamports_delta"] == 0, lookup
+    assert by_name["v0TransferAfterClose"]["rejected"], lookup
+    assert by_name["v0TransferAfterClose"]["payer_lamports_delta"] == 0, lookup
+    assert lookup["cooldown_wait"][
+        "deactivation_in_slot_hashes_after_wait"] is False, lookup
+    assert lookup["close_execution_slot"] - lookup["deactivation_slot"] >= 512, lookup
+    assert lookup["table_lamports_before_close"] > 0, lookup
+    assert (
+            lookup["authority_lamports_delta_on_close"]
+            == lookup["table_lamports_before_close"] - lookup["close_fee"]
+        ), lookup
+    assert lookup["final_table_lamports"] == 0, lookup
+    assert lookup["final_table_data_len"] is None, lookup
+    assert lookup["src_amount_final"] == 650000, lookup
+    assert lookup["dst_amount_final"] == 350000, lookup
+
+
 SECTION_CHECKS = {
     "lifecycle": check_lifecycle,
     "memo": check_memo,
@@ -4218,6 +4279,8 @@ SECTION_CHECKS = {
     "address_lookup_table": check_address_lookup_table,
     "address_lookup_table_close_cap": check_address_lookup_table_close_cap,
     "v0_lookup_table": check_v0_lookup_table,
+    "v0_lookup_table_deactivate_close":
+        check_v0_lookup_table_deactivate_close,
 }
 
 

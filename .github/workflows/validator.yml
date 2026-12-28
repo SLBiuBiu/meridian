@@ -69,7 +69,7 @@ jobs:
           - shard: multisig-d
             legs: "token_multisig_mint_init,token_2022_multisig_mint_init,token_multisig_query,token_2022_multisig_query,token_multisig_data_shapes,token_2022_multisig_data_shapes,token_2022_multisig_extensions,token_2022_multisig_metadata_pointer,token_2022_multisig_transfer_fee_lifecycle"
           - shard: lookup
-            legs: "address_lookup_table,address_lookup_table_close_cap,v0_lookup_table"
+            legs: "address_lookup_table,address_lookup_table_close_cap,v0_lookup_table,v0_lookup_table_deactivate_close"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
