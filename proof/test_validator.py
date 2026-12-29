@@ -1107,6 +1107,36 @@ modeled bytes after every case. Rotating or clearing
 any authority, a delegate transfer, and other
 extensions are not exercised.
 
+Then the Token-2022 memo + default-state combo leg:
+the memo/transfer-fee leg's gated destination sat on
+an ungated-by-default mint and the default-state
+leg's frozen accounts carried no memo gate, so this
+leg combines them on a 171-byte DefaultAccountState-
+only mint (type 6, initialized frozen) with one 2-of-3
+multisig as freeze authority and destination owner
+and 171-byte accounts carrying room for the
+MemoTransfer tail (type 8). Enabling the gate on the
+still-frozen destination refuses the threshold shapes
+and a wrong authority account, then lands at
+threshold: the freeze does not block the gate toggle.
+A transfer into the frozen gated destination is
+Custom 17 (AccountFrozen) with and without an
+immediately preceding memo, so the frozen refusal
+wins over the memo gate (Custom 36), and MintTo in
+refuses frozen too. Thawing at threshold leaves the
+gate deciding alone (no memo Custom 36, with memo
+lands), MintTo in and transferring out land ungated,
+and UpdateDefaultAccountState at threshold makes
+only accounts created after it start initialized,
+the late account then taking its own gate.
+Re-freezing refuses a memo transfer in as frozen,
+disabling the gate while frozen lands at threshold,
+and after thawing again a transfer in needs no memo.
+Every refusal leaves every watched account's bytes
+and lamports unchanged, exact modeled bytes after
+every case. Plain and delegate transfers, ATAs, and
+rotating either authority are not exercised.
+
 Then the Token-2022 CPI-guard outgoing CPI leg: the
 memo/CPI-guard and freeze/close legs left outgoing CPI
 blocking unexercised because no pinned program CPIs a
@@ -2068,6 +2098,7 @@ LEG_NAMES = (
     "token_2022_multisig_clear_freeze_close",
     "token_2022_multisig_pausable",
     "token_2022_multisig_pausable_transfer_fee",
+    "token_2022_multisig_memo_default_state",
     "token_2022_multisig_cpi_guard_helper",
     "address_lookup_table",
     "address_lookup_table_close_cap",
@@ -2175,6 +2206,8 @@ LEG_RESULT_VARS = {
     "token_2022_multisig_pausable": "multisig_pausable",
     "token_2022_multisig_pausable_transfer_fee":
         "multisig_pausable_transfer_fee",
+    "token_2022_multisig_memo_default_state":
+        "multisig_memo_default_state",
     "token_2022_multisig_cpi_guard_helper":
         "multisig_cpi_guard_helper",
     "address_lookup_table": "lookup_table",
@@ -23854,6 +23887,755 @@ def _multisig_pausable_transfer_fee_leg(url, payer):
     return leg
 
 
+# --- pinned Token-2022 memo + default-state leg ------------------
+# The memo/transfer-fee leg left a memo-gated destination
+# on a default-state mint unexercised, and the
+# default-state leg's accounts carried no memo gate.
+# This leg combines them: a 171-byte mint carrying only
+# DefaultAccountState (type 6, one-byte state),
+# initialized frozen before InitializeMint2, with one
+# 2-of-3 multisig as freeze authority and owner of the
+# destination and the late account, and a plain mint
+# authority beside it. The 171-byte accounts (165 base,
+# account type 2, room for the MemoTransfer type 8
+# one-byte bool TLV) start frozen and empty. The
+# interaction pinned is ordering: whether the memo gate
+# can be enabled on the still-frozen destination, and
+# which refusal a transfer into the frozen gated
+# destination earns with and without an immediately
+# preceding memo -- AccountFrozen (Custom 17) or the
+# memo gate (Custom 36). MintTo into the frozen gated
+# account, thawing at threshold, the gate refusing and
+# then admitting a transfer in, MintTo in ungated once
+# thawed, transferring out ungated,
+# UpdateDefaultAccountState at threshold (only accounts
+# created after it start initialized, and the late
+# account then takes its own gate), and disabling the
+# gate while re-frozen are all pinned. Every refusal
+# leaves every watched account's bytes and lamports
+# unchanged, exact modeled bytes after every case.
+# Plain transfers, delegate transfers, ATAs, rotating
+# either authority, and other extensions are not
+# exercised.
+MDS_MINT_LEN = 171
+MDS_ACCOUNT_LEN = 171
+MDS_SRC_AMOUNT = 1_000_000
+MDS_REFUSAL_AMOUNT = 111_111
+MDS_IN_WITH_MEMO_AMOUNT = 123_457
+MDS_MINT_TO_AMOUNT = 500
+MDS_TRANSFER_OUT_AMOUNT = 40_000
+MDS_LATE_TRANSFER_AMOUNT = 10_000
+MDS_LATE_GATED_AMOUNT = 20_003
+MDS_AFTER_DISABLE_AMOUNT = 10_003
+MDS_FROZEN_ERROR_CODE = 17
+MDS_MEMO_ERROR_CODE = 36
+
+
+def memo_default_state_mint_bytes(mint_authority,
+                                  freeze_authority,
+                                  supply, default_state):
+    """Exact modeled bytes of the 171-byte mint. Pure.
+    The 82-byte base mint zero-padded to 165 bytes,
+    account type 1, then the DefaultAccountState TLV
+    (type 6, one-byte state)."""
+    return (behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": supply,
+                "mint_authority": mint_authority,
+                "freeze_authority": freeze_authority})
+            + bytes(behavior.ACCOUNT_LEN - behavior.MINT_LEN)
+            + bytes([1])
+            + struct.pack("<HH", 6, 1)
+            + bytes([default_state]))
+
+
+def memo_default_state_mint_decode(data):
+    """Decoded default state of a modeled combo mint,
+    or None if the tail is not account type 1 then the
+    one-byte type-6 TLV. Pure."""
+    if not data or len(data) != MDS_MINT_LEN:
+        return None
+    if data[behavior.ACCOUNT_LEN] != 1:
+        return None
+    kind, size = struct.unpack_from(
+        "<HH", data, behavior.ACCOUNT_LEN + 1)
+    if (kind, size) != (6, 1):
+        return None
+    return {"default_state": data[behavior.ACCOUNT_LEN + 5]}
+
+
+def memo_default_state_account_bytes(mint, owner, amount,
+                                     state, memo):
+    """Exact modeled bytes of a 171-byte account. Pure.
+    The 165-byte base account in the modeled state,
+    account type 2, then the MemoTransfer TLV once the
+    gate is first enabled (memo None before that),
+    zero-padded to 171 bytes."""
+    out = (behavior.encode_account({
+               "initialized": True, "mint": mint,
+               "owner": owner, "amount": amount,
+               "delegate": None, "state": state,
+               "is_native": None, "delegated_amount": 0,
+               "close_authority": None})
+           + bytes([2]))
+    if memo is not None:
+        out += (struct.pack("<HH", 8, 1)
+                + bytes([1 if memo else 0]))
+    return out + bytes(MDS_ACCOUNT_LEN - len(out))
+
+
+def memo_default_state_account_decode(data):
+    """Decoded memo flag of a modeled combo account,
+    or None if the tail is not account type 2 followed
+    by zero padding or the one-byte type-8 TLV. Pure.
+    A gate never enabled decodes as memo None."""
+    if not data or len(data) != MDS_ACCOUNT_LEN:
+        return None
+    if data[behavior.ACCOUNT_LEN] != 2:
+        return None
+    tail = data[behavior.ACCOUNT_LEN + 1:]
+    if tail == bytes(len(tail)):
+        return {"memo": None}
+    kind, size = struct.unpack_from("<HH", tail)
+    if (kind, size) != (8, 1) or tail[4] not in (0, 1):
+        return None
+    return {"memo": bool(tail[4])}
+
+
+def multisig_memo_default_state_cases(addresses):
+    """(label, instructions, expect_ok, reason, signers,
+    model) rows. Pure. instructions is a tuple sent as
+    one signed transaction, because the memo cases are
+    about what precedes the transfer inside the
+    transaction and the late account is created and
+    initialized in one. addresses carries member_a..c,
+    mallory, holder, mint_key, payer, late_rent,
+    multisig, mint, src, dst, and late. The multisig is
+    already initialized 2-of-3 and is the freeze
+    authority and the owner of dst and late; holder
+    owns src; mint_key is mint authority. Model is the
+    exact state after the case: supply, each amount
+    and base state, the two memo flags (None before
+    the first enable writes the TLV), the mint's
+    default state, and whether the late account
+    exists. Each refusal differs from a succeeding
+    instruction in one respect -- threshold, repetition,
+    signer set, authority account, memo placement, or
+    the account being frozen."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig, mint = addresses["multisig"], addresses["mint"]
+    src, dst, late = (addresses["src"], addresses["dst"],
+                      addresses["late"])
+    holder, mallory = addresses["holder"], addresses["mallory"]
+    mint_key, payer = addresses["mint_key"], addresses["payer"]
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    frozen = ACCOUNT_STATE_FROZEN
+    live = ACCOUNT_STATE_INITIALIZED
+    model = {
+        "supply": 0, "src_amount": 0, "src_state": frozen,
+        "dst_amount": 0, "dst_state": frozen,
+        "memo_dst": None, "default_state": frozen,
+        "late_exists": False, "late_amount": 0,
+        "late_state": live, "memo_late": None}
+    rows = []
+
+    def add(label, instructions, expect_ok, reason, signers,
+            **updates):
+        nonlocal model
+        model = {**model, **updates}
+        rows.append((label, instructions, expect_ok, reason,
+                     signers, model))
+
+    def memo_gate(account, enable, signer_accounts, **kwargs):
+        return memo_transfer_instruction(
+            account, multisig, signer_accounts, enable,
+            **kwargs)
+
+    def freeze(account, authority, signer_accounts,
+               thaw=False, **kwargs):
+        return multisig_freeze_instruction(
+            account, mint, authority, signer_accounts,
+            behavior.TOKEN_2022_PROGRAM_ID, thaw=thaw,
+            **kwargs)
+
+    def into(dest, amount):
+        return extension_transfer_checked_instruction(
+            src, mint, dest, holder, [], amount,
+            authority_signer=True)
+
+    def mint_to(dest, amount):
+        return multisig_mint_instruction(
+            mint, dest, mint_key, [], amount,
+            behavior.TOKEN_2022_PROGRAM_ID,
+            authority_signer=True)
+
+    def update_default(authority, signer_accounts, **kwargs):
+        return update_default_account_state_instruction(
+            mint, authority, signer_accounts, live, **kwargs)
+
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    unsigned = ("the unsigned multisig account listed "
+                "beside one member is not its own member "
+                "and does not count toward the threshold")
+    no_memo = ("the destination requires an immediately "
+               "preceding memo instruction")
+    refusal = MDS_REFUSAL_AMOUNT
+    # Enabling the gate on the still-frozen destination
+    # takes the threshold and the right authority
+    # account, then lands and is idempotent.
+    add("enable-memo-dst-one-member",
+        (memo_gate(dst, True, [(a, True)]),),
+        False, threshold, ("member_a",))
+    add("enable-memo-dst-duplicate-member",
+        (memo_gate(dst, True, [(a, True), (a, True)]),),
+        False, duplicate, ("member_a",))
+    add("enable-memo-dst-member-and-nonmember",
+        (memo_gate(dst, True, [(a, True), (mallory, True)]),),
+        False, nonmember, ("member_a", "mallory"))
+    add("enable-memo-dst-unsigned-multisig-beside-one-member",
+        (memo_gate(dst, True,
+                   [(multisig, False), (a, True)]),),
+        False, unsigned, ("member_a",))
+    add("enable-memo-dst-wrong-authority",
+        (memo_transfer_instruction(
+            dst, mallory, [], True,
+            authority_signer=True),),
+        False, "the signer is not the account owner",
+        ("mallory",))
+    add("enable-memo-dst-while-frozen-two-members",
+        (memo_gate(dst, True, [(a, True), (b, True)]),),
+        True, None, ("member_a", "member_b"), memo_dst=True)
+    add("enable-memo-dst-again-other-pair",
+        (memo_gate(dst, True, [(b, True), (c, True)]),),
+        True, None, ("member_b", "member_c"))
+    # The source starts frozen too: minting to it
+    # refuses until the multisig thaws it at threshold.
+    add("mint-to-frozen-src", (mint_to(src, MDS_SRC_AMOUNT),),
+        False, "the source account starts frozen, so it "
+               "cannot be minted to", ("mint_key",))
+    add("thaw-src-one-member",
+        (freeze(src, multisig, [(a, True)], thaw=True),),
+        False, threshold, ("member_a",))
+    add("thaw-src-two-members",
+        (freeze(src, multisig, [(a, True), (c, True)],
+                thaw=True),),
+        True, None, ("member_a", "member_c"), src_state=live)
+    add("mint-to-thawed-src", (mint_to(src, MDS_SRC_AMOUNT),),
+        True, None, ("mint_key",),
+        supply=MDS_SRC_AMOUNT, src_amount=MDS_SRC_AMOUNT)
+    # Into the frozen gated destination: with and
+    # without a memo, and MintTo, which the gate does
+    # not guard but the freeze does.
+    add("transfer-into-frozen-gated-dst-no-memo",
+        (into(dst, refusal),),
+        False, "the destination is frozen and memo-gated "
+               "and no memo precedes the transfer; the "
+               "frozen refusal wins over the memo gate",
+        ("holder",))
+    add("transfer-into-frozen-gated-dst-with-memo",
+        (memo_instruction(b"frozen"), into(dst, refusal)),
+        False, "a memo satisfies the gate but the "
+               "destination is still frozen",
+        ("holder",))
+    add("mint-to-frozen-gated-dst-no-memo",
+        (mint_to(dst, MDS_MINT_TO_AMOUNT),),
+        False, "MintTo is not memo-gated but the "
+               "destination is frozen", ("mint_key",))
+    # Thawing the destination takes the same threshold
+    # forms and the freeze authority account.
+    add("thaw-dst-one-member",
+        (freeze(dst, multisig, [(b, True)], thaw=True),),
+        False, threshold, ("member_b",))
+    add("thaw-dst-duplicate-member",
+        (freeze(dst, multisig, [(b, True), (b, True)],
+                thaw=True),),
+        False, duplicate, ("member_b",))
+    add("thaw-dst-member-and-nonmember",
+        (freeze(dst, multisig, [(b, True), (mallory, True)],
+                thaw=True),),
+        False, nonmember, ("member_b", "mallory"))
+    add("thaw-dst-unsigned-multisig-beside-one-member",
+        (freeze(dst, multisig,
+                [(multisig, False), (b, True)], thaw=True),),
+        False, unsigned, ("member_b",))
+    add("thaw-dst-wrong-authority",
+        (freeze(dst, mallory, [], thaw=True,
+                authority_signer=True),),
+        False, "the signer is not the freeze authority",
+        ("mallory",))
+    add("thaw-dst-two-members",
+        (freeze(dst, multisig, [(b, True), (c, True)],
+                thaw=True),),
+        True, None, ("member_b", "member_c"), dst_state=live)
+    # Thawed, the gate alone decides transfers in;
+    # MintTo in and transferring out need no memo.
+    add("transfer-into-thawed-gated-dst-no-memo",
+        (into(dst, refusal),),
+        False, no_memo, ("holder",))
+    add("transfer-into-thawed-gated-dst-with-memo",
+        (memo_instruction(b"", [(holder, True)]),
+         into(dst, MDS_IN_WITH_MEMO_AMOUNT)),
+        True, None, ("holder",),
+        src_amount=MDS_SRC_AMOUNT - MDS_IN_WITH_MEMO_AMOUNT,
+        dst_amount=MDS_IN_WITH_MEMO_AMOUNT)
+    add("mint-to-thawed-gated-dst-no-memo",
+        (mint_to(dst, MDS_MINT_TO_AMOUNT),),
+        True, None, ("mint_key",),
+        supply=MDS_SRC_AMOUNT + MDS_MINT_TO_AMOUNT,
+        dst_amount=(MDS_IN_WITH_MEMO_AMOUNT
+                    + MDS_MINT_TO_AMOUNT))
+    add("transfer-out-of-gated-dst-one-member",
+        (extension_transfer_checked_instruction(
+            dst, mint, src, multisig, [(a, True)],
+            MDS_TRANSFER_OUT_AMOUNT),),
+        False, threshold, ("member_a",))
+    add("transfer-out-of-gated-dst-no-memo-two-members",
+        (extension_transfer_checked_instruction(
+            dst, mint, src, multisig,
+            [(a, True), (b, True)],
+            MDS_TRANSFER_OUT_AMOUNT),),
+        True, None, ("member_a", "member_b"),
+        src_amount=(MDS_SRC_AMOUNT - MDS_IN_WITH_MEMO_AMOUNT
+                    + MDS_TRANSFER_OUT_AMOUNT),
+        dst_amount=(MDS_IN_WITH_MEMO_AMOUNT
+                    + MDS_MINT_TO_AMOUNT
+                    - MDS_TRANSFER_OUT_AMOUNT))
+    # Updating the default to initialized takes the
+    # freeze authority at threshold; accounts created
+    # after it start initialized and ungated, then take
+    # their own gate at threshold.
+    add("update-default-state-one-member",
+        (update_default(multisig, [(a, True)]),),
+        False, threshold, ("member_a",))
+    add("update-default-state-duplicate-member",
+        (update_default(multisig, [(a, True), (a, True)]),),
+        False, duplicate, ("member_a",))
+    add("update-default-state-member-and-nonmember",
+        (update_default(multisig,
+                        [(a, True), (mallory, True)]),),
+        False, nonmember, ("member_a", "mallory"))
+    add("update-default-state-unsigned-multisig-beside-one-member",
+        (update_default(multisig,
+                        [(multisig, False), (a, True)]),),
+        False, unsigned, ("member_a",))
+    add("update-default-state-wrong-authority",
+        (update_default(mallory, [],
+                        authority_signer=True),),
+        False, "the signer is not the freeze authority",
+        ("mallory",))
+    add("update-default-state-two-members",
+        (update_default(multisig, [(b, True), (c, True)]),),
+        True, None, ("member_b", "member_c"),
+        default_state=live)
+    add("create-late-account-default-initialized",
+        ((system_key,
+          [(payer, True, True), (late, True, True)],
+          struct.pack("<IQQ", 0, addresses["late_rent"],
+                      MDS_ACCOUNT_LEN) + token_key),
+         initialize_account3_instruction(
+             late, mint, multisig,
+             behavior.TOKEN_2022_PROGRAM_ID)),
+        True, None, ("late",), late_exists=True)
+    add("transfer-into-late-no-memo",
+        (into(late, MDS_LATE_TRANSFER_AMOUNT),),
+        True, None, ("holder",),
+        src_amount=(MDS_SRC_AMOUNT - MDS_IN_WITH_MEMO_AMOUNT
+                    + MDS_TRANSFER_OUT_AMOUNT
+                    - MDS_LATE_TRANSFER_AMOUNT),
+        late_amount=MDS_LATE_TRANSFER_AMOUNT)
+    add("enable-memo-late-one-member",
+        (memo_gate(late, True, [(c, True)]),),
+        False, threshold, ("member_c",))
+    add("enable-memo-late-two-members",
+        (memo_gate(late, True, [(a, True), (c, True)]),),
+        True, None, ("member_a", "member_c"), memo_late=True)
+    add("transfer-into-gated-late-no-memo",
+        (into(late, refusal),),
+        False, no_memo, ("holder",))
+    add("transfer-into-gated-late-with-memo",
+        (memo_instruction(b"late"),
+         into(late, MDS_LATE_GATED_AMOUNT)),
+        True, None, ("holder",),
+        src_amount=(MDS_SRC_AMOUNT - MDS_IN_WITH_MEMO_AMOUNT
+                    + MDS_TRANSFER_OUT_AMOUNT
+                    - MDS_LATE_TRANSFER_AMOUNT
+                    - MDS_LATE_GATED_AMOUNT),
+        late_amount=(MDS_LATE_TRANSFER_AMOUNT
+                     + MDS_LATE_GATED_AMOUNT))
+    # Re-freezing the gated destination: a transfer in
+    # with a memo refuses frozen, disabling the gate
+    # while frozen still takes the threshold and lands,
+    # and after thawing a transfer in needs no memo.
+    add("freeze-dst-two-members",
+        (freeze(dst, multisig, [(a, True), (b, True)]),),
+        True, None, ("member_a", "member_b"),
+        dst_state=frozen)
+    add("transfer-into-refrozen-gated-dst-with-memo",
+        (memo_instruction(b"refrozen"), into(dst, refusal)),
+        False, "a memo satisfies the gate but the "
+               "destination is frozen again", ("holder",))
+    add("disable-memo-dst-one-member-while-frozen",
+        (memo_gate(dst, False, [(c, True)]),),
+        False, threshold, ("member_c",))
+    add("disable-memo-dst-unsigned-multisig-beside-one-member-while-frozen",
+        (memo_gate(dst, False,
+                   [(multisig, False), (c, True)]),),
+        False, unsigned, ("member_c",))
+    add("disable-memo-dst-two-members-while-frozen",
+        (memo_gate(dst, False, [(b, True), (c, True)]),),
+        True, None, ("member_b", "member_c"), memo_dst=False)
+    add("thaw-dst-again-two-members",
+        (freeze(dst, multisig, [(a, True), (c, True)],
+                thaw=True),),
+        True, None, ("member_a", "member_c"), dst_state=live)
+    add("transfer-into-dst-no-memo-after-disable",
+        (into(dst, MDS_AFTER_DISABLE_AMOUNT),),
+        True, None, ("holder",),
+        src_amount=(MDS_SRC_AMOUNT - MDS_IN_WITH_MEMO_AMOUNT
+                    + MDS_TRANSFER_OUT_AMOUNT
+                    - MDS_LATE_TRANSFER_AMOUNT
+                    - MDS_LATE_GATED_AMOUNT
+                    - MDS_AFTER_DISABLE_AMOUNT),
+        dst_amount=(MDS_IN_WITH_MEMO_AMOUNT
+                    + MDS_MINT_TO_AMOUNT
+                    - MDS_TRANSFER_OUT_AMOUNT
+                    + MDS_AFTER_DISABLE_AMOUNT))
+    add("disable-memo-dst-again-two-members",
+        (memo_gate(dst, False, [(a, True), (b, True)]),),
+        True, None, ("member_a", "member_b"))
+    return rows
+
+
+def _multisig_memo_default_state_leg(url, payer):
+    """MemoTransfer gate on a DefaultAccountState mint
+    under a 2-of-3 multisig.
+
+    Setup creates the 355-byte multisig, a 171-byte
+    mint whose DefaultAccountState extension is
+    initialized frozen before InitializeMint2 (a plain
+    mint authority, the multisig freeze authority),
+    and 171-byte source and destination accounts --
+    holder-owned and multisig-owned -- which start
+    frozen and empty; the late account is created in
+    its case, after the default updates. The
+    multisig_memo_default_state_cases sequence then
+    runs as signed transactions with the validator
+    payer as fee payer only; bytes and lamports of
+    every watched account are read back after every
+    case and compared to the exact modeled state,
+    refusals included. Genesis preload of the pinned
+    Token-2022 and Memo bytes, as in the other legs;
+    not an audit."""
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-memo-default-state-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    mint_key = throwaway("mint-key")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint", "src", "dst",
+                     "late")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN, "mint": MDS_MINT_LEN,
+              "src": MDS_ACCOUNT_LEN, "dst": MDS_ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        if role == "late":
+            continue
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True),
+             (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    late_rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                     [MDS_ACCOUNT_LEN])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    late = account_kps["late"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-default-account-state", [payer], [
+        initialize_default_account_state_instruction(
+            mint, ACCOUNT_STATE_FROZEN)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, mint_key.pubkey,
+            multisig, behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account, owner in (
+            ("initialize-src", src, holder.pubkey),
+            ("initialize-dst", dst, multisig)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, owner,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": memo_default_state_mint_bytes(
+                mint_key.pubkey, multisig, model["supply"],
+                model["default_state"]),
+            "src": memo_default_state_account_bytes(
+                mint, holder.pubkey, model["src_amount"],
+                model["src_state"], None),
+            "dst": memo_default_state_account_bytes(
+                mint, multisig, model["dst_amount"],
+                model["dst_state"], model["memo_dst"]),
+            "late": memo_default_state_account_bytes(
+                mint, multisig, model["late_amount"],
+                model["late_state"], model["memo_late"])
+                if model["late_exists"] else None,
+            "holder": None,
+            "mallory": None,
+        }
+
+    def modeled_lamports(model):
+        return {**rents,
+                "late": late_rent if model["late_exists"]
+                        else 0,
+                "holder": 0, "mallory": 0}
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst, "late": late,
+               "holder": holder.pubkey,
+               "mallory": mallory.pubkey}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "mint_key": mint_key.pubkey,
+        "payer": payer.pubkey, "late_rent": late_rent,
+        **{role: kp.pubkey for role, kp in
+           member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder, "mint_key": mint_key,
+                  "late": account_kps["late"]}
+    cases = multisig_memo_default_state_cases(addresses)
+    pre_model = cases[0][5]
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instructions, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            list(instructions))
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "instruction_count": len(instructions),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "error_code": instruction_error_code(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    decoded_mint = memo_default_state_mint_decode(
+        final["mint"][1]) or {}
+    decoded_dst = memo_default_state_account_decode(
+        final["dst"][1]) or {}
+    decoded_late = memo_default_state_account_decode(
+        final["late"][1]) or {}
+    leg = {
+        "note": "pinned Token-2022 and Memo bytes "
+                "preloaded at their canonical ids, as in "
+                "the token legs; one 2-of-3 multisig is "
+                "the freeze authority of a 171-byte mint "
+                "carrying only DefaultAccountState "
+                "(type 6) initialized frozen, and owns "
+                "the 171-byte destination and late "
+                "accounts, with a plain mint authority "
+                "and a holder-owned source, so the "
+                "accounts start frozen with room for "
+                "the MemoTransfer (type 8) tail. "
+                "Enabling the memo gate on the "
+                "still-frozen destination refuses one "
+                "member, a duplicate, a member plus a "
+                "nonmember, and the unsigned multisig "
+                "beside one member, and a wrong "
+                "authority account, then lands at "
+                "threshold and idempotently again: the "
+                "freeze does not block the gate toggle. "
+                "A transfer into the frozen gated "
+                "destination is Custom 17 "
+                "(AccountFrozen) with and without an "
+                "immediately preceding memo, so the "
+                "frozen refusal wins over the memo "
+                "gate (Custom 36), and MintTo in "
+                "refuses frozen too. Thawing refuses "
+                "the same threshold forms and a wrong "
+                "authority, then lands at threshold; "
+                "thawed, a transfer in without a memo "
+                "is Custom 36 and with one lands, "
+                "MintTo in lands ungated, and "
+                "transferring out lands ungated at "
+                "threshold. UpdateDefaultAccountState "
+                "to initialized refuses the threshold "
+                "forms and a wrong authority, then "
+                "lands at threshold, and only the late "
+                "account created after it starts "
+                "initialized and ungated before taking "
+                "its own gate at threshold. "
+                "Re-freezing the destination refuses a "
+                "memo transfer in as frozen, disabling "
+                "its gate while frozen lands at "
+                "threshold, and after thawing again a "
+                "transfer in needs no memo. Every "
+                "refusal leaves every watched account "
+                "unchanged, exact modeled bytes and "
+                "lamports after every case. Plain "
+                "transfers, delegate transfers, ATAs, "
+                "rotating either authority, and other "
+                "extensions are not exercised; not an "
+                "audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "memo_program_id": memo_bridge.MEMO_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "late": chain.b58encode(late),
+        "mint_len": MDS_MINT_LEN,
+        "account_len": MDS_ACCOUNT_LEN,
+        "src_owner": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(multisig),
+        "late_owner": chain.b58encode(multisig),
+        "holder_account": chain.b58encode(holder.pubkey),
+        "mint_authority_account":
+            chain.b58encode(mint_key.pubkey),
+        "freeze_authority_account":
+            chain.b58encode(multisig),
+        "default_state_before": ACCOUNT_STATE_FROZEN,
+        "default_state_after": final_model["default_state"],
+        "default_state_decoded":
+            decoded_mint.get("default_state"),
+        "memo_dst_after": final_model["memo_dst"],
+        "memo_dst_decoded": decoded_dst.get("memo"),
+        "memo_late_after": final_model["memo_late"],
+        "memo_late_decoded": decoded_late.get("memo"),
+        "src_state_after": final_model["src_state"],
+        "dst_state_after": final_model["dst_state"],
+        "late_state_after": final_model["late_state"],
+        "frozen_error_code": MDS_FROZEN_ERROR_CODE,
+        "memo_error_code": MDS_MEMO_ERROR_CODE,
+        "refusal_amount": MDS_REFUSAL_AMOUNT,
+        "src_amount_before": MDS_SRC_AMOUNT,
+        "in_with_memo_amount": MDS_IN_WITH_MEMO_AMOUNT,
+        "mint_to_amount": MDS_MINT_TO_AMOUNT,
+        "transfer_out_amount": MDS_TRANSFER_OUT_AMOUNT,
+        "late_transfer_amount": MDS_LATE_TRANSFER_AMOUNT,
+        "late_gated_amount": MDS_LATE_GATED_AMOUNT,
+        "after_disable_amount": MDS_AFTER_DISABLE_AMOUNT,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "late_amount_after": final_model["late_amount"],
+        "mint_tail_hex": (final["mint"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "src_tail_hex": (final["src"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "dst_tail_hex": (final["dst"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "late_tail_hex": (final["late"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1]),
+        "src_decoded": behavior.decode_account(final["src"][1]),
+        "dst_decoded": behavior.decode_account(final["dst"][1]),
+        "late_decoded":
+            behavior.decode_account(final["late"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values())
+        and final_model["default_state"]
+            == ACCOUNT_STATE_INITIALIZED
+        and final_model["memo_dst"] is False
+        and final_model["memo_late"] is True
+        and final_model["supply"]
+            == final_model["src_amount"]
+            + final_model["dst_amount"]
+            + final_model["late_amount"])
+    return leg
+
+
 # --- Token-2022 CPI-guard outgoing CPI leg ------------------------
 # The memo/CPI-guard and freeze/close legs left outgoing
 # CPI blocking unexercised for a harness reason: no
@@ -30468,6 +31250,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                         url, payer)
                 multisig_pausable_transfer_fee[
                     "preload"] = preload
+            if "token_2022_multisig_memo_default_state" \
+                    in selected:
+                multisig_memo_default_state = \
+                    _multisig_memo_default_state_leg(
+                        url, payer)
+                multisig_memo_default_state["preload"] = \
+                    preload
             if "token_2022_multisig_cpi_guard_helper" \
                     in selected:
                 multisig_cpi_guard_helper = \
@@ -37179,6 +37968,199 @@ def _multisig_pausable_transfer_fee_leg_ok(leg):
             ["holder"]])
 
 
+def _multisig_memo_default_state_leg_ok(leg):
+    """Main-gate shape for the MemoTransfer +
+    DefaultAccountState combo leg. Pure. One 2-of-3
+    multisig is the freeze authority of the 171-byte
+    mint (DefaultAccountState type 6 initialized
+    frozen) and owns the 171-byte destination and late
+    accounts carrying room for the MemoTransfer tail
+    (type 8), with a plain mint authority and a
+    holder-owned source. Enabling the gate on the
+    still-frozen destination refuses one member, a
+    duplicate, a member plus a nonmember, and the
+    unsigned multisig beside one member
+    (MissingRequiredSignature) and a wrong authority
+    account (Custom 4), then lands at threshold and
+    idempotently again. A transfer into the frozen
+    gated destination is Custom 17 (AccountFrozen)
+    with and without an immediately preceding memo --
+    the frozen refusal wins over the memo gate
+    (Custom 36) -- and MintTo in refuses frozen too.
+    Thawing refuses the same threshold forms and a
+    wrong authority, then lands at threshold; thawed,
+    a transfer in without a memo is Custom 36 and
+    with one lands, MintTo in lands ungated, and
+    transferring out refuses one member and lands
+    ungated at threshold. UpdateDefaultAccountState
+    refuses the threshold forms and a wrong authority,
+    then lands at threshold, and only the late account
+    created after it starts initialized and ungated
+    before taking its own gate at threshold.
+    Re-freezing refuses a memo transfer in as frozen,
+    disabling the gate while frozen refuses one member
+    and the unsigned multisig beside one member, then
+    lands at threshold and idempotently again after
+    thawing, and a transfer in then needs no memo."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    missing = "MissingRequiredSignature"
+    final_model = (cases[-1].get("model") or {}) if cases \
+        else {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("memo_program_id")
+            == memo_bridge.MEMO_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len") == MDS_MINT_LEN
+        and leg.get("account_len") == MDS_ACCOUNT_LEN
+        and leg.get("src_owner") == leg.get("holder_account")
+        and leg.get("dst_owner")
+            == leg.get("multisig_account")
+        and leg.get("late_owner")
+            == leg.get("multisig_account")
+        and leg.get("holder_account") not in members
+        and leg.get("mint_authority_account") not in members
+        and leg.get("freeze_authority_account")
+            == leg.get("multisig_account")
+        and leg.get("default_state_before")
+            == ACCOUNT_STATE_FROZEN
+        and leg.get("default_state_after")
+            == ACCOUNT_STATE_INITIALIZED
+        and leg.get("default_state_decoded")
+            == ACCOUNT_STATE_INITIALIZED
+        and leg.get("memo_dst_after") is False
+        and leg.get("memo_dst_decoded") is False
+        and leg.get("memo_late_after") is True
+        and leg.get("memo_late_decoded") is True
+        and leg.get("src_state_after")
+            == ACCOUNT_STATE_INITIALIZED
+        and leg.get("dst_state_after")
+            == ACCOUNT_STATE_INITIALIZED
+        and leg.get("late_state_after")
+            == ACCOUNT_STATE_INITIALIZED
+        and leg.get("frozen_error_code")
+            == MDS_FROZEN_ERROR_CODE
+        and leg.get("memo_error_code") == MDS_MEMO_ERROR_CODE
+        and leg.get("refusal_amount") == MDS_REFUSAL_AMOUNT
+        and leg.get("src_amount_before") == MDS_SRC_AMOUNT
+        and leg.get("in_with_memo_amount")
+            == MDS_IN_WITH_MEMO_AMOUNT
+        and leg.get("mint_to_amount") == MDS_MINT_TO_AMOUNT
+        and leg.get("transfer_out_amount")
+            == MDS_TRANSFER_OUT_AMOUNT
+        and leg.get("late_transfer_amount")
+            == MDS_LATE_TRANSFER_AMOUNT
+        and leg.get("late_gated_amount")
+            == MDS_LATE_GATED_AMOUNT
+        and leg.get("after_disable_amount")
+            == MDS_AFTER_DISABLE_AMOUNT
+        and leg.get("supply_after") == 1000500
+        and leg.get("src_amount_after") == 876537
+        and leg.get("dst_amount_after") == 93960
+        and leg.get("late_amount_after") == 30003
+        and leg.get("mint_tail_hex") == "010600010001"
+        and leg.get("src_tail_hex") == "020000000000"
+        and leg.get("dst_tail_hex") == "020800010000"
+        and leg.get("late_tail_hex") == "020800010001"
+        and final_model.get("default_state")
+            == ACCOUNT_STATE_INITIALIZED
+        and final_model.get("memo_dst") is False
+        and final_model.get("memo_late") is True
+        and final_model.get("dst_amount") == 93960
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and [c.get("label") for c in cases] == [
+            "enable-memo-dst-one-member",
+            "enable-memo-dst-duplicate-member",
+            "enable-memo-dst-member-and-nonmember",
+            "enable-memo-dst-unsigned-multisig-beside-one-member",
+            "enable-memo-dst-wrong-authority",
+            "enable-memo-dst-while-frozen-two-members",
+            "enable-memo-dst-again-other-pair", "mint-to-frozen-src",
+            "thaw-src-one-member", "thaw-src-two-members",
+            "mint-to-thawed-src",
+            "transfer-into-frozen-gated-dst-no-memo",
+            "transfer-into-frozen-gated-dst-with-memo",
+            "mint-to-frozen-gated-dst-no-memo", "thaw-dst-one-member",
+            "thaw-dst-duplicate-member",
+            "thaw-dst-member-and-nonmember",
+            "thaw-dst-unsigned-multisig-beside-one-member",
+            "thaw-dst-wrong-authority", "thaw-dst-two-members",
+            "transfer-into-thawed-gated-dst-no-memo",
+            "transfer-into-thawed-gated-dst-with-memo",
+            "mint-to-thawed-gated-dst-no-memo",
+            "transfer-out-of-gated-dst-one-member",
+            "transfer-out-of-gated-dst-no-memo-two-members",
+            "update-default-state-one-member",
+            "update-default-state-duplicate-member",
+            "update-default-state-member-and-nonmember",
+            "update-default-state-unsigned-multisig-beside-one-member",
+            "update-default-state-wrong-authority",
+            "update-default-state-two-members",
+            "create-late-account-default-initialized",
+            "transfer-into-late-no-memo",
+            "enable-memo-late-one-member",
+            "enable-memo-late-two-members",
+            "transfer-into-gated-late-no-memo",
+            "transfer-into-gated-late-with-memo",
+            "freeze-dst-two-members",
+            "transfer-into-refrozen-gated-dst-with-memo",
+            "disable-memo-dst-one-member-while-frozen",
+            "disable-memo-dst-unsigned-multisig-beside-one-member-while-frozen",
+            "disable-memo-dst-two-members-while-frozen",
+            "thaw-dst-again-two-members",
+            "transfer-into-dst-no-memo-after-disable",
+            "disable-memo-dst-again-two-members"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, False, False, True, True, False,
+            False, True, True, False, False, False, False, False,
+            False, False, False, True, False, True, True, False, True,
+            False, False, False, False, False, True, True, True, False,
+            True, False, True, True, False, False, False, True, True,
+            True, True]
+        and [c.get("error_kind") for c in cases] == [
+            missing, missing, missing, missing, "Custom", None, None,
+            "Custom", missing, None, None, "Custom", "Custom",
+            "Custom", missing, missing, missing, missing, "Custom",
+            None, "Custom", None, None, missing, None, missing,
+            missing, missing, missing, "Custom", None, None, None,
+            missing, None, "Custom", None, None, "Custom", missing,
+            missing, None, None, None, None]
+        and [c.get("error_code") for c in cases] == [
+            None, None, None, None, 4, None, None, 17, None, None,
+            None, 17, 17, 17, None, None, None, None, 4, None, 36,
+            None, None, None, None, None, None, None, None, 4, None,
+            None, None, None, None, 36, None, None, 17, None, None,
+            None, None, None, None]
+        and [c.get("signers") for c in cases] == [
+            ["member_a"], ["member_a"], ["member_a", "mallory"],
+            ["member_a"], ["mallory"], ["member_a", "member_b"],
+            ["member_b", "member_c"], ["mint_key"], ["member_a"],
+            ["member_a", "member_c"], ["mint_key"], ["holder"],
+            ["holder"], ["mint_key"], ["member_b"], ["member_b"],
+            ["member_b", "mallory"], ["member_b"], ["mallory"],
+            ["member_b", "member_c"], ["holder"], ["holder"],
+            ["mint_key"], ["member_a"], ["member_a", "member_b"],
+            ["member_a"], ["member_a"], ["member_a", "mallory"],
+            ["member_a"], ["mallory"], ["member_b", "member_c"],
+            ["late"], ["holder"], ["member_c"],
+            ["member_a", "member_c"], ["holder"], ["holder"],
+            ["member_a", "member_b"], ["holder"], ["member_c"],
+            ["member_c"], ["member_b", "member_c"],
+            ["member_a", "member_c"], ["holder"],
+            ["member_a", "member_b"]])
+
+
 def _multisig_cpi_guard_helper_leg_ok(leg):
     """Main-gate shape for the CPI-guard outgoing CPI
     leg. Pure. The caller is the checked-in CPI helper
@@ -37708,6 +38690,11 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_pausable_transfer_fee") or {}),
+        "token_2022_multisig_memo_default_state":
+            lambda: _multisig_memo_default_state_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_memo_default_state") or {}),
         "token_2022_multisig_cpi_guard_helper":
             lambda: _multisig_cpi_guard_helper_leg_ok(
                 out.get(

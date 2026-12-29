@@ -6910,6 +6910,161 @@ def check_token_2022_multisig_pausable_transfer_fee(out):
     ), pt
 
 
+def check_token_2022_multisig_memo_default_state(out):
+    md = out["token_2022_multisig_memo_default_state"]
+    assert (
+        md["preload"] == "agave genesis --bpf-program"
+    ), md
+    assert md["all_agree"] and md["pre_state_match"], md
+    assert (
+        md["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    ), md
+    assert (
+        md["multisig_len"] == 355 and
+        len(set(md["members"])) == 3
+    ), md
+    assert (
+        md["mint_len"] == 171 and md["account_len"] == 171
+    ), md
+    assert (
+        md["freeze_authority_account"] ==
+        md["multisig_account"] and
+        md["dst_owner"] == md["multisig_account"] and
+        md["late_owner"] == md["multisig_account"] and
+        md["default_state_before"] == 2 and
+        md["default_state_after"] == 1 and
+        md["default_state_decoded"] == 1 and
+        md["memo_dst_after"] is False and
+        md["memo_dst_decoded"] is False and
+        md["memo_late_after"] is True and
+        md["memo_late_decoded"] is True and
+        md["src_state_after"] == 1 and
+        md["dst_state_after"] == 1 and
+        md["late_state_after"] == 1
+    ), md
+    assert (
+        md["frozen_error_code"] == 17 and
+        md["memo_error_code"] == 36
+    ), md
+    assert (
+        md["supply_after"] == 1000500 and
+        md["src_amount_after"] == 876537 and
+        md["dst_amount_after"] == 93960 and
+        md["late_amount_after"] == 30003
+    ), md
+    assert (
+        md["mint_tail_hex"] == "010600010001" and
+        md["src_tail_hex"] == "020000000000" and
+        md["dst_tail_hex"] == "020800010000" and
+        md["late_tail_hex"] == "020800010001"
+    ), md
+    assert (
+        [c["label"] for c in md["cases"]] ==
+        [
+         'enable-memo-dst-one-member',
+         'enable-memo-dst-duplicate-member',
+         'enable-memo-dst-member-and-nonmember',
+         'enable-memo-dst-unsigned-multisig-beside-one-member',
+         'enable-memo-dst-wrong-authority',
+         'enable-memo-dst-while-frozen-two-members',
+         'enable-memo-dst-again-other-pair', 'mint-to-frozen-src',
+         'thaw-src-one-member', 'thaw-src-two-members',
+         'mint-to-thawed-src',
+         'transfer-into-frozen-gated-dst-no-memo',
+         'transfer-into-frozen-gated-dst-with-memo',
+         'mint-to-frozen-gated-dst-no-memo', 'thaw-dst-one-member',
+         'thaw-dst-duplicate-member', 'thaw-dst-member-and-nonmember',
+         'thaw-dst-unsigned-multisig-beside-one-member',
+         'thaw-dst-wrong-authority', 'thaw-dst-two-members',
+         'transfer-into-thawed-gated-dst-no-memo',
+         'transfer-into-thawed-gated-dst-with-memo',
+         'mint-to-thawed-gated-dst-no-memo',
+         'transfer-out-of-gated-dst-one-member',
+         'transfer-out-of-gated-dst-no-memo-two-members',
+         'update-default-state-one-member',
+         'update-default-state-duplicate-member',
+         'update-default-state-member-and-nonmember',
+         'update-default-state-unsigned-multisig-beside-one-member',
+         'update-default-state-wrong-authority',
+         'update-default-state-two-members',
+         'create-late-account-default-initialized',
+         'transfer-into-late-no-memo', 'enable-memo-late-one-member',
+         'enable-memo-late-two-members',
+         'transfer-into-gated-late-no-memo',
+         'transfer-into-gated-late-with-memo',
+         'freeze-dst-two-members',
+         'transfer-into-refrozen-gated-dst-with-memo',
+         'disable-memo-dst-one-member-while-frozen',
+         'disable-memo-dst-unsigned-multisig-beside-one-member-while-frozen',
+         'disable-memo-dst-two-members-while-frozen',
+         'thaw-dst-again-two-members',
+         'transfer-into-dst-no-memo-after-disable',
+         'disable-memo-dst-again-two-members']
+    ), md
+    assert (
+        [c["actual_ok"] for c in md["cases"]] ==
+        [
+         False, False, False, False, False, True, True, False, False,
+         True, True, False, False, False, False, False, False, False,
+         False, True, False, True, True, False, True, False, False,
+         False, False, False, True, True, True, False, True, False,
+         True, True, False, False, False, True, True, True, True]
+    ), md
+    assert (
+        [c["error_kind"] for c in md["cases"]] ==
+        [
+         'MissingRequiredSignature', 'MissingRequiredSignature',
+         'MissingRequiredSignature', 'MissingRequiredSignature',
+         'Custom', None, None, 'Custom', 'MissingRequiredSignature',
+         None, None, 'Custom', 'Custom', 'Custom',
+         'MissingRequiredSignature', 'MissingRequiredSignature',
+         'MissingRequiredSignature', 'MissingRequiredSignature',
+         'Custom', None, 'Custom', None, None,
+         'MissingRequiredSignature', None, 'MissingRequiredSignature',
+         'MissingRequiredSignature', 'MissingRequiredSignature',
+         'MissingRequiredSignature', 'Custom', None, None, None,
+         'MissingRequiredSignature', None, 'Custom', None, None,
+         'Custom', 'MissingRequiredSignature',
+         'MissingRequiredSignature', None, None, None, None]
+    ), md
+    assert (
+        [c["error_code"] for c in md["cases"]] ==
+        [
+         None, None, None, None, 4, None, None, 17, None, None, None,
+         17, 17, 17, None, None, None, None, 4, None, 36, None, None,
+         None, None, None, None, None, None, 4, None, None, None, None,
+         None, 36, None, None, 17, None, None, None, None, None, None]
+    ), md
+    assert (
+        [c["signers"] for c in md["cases"]] ==
+        [
+         ['member_a'], ['member_a'], ['member_a', 'mallory'],
+         ['member_a'], ['mallory'], ['member_a', 'member_b'],
+         ['member_b', 'member_c'], ['mint_key'], ['member_a'],
+         ['member_a', 'member_c'], ['mint_key'], ['holder'],
+         ['holder'], ['mint_key'], ['member_b'], ['member_b'],
+         ['member_b', 'mallory'], ['member_b'], ['mallory'],
+         ['member_b', 'member_c'], ['holder'], ['holder'],
+         ['mint_key'], ['member_a'], ['member_a', 'member_b'],
+         ['member_a'], ['member_a'], ['member_a', 'mallory'],
+         ['member_a'], ['mallory'], ['member_b', 'member_c'], ['late'],
+         ['holder'], ['member_c'], ['member_a', 'member_c'],
+         ['holder'], ['holder'], ['member_a', 'member_b'], ['holder'],
+         ['member_c'], ['member_c'], ['member_b', 'member_c'],
+         ['member_a', 'member_c'], ['holder'],
+         ['member_a', 'member_b']]
+    ), md
+    assert all(
+        c["state_match"] and c["lamports_match"]
+        for c in md["cases"]
+    ), md
+    assert all(
+        c["unchanged"] for c in md["cases"]
+        if not c["actual_ok"]
+    ), md
+
+
 def check_token_2022_multisig_cpi_guard_helper(out):
     cg = out["token_2022_multisig_cpi_guard_helper"]
     assert (
@@ -7312,6 +7467,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_pausable,
     "token_2022_multisig_pausable_transfer_fee":
         check_token_2022_multisig_pausable_transfer_fee,
+    "token_2022_multisig_memo_default_state":
+        check_token_2022_multisig_memo_default_state,
     "token_2022_multisig_cpi_guard_helper":
         check_token_2022_multisig_cpi_guard_helper,
     "address_lookup_table": check_address_lookup_table,
