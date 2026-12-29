@@ -3,8 +3,9 @@
 Native Solana program whose only job is forwarding one named
 Token-2022 instruction as a cross-program invocation, so the
 validator legs in `../test_validator.py`
-(`token_2022_multisig_cpi_guard_helper` and
-`token_2022_multisig_cpi_guard_ops`) can exercise outgoing
+(`token_2022_multisig_cpi_guard_helper`,
+`token_2022_multisig_cpi_guard_ops`, and
+`token_2022_multisig_cpi_guard_revoke`) can exercise outgoing
 CpiGuard blocking in the pinned Token-2022 bytes. No pinned program
 CPIs a token operation out of an arbitrary account — the Associated
 Token program's RecoverNested source and destination are ATAs with
@@ -35,6 +36,7 @@ Instructions (first byte is the tag):
   to `2` account owner or `3` close account) and the new authority
   as a COption (a one-byte tag, `0` alone or `1` plus the 32-byte
   pubkey)
+- `8` = Revoke CPI — tag alone
 
 Accounts: Token-2022 program first, then the forwarded
 instruction's accounts in its own order (source, mint where the
@@ -47,10 +49,10 @@ accounts.
 `deploy/meridian_cpi_helper.so` is the checked-in build so the
 validator legs run without a Solana toolchain:
 
-- size: 25,568 bytes
+- size: 25,576 bytes
 - SHA-256:
-  `eb4e7add1e1a46e9dde85b437faa07952711f50c0f642793fe3bf761e08944bf`
-- built with cargo-build-sbf 4.6.0 (platform-tools v1.58),
+  `28bb2655cba8a1173787a685aa0e24b46a8faba12e700b9a4063d9e0f0d1f5c6`
+- built with cargo-build-sbf 4.5.0 (platform-tools v1.58),
   solana-program 2.3.0 per `Cargo.lock`; the legs re-assert the
   sha256 pin in `../test_validator.py` before deploying, so a
   swapped ELF fails instead of executing

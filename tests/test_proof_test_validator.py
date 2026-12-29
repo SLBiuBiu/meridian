@@ -11806,7 +11806,7 @@ class TransactionShapeTest(unittest.TestCase):
         # exactly what the source describes.
         elf = test_validator.CGH_HELPER_FIXTURE \
             .read_bytes()
-        self.assertEqual(len(elf), 25568)
+        self.assertEqual(len(elf), 25576)
         self.assertEqual(
             hashlib.sha256(elf).hexdigest(),
             test_validator.CGH_HELPER_ELF_SHA256)
@@ -11908,7 +11908,7 @@ class TransactionShapeTest(unittest.TestCase):
                 "proof/cpi-helper-program/deploy/"
                 "meridian_cpi_helper.so",
             "helper_program_id": "helper-program",
-            "helper_elf_bytes": 25568,
+            "helper_elf_bytes": 25576,
             "helper_elf_sha256":
                 test_validator.CGH_HELPER_ELF_SHA256,
             "helper_pin_sha256":
@@ -12295,7 +12295,7 @@ class TransactionShapeTest(unittest.TestCase):
             "helper_fixture":
                 "proof/cpi-helper-program/deploy/"
                 "meridian_cpi_helper.so",
-            "helper_elf_bytes": 25568,
+            "helper_elf_bytes": 25576,
             "helper_elf_sha256":
                 test_validator.CGH_HELPER_ELF_SHA256,
             "helper_pin_sha256":
@@ -12417,6 +12417,300 @@ class TransactionShapeTest(unittest.TestCase):
             ), label)
         index = labels.index(
             "cpi-approve-from-locked-source")
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == index else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+
+    def _multisig_cpi_guard_revoke_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "delegate", "multisig",
+                 "mint", "src", "helper")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=231)}
+
+    def test_multisig_cpi_guard_revoke_shapes(self):
+        addresses = self._multisig_cpi_guard_revoke_addresses()
+        cases = test_validator \
+            .multisig_cpi_guard_revoke_cases(addresses)
+        self.assertEqual(len(cases), 32)
+        self.assertEqual(
+            sum(ok for _l, _ix, ok, _r, _s, _m in cases),
+            14)
+        helper = addresses["helper"]
+        token_2022 = chain.b58decode(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        # Every instruction targets the helper or
+        # Token-2022; helper cases name a token program
+        # in the slot the helper checks, Token-2022
+        # except the wrong-program refusal.
+        self.assertTrue(all(
+            ix[0] in (helper, token_2022)
+            for _l, ix, _ok, _r, _s, _m in cases))
+        self.assertTrue(all(
+            ix[1][0][0] == token_2022
+            for label, ix, _ok, _r, _s, _m in cases
+            if ix[0] == helper
+            and label != "cpi-helper-revoke-wrong-"
+                         "token-program"))
+        by_label = {label: ix
+                    for label, ix, _ok, _r, _s, _m
+                    in cases}
+        # Revoke carries the helper tag alone; the
+        # trailing-byte refusal carries one byte more;
+        # direct revoke carries Token-2022 discriminant
+        # 5 alone; the approve contrast carries tag 2
+        # and the refusal amount.
+        self.assertEqual(
+            by_label["cpi-revoke-from-locked-source-"
+                     "two-members"][2], bytes([8]))
+        self.assertEqual(
+            by_label["cpi-helper-revoke-trailing-byte"][2],
+            bytes([8, 0]))
+        self.assertEqual(
+            by_label["direct-revoke-while-locked"][2],
+            bytes([5]))
+        approve = by_label["cpi-approve-from-locked-source"]
+        self.assertEqual(approve[2][0], 2)
+        self.assertEqual(
+            struct.unpack_from("<Q", approve[2], 1)[0],
+            test_validator.CGR_REFUSAL_AMOUNT)
+        # Refusals leave the model untouched; the
+        # delegated amount is cleared exactly when a
+        # revoke lands and restored only by the direct
+        # approves; the leg ends locked, no delegate.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        delegated = [model["delegated"]
+                     for _l, _ix, _ok, _r, _s, model
+                     in cases]
+        self.assertEqual(max(delegated),
+                         test_validator.CGR_APPROVED_AMOUNT)
+        final = cases[-1][5]
+        self.assertEqual(final["guard"], True)
+        self.assertEqual(final["delegate"], None)
+        self.assertEqual(final["delegated"], 0)
+        self.assertEqual(final["amount"],
+                         test_validator.CGR_SRC_AMOUNT)
+        self.assertEqual(final["supply"], final["amount"])
+
+    def test_multisig_cpi_guard_revoke_layout(self):
+        addresses = self._multisig_cpi_guard_revoke_addresses()
+        # The modeled source bytes at the end: 165-byte
+        # base with the delegate slot zeroed, type 2,
+        # CpiGuard TLV locked, zero padding.
+        cases = test_validator \
+            .multisig_cpi_guard_revoke_cases(addresses)
+        final = cases[-1][5]
+        data = test_validator.memo_cpi_account_bytes(
+            addresses["mint"], addresses["multisig"],
+            final["amount"], None, final["delegated"],
+            [(11, final["guard"])])
+        self.assertEqual(len(data), 176)
+        self.assertEqual(data[165], 2)
+        self.assertEqual(
+            data[166:],
+            struct.pack("<HH", 11, 1) + b"\x01" + bytes(5))
+        self.assertEqual(data[72:108], bytes(36))
+        decoded = behavior.decode_account(data)
+        self.assertEqual(decoded["delegate"], None)
+        self.assertEqual(decoded["delegated_amount"], 0)
+        # The revoke builder forwards token program,
+        # source writable, authority, then the signer
+        # accounts, flags exactly as listed.
+        helper = addresses["helper"]
+        src = addresses["src"]
+        multisig = addresses["multisig"]
+        member = [(addresses["member_a"], True)]
+        ix = test_validator.cpi_helper_op_instruction(
+            helper, "revoke", src, addresses["mint"],
+            None, multisig, member)
+        token = chain.b58decode(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            ix[1],
+            [(token, False, False), (src, False, True),
+             (multisig, False, False),
+             (addresses["member_a"], True, False)])
+        self.assertEqual(ix[2], bytes([8]))
+
+    def _multisig_cpi_guard_revoke_leg(self):
+        addresses = self._multisig_cpi_guard_revoke_addresses()
+        cases = test_validator \
+            .multisig_cpi_guard_revoke_cases(addresses)
+        missing = "MissingRequiredSignature"
+        kinds = {
+            "cpi-helper-revoke-wrong-token-program":
+                "IncorrectProgramId",
+            "cpi-helper-revoke-trailing-byte":
+                "InvalidInstructionData",
+            "cpi-approve-from-locked-source": "Custom",
+            "cpi-revoke-from-locked-source-wrong-"
+            "authority": "Custom",
+            "cpi-approve-from-relocked-source": "Custom",
+        }
+        codes = {
+            "cpi-approve-from-locked-source": 45,
+            "cpi-revoke-from-locked-source-wrong-"
+            "authority": 4,
+            "cpi-approve-from-relocked-source": 45,
+        }
+        rows = []
+        for label, instruction, ok, _reason, signers, \
+                model in cases:
+            via = instruction[0] == addresses["helper"]
+            shape = label.startswith("cpi-helper-revoke-")
+            rows.append({
+                "label": label, "actual_ok": ok,
+                "error_kind": None if ok else kinds.get(
+                    label, missing),
+                "error_code": codes.get(label),
+                "via_cpi": via,
+                "cpi_max_depth":
+                    2 if via and not shape else 1,
+                "cpi_inner_program_ids":
+                    [behavior.TOKEN_2022_PROGRAM_ID]
+                    if via and not shape else [],
+                "signers": list(signers),
+                "unchanged": not ok,
+                "state_match": True,
+                "lamports_match": True,
+                "model": model})
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "helper_fixture":
+                "proof/cpi-helper-program/deploy/"
+                "meridian_cpi_helper.so",
+            "helper_elf_bytes": 25576,
+            "helper_elf_sha256":
+                test_validator.CGH_HELPER_ELF_SHA256,
+            "helper_pin_sha256":
+                test_validator.CGH_HELPER_ELF_SHA256,
+            "helper_fixture_matches_pin": True,
+            "helper_sbpf_version": 3,
+            "helper_program_id": "helper-id",
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": test_validator.MULTISIG_M,
+            "multisig_n": 3,
+            "members": ["m1", "m2", "m3"],
+            "multisig_account": "multisig-id",
+            "mint_len": behavior.MINT_LEN,
+            "account_len": test_validator.CGR_ACCOUNT_LEN,
+            "src_owner": "multisig-id",
+            "delegate_account": "delegate-id",
+            "cpi_guard_after": True,
+            "revoke_cpi_guard_blocked": False,
+            "cpi_guard_locked_error_codes": {"approve": 45},
+            "owner_mismatch_error_code": 4,
+            "refusal_amount":
+                test_validator.CGR_REFUSAL_AMOUNT,
+            "approved_amount":
+                test_validator.CGR_APPROVED_AMOUNT,
+            "second_approved_amount":
+                test_validator.CGR_SECOND_APPROVED_AMOUNT,
+            "third_approved_amount":
+                test_validator.CGR_THIRD_APPROVED_AMOUNT,
+            "fourth_approved_amount":
+                test_validator.CGR_FOURTH_APPROVED_AMOUNT,
+            "fifth_approved_amount":
+                test_validator.CGR_FIFTH_APPROVED_AMOUNT,
+            "src_amount_before":
+                test_validator.CGR_SRC_AMOUNT,
+            "src_amount_after": 1000000,
+            "supply_after": 1000000,
+            "delegated_amount_after": 0,
+            "src_tail_hex": "020b000100010000000000",
+            "cases": rows}
+
+    def test_multisig_cpi_guard_revoke_gate(self):
+        gate = test_validator \
+            ._multisig_cpi_guard_revoke_leg_ok
+        leg = self._multisig_cpi_guard_revoke_leg()
+        self.assertTrue(gate(leg))
+        self.assertFalse(gate({**leg, "all_agree": False}))
+        self.assertFalse(gate(
+            {**leg, "revoke_cpi_guard_blocked": True}))
+        self.assertFalse(gate(
+            {**leg, "delegated_amount_after": 1}))
+        self.assertFalse(gate(
+            {**leg, "cpi_guard_locked_error_codes":
+             {"approve": 42}}))
+        self.assertFalse(gate(
+            {**leg, "src_tail_hex":
+             "020b000100000000000000"}))
+
+    def test_multisig_cpi_guard_revoke_mutations(self):
+        gate = test_validator \
+            ._multisig_cpi_guard_revoke_leg_ok
+        leg = self._multisig_cpi_guard_revoke_leg()
+        labels = [c["label"] for c in leg["cases"]]
+        # A locked CPI approve landing, or a
+        # below-threshold or wrong-authority revoke
+        # landing, each fail.
+        for label in (
+                "cpi-approve-from-locked-source",
+                "cpi-approve-from-relocked-source",
+                "cpi-revoke-from-locked-source-one-member",
+                "cpi-revoke-from-locked-source-wrong-"
+                "authority",
+                "cpi-helper-revoke-trailing-byte"):
+            index = labels.index(label)
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None,
+                     "error_code": None}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ), label)
+        # The carve-out refusing -- locked, unlocked, or
+        # relocked -- each fail, as does the direct
+        # control refusing.
+        for label in (
+                "cpi-revoke-from-locked-source-two-members",
+                "cpi-revoke-by-delegate-from-locked-source",
+                "direct-revoke-while-locked",
+                "cpi-revoke-from-unlocked-source",
+                "cpi-revoke-from-relocked-source",
+                "cpi-revoke-with-no-delegate-from-locked-"
+                "source"):
+            index = labels.index(label)
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": False,
+                     "error_kind": "Custom",
+                     "error_code": 45}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ), label)
+        # The order pins: a below-threshold revoke
+        # reading as a guard refusal, the approve
+        # contrast reading as the threshold refusal, and
+        # a refusal that moved state each fail.
+        swaps = (
+            ("cpi-revoke-from-locked-source-one-member",
+             "Custom", 45),
+            ("cpi-approve-from-locked-source",
+             "MissingRequiredSignature", None),
+            ("cpi-revoke-from-locked-source-wrong-"
+             "authority", "MissingRequiredSignature", None))
+        for label, kind, code in swaps:
+            index = labels.index(label)
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "error_kind": kind,
+                     "error_code": code}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ), label)
+        index = labels.index(
+            "cpi-revoke-from-locked-source-one-member")
         self.assertFalse(gate(
             {**leg, "cases": [
                 {**case, "unchanged": False}

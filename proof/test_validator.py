@@ -1266,8 +1266,27 @@ land, re-locking refuses it again, and once unlocked
 the close authority and owner rotate through CPI with
 the former authorities refused. Exact modeled bytes,
 lamports, supply, and delegated amount after every
-case, rent destinations exact. Revoke through CPI and
-confidential operations are not exercised.
+case, rent destinations exact. Revoke through CPI is
+the leg after next; confidential operations are not
+exercised.
+
+Then the Token-2022 CPI-guard revoke leg, the iteration
+51 remainder: the helper also forwards Revoke (tag 8,
+discriminant 5, source, authority, signers), and one
+guard-locked 176-byte source under a 2-of-3 multisig,
+delegate approved directly under the lock first, pins
+that Revoke has no guard refusal code at all -- it
+lands through CPI under the lock at threshold, after
+disabling, and after re-locking, while approve through
+CPI beside it refuses Custom 45 and both refuse on the
+authority check below threshold, a wrong authority
+Custom 4, and the delegate itself revoking through
+CPI lands too. Direct Revoke lands
+under the lock as the control; the delegated amount is
+unchanged on every refusal and cleared exactly when a
+revoke lands, exact modeled bytes and lamports after
+every case. Permanent delegate and confidential
+operations are not exercised.
 
 Then the Token-2022 scaled-ui-amount multisig leg:
 the last plain extension with no coverage here, and
@@ -2247,6 +2266,7 @@ LEG_NAMES = (
     "token_2022_multisig_pausable_default_state",
     "token_2022_multisig_cpi_guard_helper",
     "token_2022_multisig_cpi_guard_ops",
+    "token_2022_multisig_cpi_guard_revoke",
     "token_2022_multisig_scaled_ui_amount",
     "address_lookup_table",
     "address_lookup_table_close_cap",
@@ -2364,6 +2384,8 @@ LEG_RESULT_VARS = {
         "multisig_cpi_guard_helper",
     "token_2022_multisig_cpi_guard_ops":
         "multisig_cpi_guard_ops",
+    "token_2022_multisig_cpi_guard_revoke":
+        "multisig_cpi_guard_revoke",
     "token_2022_multisig_scaled_ui_amount":
         "multisig_scaled_ui_amount",
     "address_lookup_table": "lookup_table",
@@ -26605,8 +26627,8 @@ CGH_CPI_GUARD_LOCKED_CODE = 42
 CGH_HELPER_FIXTURE = (HERE / "cpi-helper-program" / "deploy"
                       / "meridian_cpi_helper.so")
 CGH_HELPER_ELF_SHA256 = (
-    "eb4e7add1e1a46e9dde85b437faa07952711f50c0f642793fe3bf761"
-    "e08944bf")
+    "28bb2655cba8a1173787a685aa0e24b46a8faba12e700b9a4063d9e0f"
+    "0d1f5c6")
 
 
 def cpi_helper_transfer_instruction(
@@ -27389,9 +27411,9 @@ def _multisig_cpi_guard_helper_leg(url, payer):
 # bytes, lamports, supply, and delegated amount after
 # every case, refusals unchanged; rent destinations are
 # exact (the wallet and the owner multisig each collect
-# the closed accounts' rent). Revoke through CPI,
-# permanent delegate, and confidential operations are
-# not exercised.
+# the closed accounts' rent). Revoke through CPI is the
+# cpi_guard_revoke leg below; permanent delegate and
+# confidential operations are not exercised.
 CGO_ACCOUNT_LEN = 176
 CGO_APPROVE_AMOUNT = 1_000_000
 CGO_BURN_AMOUNT = 1_000_000
@@ -27426,28 +27448,31 @@ def cpi_helper_op_instruction(
         helper, op, src, mint, other, authority,
         signer_accounts, amount=0, authority_type=None,
         new_authority=None, authority_signer=False,
-        other_writable=False, tag=None):
-    """CPI-helper approve/burn/close/set-authority tuple.
-    Pure. op names the helper tag: approve 2,
-    approve_checked 3, burn 4, burn_checked 5, close 6,
-    set_authority 7 (tag overrides, for refusal shapes).
+        other_writable=False, tag=None, data_override=None,
+        token_program_id=behavior.TOKEN_2022_PROGRAM_ID):
+    """CPI-helper approve/burn/close/set-authority/
+    revoke tuple. Pure. op names the helper tag:
+    approve 2, approve_checked 3, burn 4, burn_checked
+    5, close 6, set_authority 7, revoke 8 (tag
+    overrides, for refusal shapes).
     Accounts are the token program, then the forwarded
     instruction's accounts in its own order: approve
     source, delegate (other), authority; approve_checked
     source, mint, delegate, authority; burn source,
     mint (writable: supply falls), authority; close
     account, rent destination (other, writable),
-    authority; set_authority account, authority; then
-    the multisig signer accounts [(pubkey, signer)].
-    Amount forms carry [tag, amount u64, decimals] like
-    the transfer tags; close carries the tag alone;
+    authority; set_authority and revoke account,
+    authority; then the multisig signer accounts
+    [(pubkey, signer)]. Amount forms carry [tag, amount
+    u64, decimals] like the transfer tags; close and
+    revoke carry the tag alone;
     set_authority carries [tag, authority_type, COption
     new authority]. The helper forwards the signer and
     writable flags exactly as listed here."""
     tags = {"approve": 2, "approve_checked": 3,
             "burn": 4, "burn_checked": 5, "close": 6,
-            "set_authority": 7}
-    token = (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            "set_authority": 7, "revoke": 8}
+    token = (chain.b58decode(token_program_id),
              False, False)
     signers = [(pubkey, signer, False)
                for pubkey, signer in signer_accounts]
@@ -27465,7 +27490,7 @@ def cpi_helper_op_instruction(
     elif op == "close":
         accounts = [token, (src, False, True),
                     (other, False, True), auth]
-    elif op == "set_authority":
+    elif op in ("set_authority", "revoke"):
         accounts = [token, (src, False, True), auth]
     else:
         raise ValueError(op)
@@ -27474,13 +27499,15 @@ def cpi_helper_op_instruction(
         data = (bytes([tag if tag is not None else tags[op]])
                 + struct.pack("<Q", amount)
                 + bytes([behavior.DECIMALS]))
-    elif op == "close":
+    elif op in ("close", "revoke"):
         data = bytes([tag if tag is not None else tags[op]])
     else:
         data = (bytes([tag if tag is not None else tags[op],
                        authority_type])
                 + (b"\x00" if new_authority is None
                    else b"\x01" + new_authority))
+    if data_override is not None:
+        data = data_override
     return (helper, accounts + signers, data)
 
 
@@ -28111,8 +28138,8 @@ def _multisig_cpi_guard_ops_leg(url, payer):
     the mint, the wallet, and every source are read
     back after every case and compared to the exact
     modeled state, refusals included. Revoke through
-    CPI and confidential operations are not exercised;
-    not an audit."""
+    CPI is the cpi_guard_revoke leg below; confidential
+    operations are not exercised; not an audit."""
     token_key = chain.b58decode(
         behavior.TOKEN_2022_PROGRAM_ID)
     system_key = chain.b58decode(SYSTEM_PROGRAM)
@@ -28363,9 +28390,9 @@ def _multisig_cpi_guard_ops_leg(url, payer):
                 "former authorities are refused. The "
                 "fee payer is a separate key and "
                 "signs no case as a member. Revoke "
-                "through CPI and confidential "
-                "operations are not exercised; not an "
-                "audit",
+                "through CPI is the cpi_guard_revoke "
+                "leg; confidential operations are not "
+                "exercised; not an audit",
         "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
         "helper_program_id": helper_kp.address,
         "helper_fixture":
@@ -28444,6 +28471,566 @@ def _multisig_cpi_guard_ops_leg(url, payer):
             final_model[role]["amount"]
             for role in CGO_SOURCES
             if not final_model[role]["closed"]))
+    return leg
+
+
+
+# --- Token-2022 CPI-guard revoke leg ------------------------------
+# The iteration 51 remainder: Revoke through CPI out of a
+# CPI-guard-locked account, which the ops leg above left
+# unexercised. The helper now also forwards Revoke (tag 8,
+# Token-2022 discriminant 5, accounts source, authority,
+# then the multisig signer accounts, tag alone as data),
+# checked against the SPL Token-2022 interface's
+# TokenInstruction enum order and Revoke account order
+# before encoding; signer and writable flags forwarded
+# exactly, the token program account still checked
+# against the canonical id, no arbitrary-CPI path.
+#
+# Shape: one 176-byte source owned by one 2-of-3 multisig
+# on an extension-free mint, guard-locked, with a delegate
+# approved directly under the lock first. The finding the
+# leg pins is that Revoke has no guard refusal code at
+# all: unlike approve beside it (Custom 45 at threshold,
+# authority and threshold checked first), the owner's
+# Revoke through CPI lands under the lock at threshold,
+# the same carve-out shape as a delegate's CPI burn and a
+# CPI close with rent to the owner in the ops leg --
+# granting a delegate through CPI is blocked, clearing
+# one is not. Below threshold the refusal is the
+# authority check alone (one member, a duplicate, a
+# member plus a nonmember, and the unsigned multisig
+# beside one member are MissingRequiredSignature), a
+# wrong authority is Custom 4, and the delegate itself
+# revoking through CPI lands under the lock too. The
+# delegated amount is unchanged on every refusal and
+# cleared exactly when a revoke lands,
+# the delegate slot zeroed as Token-2022 leaves it.
+# Direct Revoke lands under the lock as the control;
+# disabling the guard at threshold lets the CPI revoke
+# land, and re-locking does not refuse it again -- it
+# lands again, and once more with no delegate approved.
+# The helper's own refusals for the new tag (a token
+# program account that is not Token-2022, trailing data)
+# are sampled first. Exact modeled bytes and lamports
+# after every case, refusals unchanged. Permanent
+# delegate and confidential operations are not exercised.
+CGR_ACCOUNT_LEN = 176
+CGR_SRC_AMOUNT = 1_000_000
+CGR_APPROVED_AMOUNT = 400_000
+CGR_SECOND_APPROVED_AMOUNT = 300_001
+CGR_THIRD_APPROVED_AMOUNT = 200_003
+CGR_FOURTH_APPROVED_AMOUNT = 100_007
+CGR_FIFTH_APPROVED_AMOUNT = 50_009
+CGR_REFUSAL_AMOUNT = 111_111
+# Approve beside revoke refuses Custom 45 under the lock
+# (the ops leg); revoke itself has no guard code.
+CGR_APPROVE_LOCKED_CODE = 45
+CGR_OWNER_MISMATCH_CODE = 4
+
+
+def multisig_cpi_guard_revoke_cases(addresses):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries member_a..c,
+    mallory, delegate, multisig, mint, src, and helper
+    (the deployed CPI helper's program id bytes). The
+    multisig is already initialized 2-of-3 and owns the
+    176-byte source; no guard is enabled and no delegate
+    approved before the first case. Model is the exact
+    state after the case: supply, source amount, which
+    key holds the delegate field, the delegated amount,
+    and the guard flag (None before its first enable).
+    Each refusal differs from a succeeding instruction
+    in one respect -- the lock, the threshold, the
+    signer set, the authority, or the helper's shape --
+    so the refusal is attributable to that one
+    difference."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig = addresses["multisig"]
+    mint, src = addresses["mint"], addresses["src"]
+    mallory = addresses["mallory"]
+    delegate = addresses["delegate"]
+    helper = addresses["helper"]
+    token_2022 = behavior.TOKEN_2022_PROGRAM_ID
+    model = {"supply": CGR_SRC_AMOUNT,
+             "amount": CGR_SRC_AMOUNT,
+             "delegate": None, "delegated": 0,
+             "guard": None}
+    rows = []
+
+    def add(label, instruction, expect_ok, reason, signers,
+            **updates):
+        nonlocal model
+        model = {**model, **updates}
+        rows.append((label, instruction, expect_ok, reason,
+                     signers, model))
+
+    def guard(signer_accounts, enable=True):
+        return cpi_guard_instruction(
+            src, multisig, signer_accounts, enable)
+
+    def cpi_revoke(authority, signer_accounts, **kwargs):
+        return cpi_helper_op_instruction(
+            helper, "revoke", src, mint, None, authority,
+            signer_accounts, **kwargs)
+
+    def approve(amount, signer_accounts):
+        return multisig_approve_instruction(
+            src, delegate, multisig, amount, token_2022,
+            signer_accounts=signer_accounts,
+            owner_signer=False)
+
+    two = [(a, True), (b, True)]
+    two_names = ("member_a", "member_b")
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    unsigned = ("the unsigned multisig account listed "
+                "beside one member is not its own member "
+                "and does not count toward the threshold")
+    cleared = {"delegate": None, "delegated": 0}
+
+    # The helper's own shape refusals for the new tag
+    # come first, so a later refusal is the token
+    # program's, not the helper's.
+    add("cpi-helper-revoke-wrong-token-program",
+        cpi_revoke(multisig, two,
+                   token_program_id=behavior.TOKEN_PROGRAM_ID),
+        False, "the helper forwards only to the canonical "
+               "Token-2022 program id", two_names)
+    add("cpi-helper-revoke-trailing-byte",
+        cpi_revoke(multisig, two, data_override=bytes([8, 0])),
+        False, "the revoke tag carries no trailing data",
+        two_names)
+    # Locking the source takes the threshold.
+    add("enable-guard-one-member",
+        guard([(a, True)]), False, threshold, ("member_a",))
+    add("enable-guard-duplicate-member",
+        guard([(a, True), (a, True)]),
+        False, duplicate, ("member_a",))
+    add("enable-guard-member-and-nonmember",
+        guard([(a, True), (mallory, True)]),
+        False, nonmember, ("member_a", "mallory"))
+    add("enable-guard-unsigned-multisig-beside-one-member",
+        guard([(multisig, False), (a, True)]),
+        False, unsigned, ("member_a",))
+    add("enable-guard-two-members",
+        guard(two), True, None, two_names, guard=True)
+    # Approve the delegate directly under the lock first,
+    # then the contrast: approving through CPI refuses on
+    # the guard at threshold and on the authority check
+    # below it, while revoking through CPI below
+    # threshold refuses on the authority check alone and
+    # at threshold lands -- revoke has no guard code.
+    add("direct-approve-delegate-while-locked",
+        approve(CGR_APPROVED_AMOUNT, two),
+        True, None, two_names,
+        delegate="delegate", delegated=CGR_APPROVED_AMOUNT)
+    locked_approve = ("the source is CPI-guard locked; "
+                      "approving a delegate through CPI "
+                      "is refused")
+    add("cpi-approve-from-locked-source",
+        cpi_helper_op_instruction(
+            helper, "approve", src, mint, delegate,
+            multisig, two, amount=CGR_REFUSAL_AMOUNT),
+        False, locked_approve, two_names)
+    add("cpi-approve-from-locked-source-one-member",
+        cpi_helper_op_instruction(
+            helper, "approve", src, mint, delegate,
+            multisig, [(a, True)],
+            amount=CGR_REFUSAL_AMOUNT),
+        False, locked_approve + "; one member is also "
+               "below the threshold", ("member_a",))
+    not_blocked = ("revoke is not guard-blocked, so the "
+                   "refusal is the authority check alone: ")
+    add("cpi-revoke-from-locked-source-one-member",
+        cpi_revoke(multisig, [(a, True)]),
+        False, not_blocked + threshold, ("member_a",))
+    add("cpi-revoke-from-locked-source-duplicate-member",
+        cpi_revoke(multisig, [(a, True), (a, True)]),
+        False, not_blocked + duplicate, ("member_a",))
+    add("cpi-revoke-from-locked-source-member-and-"
+        "nonmember",
+        cpi_revoke(multisig, [(a, True), (mallory, True)]),
+        False, not_blocked + nonmember,
+        ("member_a", "mallory"))
+    add("cpi-revoke-from-locked-source-unsigned-"
+        "multisig-beside-one-member",
+        cpi_revoke(multisig, [(multisig, False), (a, True)]),
+        False, not_blocked + unsigned, ("member_a",))
+    add("cpi-revoke-from-locked-source-wrong-authority",
+        cpi_revoke(mallory, [], authority_signer=True),
+        False, "the authority is not the owner",
+        ("mallory",))
+    add("cpi-revoke-from-locked-source-two-members",
+        cpi_revoke(multisig, two),
+        True, None, two_names, **cleared)
+    # The delegate itself revoking through CPI lands
+    # under the lock too, after a fresh direct approve.
+    add("direct-approve-delegate-again-while-locked",
+        approve(CGR_SECOND_APPROVED_AMOUNT, two),
+        True, None, two_names,
+        delegate="delegate",
+        delegated=CGR_SECOND_APPROVED_AMOUNT)
+    add("cpi-revoke-by-delegate-from-locked-source",
+        cpi_revoke(delegate, [], authority_signer=True),
+        True, None, ("delegate",), **cleared)
+    # Direct Revoke lands under the lock as the control,
+    # after a fresh direct approve.
+    add("direct-approve-delegate-third-while-locked",
+        approve(CGR_THIRD_APPROVED_AMOUNT,
+                [(a, True), (c, True)]),
+        True, None, ("member_a", "member_c"),
+        delegate="delegate",
+        delegated=CGR_THIRD_APPROVED_AMOUNT)
+    add("direct-revoke-while-locked",
+        multisig_revoke_instruction(
+            src, multisig, token_2022,
+            signer_accounts=[(b, True), (c, True)],
+            owner_signer=False),
+        True, None, ("member_b", "member_c"), **cleared)
+    # Disabling takes the threshold; then the CPI revoke
+    # lands unlocked, and re-locking does not refuse it
+    # again.
+    add("direct-approve-delegate-fourth-while-locked",
+        approve(CGR_FOURTH_APPROVED_AMOUNT, two),
+        True, None, two_names,
+        delegate="delegate",
+        delegated=CGR_FOURTH_APPROVED_AMOUNT)
+    add("disable-guard-one-member",
+        guard([(b, True)], enable=False),
+        False, threshold, ("member_b",))
+    add("disable-guard-duplicate-member",
+        guard([(b, True), (b, True)], enable=False),
+        False, duplicate, ("member_b",))
+    add("disable-guard-member-and-nonmember",
+        guard([(b, True), (mallory, True)], enable=False),
+        False, nonmember, ("member_b", "mallory"))
+    add("disable-guard-unsigned-multisig-beside-one-member",
+        guard([(multisig, False), (b, True)], enable=False),
+        False, unsigned, ("member_b",))
+    add("disable-guard-two-members",
+        guard([(b, True), (c, True)], enable=False),
+        True, None, ("member_b", "member_c"), guard=False)
+    add("cpi-revoke-from-unlocked-source",
+        cpi_revoke(multisig, two),
+        True, None, two_names, **cleared)
+    add("direct-approve-delegate-unlocked",
+        approve(CGR_FIFTH_APPROVED_AMOUNT, two),
+        True, None, two_names,
+        delegate="delegate",
+        delegated=CGR_FIFTH_APPROVED_AMOUNT)
+    add("enable-guard-again-two-members",
+        guard([(a, True), (c, True)]),
+        True, None, ("member_a", "member_c"), guard=True)
+    add("cpi-revoke-from-relocked-source",
+        cpi_revoke(multisig, [(a, True), (c, True)]),
+        True, None, ("member_a", "member_c"), **cleared)
+    add("cpi-revoke-with-no-delegate-from-locked-source",
+        cpi_revoke(multisig, [(b, True), (c, True)]),
+        True, None, ("member_b", "member_c"))
+    # The contrast once more at the end: approve through
+    # CPI still refuses on the guard, so the revoke
+    # landings above are the carve-out, not a lost lock.
+    add("cpi-approve-from-relocked-source",
+        cpi_helper_op_instruction(
+            helper, "approve", src, mint, delegate,
+            multisig, [(b, True), (c, True)],
+            amount=CGR_REFUSAL_AMOUNT),
+        False, locked_approve, ("member_b", "member_c"))
+    return rows
+
+
+def _multisig_cpi_guard_revoke_leg(url, payer):
+    """CPI-guard revoke leg on the validator.
+
+    Setup deploys the checked-in CPI helper ELF (sha256
+    pinned, re-asserted by fixture_pin_mismatches
+    before the validator boots) through the upgradeable
+    loader under a throwaway key, then creates the
+    355-byte multisig, the extension-free mint (the
+    validator payer is mint authority, no freeze
+    authority), and the 176-byte multisig-owned source,
+    and mints the modeled balance. The
+    multisig_cpi_guard_revoke_cases sequence then runs
+    as signed transactions with the validator payer as
+    fee payer only; bytes and lamports of the multisig,
+    mint, and source are read back after every case and
+    compared to the exact modeled state, refusals
+    included, and each case records whether it went
+    through the helper and the CPI depth the transaction
+    logs show. Permanent delegate and confidential
+    operations are not exercised; not an audit."""
+    token_key = chain.b58decode(
+        behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-cpi-guard-revoke-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    mallory = throwaway("mallory")
+    delegate = throwaway("delegate")
+    helper_kp = throwaway("helper-program")
+    account_kps = {
+        role: throwaway(role)
+        for role in ("multisig", "mint", "src")}
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    helper_elf = CGH_HELPER_FIXTURE.read_bytes()
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    for step in deploy_program(url, payer, helper_kp,
+                               helper_elf):
+        setup.append({"step": "deploy-helper-"
+                              + step["step"],
+                      "sig": step.get("sig"),
+                      "err": step.get("err")})
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              "src": CGR_ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True),
+             (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, payer.pubkey, None,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-src", [payer], [
+        initialize_account3_instruction(
+            src, mint, multisig,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("mint-src-amount", [payer], [(
+        token_key,
+        [(mint, False, True), (src, False, True),
+         (payer.pubkey, True, False)],
+        bytes([7]) + struct.pack("<Q", CGR_SRC_AMOUNT))])
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": model["supply"],
+                "mint_authority": payer.pubkey,
+                "freeze_authority": None}),
+            "src": memo_cpi_account_bytes(
+                mint, multisig, model["amount"],
+                delegate.pubkey
+                if model["delegate"] else None,
+                model["delegated"],
+                [(11, model["guard"])]
+                if model["guard"] is not None else []),
+        }
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "mallory": mallory.pubkey,
+        "delegate": delegate.pubkey,
+        "helper": helper_kp.pubkey,
+        **{role: kp.pubkey for role, kp in
+           member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "delegate": delegate}
+    cases = multisig_cpi_guard_revoke_cases(addresses)
+    pre_model = cases[0][5]
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (rents[role], modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        evidence = _tx_evidence(url, sig)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "via_cpi": instruction[0] == helper_kp.pubkey,
+            "cpi_max_depth":
+                evidence["cpi"]["max_depth"],
+            "cpi_inner_program_ids":
+                evidence["cpi"]["inner_program_ids"],
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "error_code": instruction_error_code(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == rents[role]
+                for role in watched),
+            "model": model,
+            "evidence": evidence,
+        })
+        previous = after
+        final_model = model
+    final = previous
+    src_decoded = memo_cpi_decode(final["src"][1]) or {}
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at "
+                "its canonical id, as in the token "
+                "legs; the caller is the checked-in "
+                "CPI helper (proof/cpi-helper-program, "
+                "sha256 pinned and re-asserted before "
+                "deploy), deployed through the "
+                "upgradeable loader under a throwaway "
+                "key on this local validator and "
+                "nowhere else, forwarding one named "
+                "Token-2022 instruction per tag "
+                "(revoke here, approve for the "
+                "contrast) with signer and writable "
+                "flags as granted and the token "
+                "program account checked against the "
+                "canonical id. One 176-byte source "
+                "owned by one 2-of-3 multisig carries "
+                "the CpiGuard tail (type 11) and is "
+                "guard-locked with a delegate approved "
+                "directly under the lock. Revoke "
+                "through CPI has no guard refusal "
+                "code: it lands under the lock at "
+                "threshold, after disabling, and "
+                "after re-locking, and with no "
+                "delegate approved, while approve "
+                "through CPI beside it refuses "
+                "Custom 45 at threshold and both "
+                "refuse on the authority check below "
+                "threshold (MissingRequiredSignature), "
+                "a wrong authority is Custom 4, and "
+                "the delegate itself revoking through "
+                "CPI lands under the lock too. "
+                "Direct Revoke lands under the lock; "
+                "the delegated amount is unchanged on "
+                "every refusal and cleared exactly "
+                "when a revoke lands. The fee payer "
+                "is a separate key and signs no case "
+                "as a member. Permanent delegate and "
+                "confidential operations are not "
+                "exercised; not an audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "helper_program_id": helper_kp.address,
+        "helper_fixture":
+            "proof/cpi-helper-program/deploy/"
+            "meridian_cpi_helper.so",
+        "helper_elf_bytes": len(helper_elf),
+        "helper_elf_sha256":
+            hashlib.sha256(helper_elf).hexdigest(),
+        "helper_pin_sha256": CGH_HELPER_ELF_SHA256,
+        "helper_fixture_matches_pin":
+            hashlib.sha256(helper_elf).hexdigest()
+            == CGH_HELPER_ELF_SHA256,
+        "helper_sbpf_version":
+            helper_elf[0x30] if len(helper_elf) > 0x30
+            else None,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "mint_len": behavior.MINT_LEN,
+        "account_len": CGR_ACCOUNT_LEN,
+        "src": chain.b58encode(src),
+        "src_owner": chain.b58encode(multisig),
+        "delegate_account": chain.b58encode(delegate.pubkey),
+        "cpi_guard_after": src_decoded.get(11),
+        "revoke_cpi_guard_blocked": False,
+        "cpi_guard_locked_error_codes": {
+            "approve": CGR_APPROVE_LOCKED_CODE},
+        "owner_mismatch_error_code":
+            CGR_OWNER_MISMATCH_CODE,
+        "refusal_amount": CGR_REFUSAL_AMOUNT,
+        "approved_amount": CGR_APPROVED_AMOUNT,
+        "second_approved_amount":
+            CGR_SECOND_APPROVED_AMOUNT,
+        "third_approved_amount":
+            CGR_THIRD_APPROVED_AMOUNT,
+        "fourth_approved_amount":
+            CGR_FOURTH_APPROVED_AMOUNT,
+        "fifth_approved_amount":
+            CGR_FIFTH_APPROVED_AMOUNT,
+        "src_amount_before": CGR_SRC_AMOUNT,
+        "src_amount_after": final_model["amount"],
+        "supply_after": final_model["supply"],
+        "delegated_amount_after": final_model["delegated"],
+        "src_tail_hex": (final["src"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(
+            final["mint"][1]),
+        "src_decoded": behavior.decode_account(
+            final["src"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and leg["helper_fixture_matches_pin"]
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values())
+        and final_model["guard"] is True
+        and final_model["delegate"] is None
+        and final_model["delegated"] == 0
+        and final_model["supply"] == final_model["amount"])
     return leg
 
 
@@ -35257,6 +35844,12 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 multisig_cpi_guard_ops = \
                     _multisig_cpi_guard_ops_leg(url, payer)
                 multisig_cpi_guard_ops["preload"] = preload
+            if "token_2022_multisig_cpi_guard_revoke" \
+                    in selected:
+                multisig_cpi_guard_revoke = \
+                    _multisig_cpi_guard_revoke_leg(url, payer)
+                multisig_cpi_guard_revoke["preload"] = \
+                    preload
             if "token_2022_multisig_scaled_ui_amount" \
                     in selected:
                 multisig_scaled_ui_amount = \
@@ -43137,7 +43730,7 @@ def _multisig_cpi_guard_helper_leg_ok(leg):
         and leg.get("helper_fixture")
             == "proof/cpi-helper-program/deploy/"
                "meridian_cpi_helper.so"
-        and leg.get("helper_elf_bytes") == 25568
+        and leg.get("helper_elf_bytes") == 25576
         and leg.get("helper_elf_sha256")
             == CGH_HELPER_ELF_SHA256
         and leg.get("helper_pin_sha256")
@@ -43359,7 +43952,7 @@ def _multisig_cpi_guard_ops_leg_ok(leg):
         and leg.get("helper_fixture")
             == "proof/cpi-helper-program/deploy/"
                "meridian_cpi_helper.so"
-        and leg.get("helper_elf_bytes") == 25568
+        and leg.get("helper_elf_bytes") == 25576
         and leg.get("helper_elf_sha256")
             == CGH_HELPER_ELF_SHA256
         and leg.get("helper_pin_sha256")
@@ -43589,6 +44182,176 @@ def _multisig_cpi_guard_ops_leg_ok(leg):
             ['member_a', 'member_b'], ['member_a', 'member_b'],
             ['member_a', 'member_b'], ['new_owner'], ['new_owner'],
             ['new_owner'], ['new_owner'], ['new_owner'],])
+
+def _multisig_cpi_guard_revoke_leg_ok(leg):
+    """Main-gate shape for the CPI-guard revoke leg.
+    Pure. The caller is the checked-in CPI helper
+    (sha256 pinned, sBPF v3) forwarding Revoke (tag 8)
+    and, for the contrast, Approve (tag 2); one
+    176-byte source owned by one 2-of-3 multisig
+    carries the CpiGuard tail (type 11). The helper
+    refuses a token program account that is not
+    Token-2022 (IncorrectProgramId) and trailing data
+    on the revoke tag (InvalidInstructionData) before
+    any CPI. Enabling and disabling refuse one member,
+    a duplicate, a member plus a nonmember, and the
+    unsigned multisig beside one member
+    (MissingRequiredSignature), then land at
+    threshold. Revoke has no guard refusal code: with
+    a delegate approved directly under the lock, the
+    owner's Revoke through CPI lands under the lock at
+    threshold, after disabling, and after re-locking,
+    and with no delegate approved, while approve
+    through CPI beside it refuses Custom 45 at
+    threshold and both refuse on the authority check
+    below threshold; a wrong authority and the
+    delegate itself as authority are Custom 4. Direct
+    Revoke lands under the lock; the delegated amount
+    is unchanged on every refusal and cleared exactly
+    when a revoke lands, ending locked with no
+    delegate."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    missing = "MissingRequiredSignature"
+    final_model = (cases[-1].get("model") or {}) if cases \
+        else {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("helper_fixture")
+            == "proof/cpi-helper-program/deploy/"
+               "meridian_cpi_helper.so"
+        and leg.get("helper_elf_bytes") == 25576
+        and leg.get("helper_elf_sha256")
+            == CGH_HELPER_ELF_SHA256
+        and leg.get("helper_pin_sha256")
+            == CGH_HELPER_ELF_SHA256
+        and leg.get("helper_fixture_matches_pin") is True
+        and leg.get("helper_sbpf_version") == 3
+        and leg.get("helper_program_id")
+        and leg.get("helper_program_id")
+            not in members
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len") == behavior.MINT_LEN
+        and leg.get("account_len") == CGR_ACCOUNT_LEN
+        and leg.get("src_owner")
+            == leg.get("multisig_account")
+        and leg.get("delegate_account") not in members
+        and leg.get("cpi_guard_after") is True
+        and leg.get("revoke_cpi_guard_blocked") is False
+        and leg.get("cpi_guard_locked_error_codes")
+            == {"approve": CGR_APPROVE_LOCKED_CODE}
+        and leg.get("owner_mismatch_error_code")
+            == CGR_OWNER_MISMATCH_CODE
+        and leg.get("refusal_amount")
+            == CGR_REFUSAL_AMOUNT
+        and leg.get("approved_amount")
+            == CGR_APPROVED_AMOUNT
+        and leg.get("second_approved_amount")
+            == CGR_SECOND_APPROVED_AMOUNT
+        and leg.get("third_approved_amount")
+            == CGR_THIRD_APPROVED_AMOUNT
+        and leg.get("fourth_approved_amount")
+            == CGR_FOURTH_APPROVED_AMOUNT
+        and leg.get("fifth_approved_amount")
+            == CGR_FIFTH_APPROVED_AMOUNT
+        and leg.get("src_amount_before") == CGR_SRC_AMOUNT
+        and leg.get("src_amount_after") == 1000000
+        and leg.get("supply_after") == 1000000
+        and leg.get("delegated_amount_after") == 0
+        and leg.get("src_tail_hex")
+            == "020b000100010000000000"
+        and final_model.get("guard") is True
+        and final_model.get("delegate") is None
+        and final_model.get("delegated") == 0
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all(c.get("cpi_inner_program_ids")
+                == [behavior.TOKEN_2022_PROGRAM_ID]
+                for c in cases
+                if c.get("cpi_max_depth") == 2)
+        and [c.get("label") for c in cases] == ['cpi-helper-revoke-wrong-token-program',
+            'cpi-helper-revoke-trailing-byte', 'enable-guard-one-member',
+            'enable-guard-duplicate-member',
+            'enable-guard-member-and-nonmember',
+            'enable-guard-unsigned-multisig-beside-one-member',
+            'enable-guard-two-members',
+            'direct-approve-delegate-while-locked',
+            'cpi-approve-from-locked-source',
+            'cpi-approve-from-locked-source-one-member',
+            'cpi-revoke-from-locked-source-one-member',
+            'cpi-revoke-from-locked-source-duplicate-member',
+            'cpi-revoke-from-locked-source-member-and-nonmember',
+            'cpi-revoke-from-locked-source-unsigned-multisig-beside-one-member',
+            'cpi-revoke-from-locked-source-wrong-authority',
+            'cpi-revoke-from-locked-source-two-members',
+            'direct-approve-delegate-again-while-locked',
+            'cpi-revoke-by-delegate-from-locked-source',
+            'direct-approve-delegate-third-while-locked',
+            'direct-revoke-while-locked',
+            'direct-approve-delegate-fourth-while-locked',
+            'disable-guard-one-member', 'disable-guard-duplicate-member',
+            'disable-guard-member-and-nonmember',
+            'disable-guard-unsigned-multisig-beside-one-member',
+            'disable-guard-two-members',
+            'cpi-revoke-from-unlocked-source',
+            'direct-approve-delegate-unlocked',
+            'enable-guard-again-two-members',
+            'cpi-revoke-from-relocked-source',
+            'cpi-revoke-with-no-delegate-from-locked-source',
+            'cpi-approve-from-relocked-source']
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, False, False, False, True, True, False,
+            False, False, False, False, False, False, True, True, True,
+            True, True, True, False, False, False, False, True, True,
+            True, True, True, True, False]
+        and [c.get("error_kind") for c in cases] == [
+            'IncorrectProgramId', 'InvalidInstructionData',
+            missing, missing,
+            missing, missing, None,
+            None, 'Custom', missing,
+            missing, missing,
+            missing, missing,
+            'Custom', None, None, None, None, None, None,
+            missing, missing,
+            missing, missing, None,
+            None, None, None, None, None, 'Custom']
+        and [c.get("error_code") for c in cases] == [
+            None, None, None, None, None, None, None, None, 45, None,
+            None, None, None, None, 4, None, None, None, None, None, None,
+            None, None, None, None, None, None, None, None, None, None,
+            45]
+        and [c.get("via_cpi") for c in cases] == [
+            True, True, False, False, False, False, False, False, True,
+            True, True, True, True, True, True, True, False, True, False,
+            False, False, False, False, False, False, False, True, False,
+            False, True, True, True]
+        and [c.get("cpi_max_depth") for c in cases] == [
+            1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 1, 1,
+            1, 1, 1, 1, 1, 1, 2, 1, 1, 2, 2, 2]
+        and [c.get("signers") for c in cases] == [
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a'], ['member_a'], ['member_a', 'mallory'],
+            ['member_a'], ['member_a', 'member_b'], ['member_a',
+            'member_b'], ['member_a', 'member_b'], ['member_a'],
+            ['member_a'], ['member_a'], ['member_a', 'mallory'],
+            ['member_a'], ['mallory'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['delegate'], ['member_a',
+            'member_c'], ['member_b', 'member_c'], ['member_a',
+            'member_b'], ['member_b'], ['member_b'], ['member_b',
+            'mallory'], ['member_b'], ['member_b', 'member_c'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a', 'member_c'], ['member_a', 'member_c'],
+            ['member_b', 'member_c'], ['member_b', 'member_c']])
+
 
 def _lifecycle_ok(out):
     """Main-gate shape for the lifecycle core. Pure."""
@@ -43920,6 +44683,11 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_cpi_guard_ops") or {}),
+        "token_2022_multisig_cpi_guard_revoke":
+            lambda: _multisig_cpi_guard_revoke_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_cpi_guard_revoke") or {}),
         "token_2022_multisig_scaled_ui_amount":
             lambda: _multisig_scaled_ui_amount_leg_ok(
                 out.get(

@@ -31,10 +31,11 @@
 //!
 //! Discriminants and account orders are the SPL
 //! Token-2022 interface's `TokenInstruction` enum
-//! order (Transfer 3, Approve 4, SetAuthority 6,
-//! Burn 8, CloseAccount 9, TransferChecked 12,
-//! ApproveChecked 13, BurnChecked 15), checked against
-//! that source before encoding.
+//! order (Transfer 3, Approve 4, Revoke 5,
+//! SetAuthority 6, Burn 8, CloseAccount 9,
+//! TransferChecked 12, ApproveChecked 13,
+//! BurnChecked 15), checked against that source
+//! before encoding.
 //!
 //! Instructions (first byte is the tag):
 //!   0 = TransferChecked CPI { amount: u64, decimals: u8 }
@@ -53,6 +54,7 @@
 //!       owner) or 3 (close account); the COption is a
 //!       one-byte tag, 0 alone or 1 plus the 32-byte
 //!       pubkey, exactly as Token-2022 encodes it.
+//!   8 = Revoke CPI          { }
 //!
 //! Accounts, every tag: 0 is the Token-2022 program
 //! (readonly; key checked against the canonical id).
@@ -65,7 +67,7 @@
 //!   tags 4, 5: source, mint, authority, signers..
 //!   tag 6: account, rent destination, authority,
 //!     signers..
-//!   tag 7: account, authority, signers..
+//!   tags 7, 8: account, authority, signers..
 //! Authority is the owner, delegate, close authority,
 //! or multisig account, its signer flag forwarded as
 //! passed; signers are the multisig member accounts.
@@ -150,12 +152,16 @@ pub fn process_instruction(
             // mint, authority.
             (data, if matches!(tag, 2 | 4 | 5) { 3 } else { 4 })
         }
-        6 => {
+        6 | 8 => {
             if !rest.is_empty() {
                 return Err(
                     ProgramError::InvalidInstructionData);
             }
-            (vec![9], 3) // CloseAccount
+            if *tag == 6 {
+                (vec![9], 3) // CloseAccount
+            } else {
+                (vec![5], 2) // Revoke
+            }
         }
         7 => {
             // SetAuthority, account authorities only:
