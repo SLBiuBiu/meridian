@@ -1073,6 +1073,40 @@ account's bytes and lamports unchanged, exact
 modeled bytes after every case. Other extensions
 are not exercised.
 
+Then the Token-2022 CPI-guard outgoing CPI leg: the
+memo/CPI-guard and freeze/close legs left outgoing CPI
+blocking unexercised because no pinned program CPIs a
+transfer out of a guard-enabled account whose owner can
+sign the enable. This leg builds the caller:
+proof/cpi-helper-program, a minimal original sBPF
+program forwarding one Token-2022 transfer (checked or
+plain) as a CPI with signer and writable flags as
+granted and the token program account checked against
+the canonical id, its ELF checked in beside the source
+with the sha256 pinned and re-asserted before the leg
+deploys it through the upgradeable loader under a
+throwaway key on the local validator. One 2-of-3
+multisig owns the 176-byte source and destination
+carrying the CpiGuard tail, and a 165-byte holder
+account is the CPI-in source. A CPI transfer out lands
+before the lock and after disabling and refuses while
+locked -- checked and plain, at threshold and below
+it (Custom 42, ahead of the threshold check) -- while
+direct transfer, approve, and delegate transfer land
+under the lock, an approved delegate's CPI transfer
+out lands too, and a CPI
+transfer into the locked destination lands, because
+the lock guards the source. Enabling and disabling
+refuse one member, a duplicate, a member plus a
+nonmember, and the unsigned multisig beside one
+member; the helper's own refusals (a token program
+account that is not Token-2022, an unknown tag) pin
+its narrowness. Every refusal leaves every watched
+account's bytes and lamports unchanged, exact modeled
+bytes after every case. CPI approve, burn, close, and
+set-authority out of a locked account are not
+exercised: the helper forwards transfers only.
+
 Then the lookup-table close/cap leg, against the same
 pinned Address Lookup Table bytes: a second table is
 extended in 30-address batches (the largest batch a
@@ -1999,6 +2033,7 @@ LEG_NAMES = (
     "token_multisig_clear_freeze_close",
     "token_2022_multisig_clear_freeze_close",
     "token_2022_multisig_pausable",
+    "token_2022_multisig_cpi_guard_helper",
     "address_lookup_table",
     "address_lookup_table_close_cap",
     "v0_lookup_table",
@@ -2103,6 +2138,8 @@ LEG_RESULT_VARS = {
     "token_2022_multisig_clear_freeze_close":
         "multisig_clear_freeze_close_2022",
     "token_2022_multisig_pausable": "multisig_pausable",
+    "token_2022_multisig_cpi_guard_helper":
+        "multisig_cpi_guard_helper",
     "address_lookup_table": "lookup_table",
     "address_lookup_table_close_cap":
         "lookup_table_close_cap",
@@ -2158,6 +2195,17 @@ def fixture_pin_mismatches():
     deployed bytes. Empty list means every fixture may be
     preloaded; run() refuses to boot otherwise."""
     mismatches = []
+    # The CPI helper ELF is deployed, not preloaded, but
+    # it is checked in and pinned the same way: a swapped
+    # helper fails here instead of executing.
+    helper_elf = CGH_HELPER_FIXTURE.read_bytes()
+    helper_sha = hashlib.sha256(helper_elf).hexdigest()
+    if helper_sha != CGH_HELPER_ELF_SHA256:
+        mismatches.append({"label": "cpi-helper",
+                           "fixture": str(CGH_HELPER_FIXTURE),
+                           "sha256": helper_sha,
+                           "pin_sha256":
+                               CGH_HELPER_ELF_SHA256})
     for label, _pid, fixture, pin in PRELOADED_PROGRAMS:
         elf = fixture.read_bytes()
         sha = hashlib.sha256(elf).hexdigest()
@@ -22987,6 +23035,813 @@ def _multisig_pausable_leg(url, payer):
     return leg
 
 
+# --- Token-2022 CPI-guard outgoing CPI leg ------------------------
+# The memo/CPI-guard and freeze/close legs left outgoing
+# CPI blocking unexercised for a harness reason: no
+# pinned program CPIs a transfer out of a guard-enabled
+# account whose owner can sign the enable (RecoverNested's
+# source and destination are 170-byte ATAs, the nested
+# source owned by a PDA no key signs for). This leg
+# removes that limit with a caller built for the purpose:
+# proof/cpi-helper-program, a minimal original sBPF
+# program whose only job is forwarding one Token-2022
+# transfer (checked or plain) as a CPI, signer and
+# writable flags passed through exactly as the calling
+# transaction granted them, the token program account
+# checked against the canonical Token-2022 id so the
+# helper cannot be pointed elsewhere. The ELF is checked
+# in beside its source, its sha256 pinned below and
+# re-asserted before deploy (fixture_pin_mismatches),
+# and the leg deploys it through the upgradeable loader
+# under a throwaway key on the local validator, the
+# same deploy path the lifecycle leg uses for the
+# settlement ELF; no network fetch, no mainnet, and the
+# helper holds no authority of its own, so the pinned
+# Token-2022 bytes still validate owner, delegate, and
+# multisig threshold exactly as for a direct transfer.
+# The one thing that changes is the call depth, which
+# is what the guard reads.
+#
+# Shape: a 176-byte source and a 176-byte destination,
+# both owned by one 2-of-3 multisig on an
+# extension-free mint, plus a 165-byte holder account
+# as the CPI-in source. A CPI transfer out lands before
+# the lock and after it is disabled, and is refused
+# while locked -- checked and plain, at threshold and
+# below it (Custom 42, the guard refusal, ahead of
+# the threshold check) -- while the same transfers
+# sent directly land under the lock, and an approved
+# delegate's CPI transfer out lands too: the lock
+# refuses the owner through CPI, not a delegate. Enabling and
+# disabling refuse one member, a duplicate, a member
+# plus a nonmember, and the unsigned multisig beside
+# one member; a CPI transfer into the guard-locked
+# destination lands, because the lock guards the
+# source. The helper's own refusals (a token program
+# account that is not Token-2022, an unknown tag) are
+# sampled so its narrowness is pinned, not assumed.
+# Every refusal leaves every watched account's bytes
+# and lamports unchanged, exact modeled bytes after
+# every case. CPI approve, burn, close, and
+# set-authority out of a locked account are not
+# exercised: the helper forwards transfers only.
+CGH_ACCOUNT_LEN = 176
+CGH_PLAIN_LEN = 165
+CGH_SRC_AMOUNT = 1_000_000
+CGH_DST_AMOUNT_BEFORE = 7
+CGH_PLAIN_AMOUNT = 500_000
+CGH_REFUSAL_AMOUNT = 111_111
+CGH_BEFORE_LOCK_AMOUNT = 10_001
+CGH_DIRECT_AMOUNT = 30_000
+CGH_APPROVED_AMOUNT = 50_000
+CGH_DELEGATE_REFUSAL_AMOUNT = 11_111
+CGH_DELEGATE_DIRECT_AMOUNT = 15_001
+CGH_INTO_GUARD_AMOUNT = 20_000
+CGH_DIRECT_INTO_GUARD_AMOUNT = 3_000
+CGH_PLAIN_AFTER_DISABLE_AMOUNT = 10_003
+CGH_FINAL_AMOUNT = 7_777
+CGH_CPI_GUARD_LOCKED_CODE = 42
+CGH_HELPER_FIXTURE = (HERE / "cpi-helper-program" / "deploy"
+                      / "meridian_cpi_helper.so")
+CGH_HELPER_ELF_SHA256 = (
+    "9e3617b11717844beee71c0cf91176c0ee74b9c77422f6a77af17f621"
+    "dfce2a6")
+
+
+def cpi_helper_transfer_instruction(
+        helper, src, mint, dst, authority, signer_accounts,
+        amount, checked=True, authority_signer=False,
+        token_program_id=behavior.TOKEN_2022_PROGRAM_ID,
+        tag=None):
+    """CPI-helper transfer instruction tuple. Pure.
+
+    Data is [tag, amount u64, decimals] with tag 0 for
+    the checked form and 1 for the plain form (tag
+    overrides, for the unknown-tag refusal); accounts
+    are the token program, source, mint, destination,
+    and authority, then the multisig signer accounts
+    [(pubkey, signer)] as in
+    multisig_transfer_instruction. The helper forwards
+    the signer and writable flags exactly as listed
+    here into its Token-2022 CPI."""
+    return (helper,
+            [(chain.b58decode(token_program_id), False, False),
+             (src, False, True), (mint, False, False),
+             (dst, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([tag if tag is not None
+                   else 0 if checked else 1])
+            + struct.pack("<Q", amount)
+            + bytes([behavior.DECIMALS]))
+
+
+def multisig_cpi_guard_helper_cases(addresses):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries member_a..c,
+    mallory, holder, delegate, multisig, mint, src,
+    dst, plain, and helper (the deployed CPI helper's
+    program id bytes). The multisig is already
+    initialized 2-of-3 and owns the 176-byte source
+    and destination; the holder owns the funded
+    165-byte plain account; no delegate is approved
+    and neither guard is enabled before the first
+    case. Model is the exact state after the case:
+    source, destination, and plain amounts, each
+    guard flag (None before its first enable), and
+    the delegated amount. Each refusal differs from a
+    succeeding instruction in one respect -- the lock,
+    the threshold, repetition, the signer set, the
+    helper's token program account, or its tag -- so
+    the refusal is attributable to that one
+    difference."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig = addresses["multisig"]
+    mint, src, dst = (addresses["mint"], addresses["src"],
+                      addresses["dst"])
+    plain = addresses["plain"]
+    mallory = addresses["mallory"]
+    holder = addresses["holder"]
+    delegate = addresses["delegate"]
+    helper = addresses["helper"]
+    token_2022 = behavior.TOKEN_2022_PROGRAM_ID
+    model = {"src_amount": CGH_SRC_AMOUNT,
+             "dst_amount": CGH_DST_AMOUNT_BEFORE,
+             "plain_amount": CGH_PLAIN_AMOUNT,
+             "cpi_src": None, "cpi_dst": None,
+             "delegated_amount": 0}
+    rows = []
+
+    def add(label, instruction, expect_ok, reason, signers,
+            **updates):
+        nonlocal model
+        model = {**model, **updates}
+        rows.append((label, instruction, expect_ok, reason,
+                     signers, model))
+
+    def cpi_out(amount, signer_accounts, **kwargs):
+        return cpi_helper_transfer_instruction(
+            helper, src, mint, dst, multisig,
+            signer_accounts, amount, **kwargs)
+
+    def guard(account, signer_accounts, enable=True):
+        return cpi_guard_instruction(
+            account, multisig, signer_accounts, enable)
+
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    unsigned = ("the unsigned multisig account listed "
+                "beside one member is not its own member "
+                "and does not count toward the threshold")
+    locked = ("the source is CPI-guard locked; a transfer "
+              "out through CPI is refused")
+    refusal = CGH_REFUSAL_AMOUNT
+    # The helper's own shape refusals come first, so a
+    # later refusal is the guard's, not the helper's;
+    # then the helper CPI lands before any lock, at
+    # threshold.
+    add("cpi-helper-wrong-token-program",
+        cpi_out(refusal, [(a, True), (b, True)],
+                token_program_id=behavior.TOKEN_PROGRAM_ID),
+        False, "the helper forwards only to the canonical "
+               "Token-2022 program id",
+        ("member_a", "member_b"))
+    add("cpi-helper-unknown-tag",
+        cpi_out(refusal, [(a, True), (b, True)], tag=9),
+        False, "tag 9 is not a checked or plain transfer",
+        ("member_a", "member_b"))
+    add("cpi-transfer-checked-before-lock",
+        cpi_out(CGH_BEFORE_LOCK_AMOUNT,
+                [(a, True), (b, True)]),
+        True, None, ("member_a", "member_b"),
+        src_amount=CGH_SRC_AMOUNT - CGH_BEFORE_LOCK_AMOUNT,
+        dst_amount=(CGH_DST_AMOUNT_BEFORE
+                    + CGH_BEFORE_LOCK_AMOUNT))
+    # Locking the source takes the threshold.
+    add("enable-cpi-guard-source-one-member",
+        guard(src, [(a, True)]),
+        False, threshold, ("member_a",))
+    add("enable-cpi-guard-source-duplicate-member",
+        guard(src, [(a, True), (a, True)]),
+        False, duplicate, ("member_a",))
+    add("enable-cpi-guard-source-member-and-nonmember",
+        guard(src, [(a, True), (mallory, True)]),
+        False, nonmember, ("member_a", "mallory"))
+    add("enable-cpi-guard-source-two-members",
+        guard(src, [(a, True), (b, True)]),
+        True, None, ("member_a", "member_b"),
+        cpi_src=True)
+    add("enable-cpi-guard-source-again-three-members",
+        guard(src, [(a, True), (b, True), (c, True)]),
+        True, None,
+        ("member_a", "member_b", "member_c"))
+    # While locked, the owner's CPI transfer out
+    # refuses -- checked and plain at threshold, and
+    # the below-threshold forms with the same Custom
+    # 42 guard refusal, ahead of the threshold check
+    # a direct transfer would fail first.
+    add("cpi-transfer-checked-from-locked-source",
+        cpi_out(refusal, [(a, True), (b, True)]),
+        False, locked, ("member_a", "member_b"))
+    add("cpi-transfer-plain-from-locked-source",
+        cpi_out(refusal, [(a, True), (b, True)],
+                checked=False),
+        False, locked, ("member_a", "member_b"))
+    add("cpi-transfer-from-locked-source-one-member",
+        cpi_out(refusal, [(a, True)]),
+        False, locked + "; one member is also below "
+               "the threshold",
+        ("member_a",))
+    add("cpi-transfer-from-locked-source-duplicate-member",
+        cpi_out(refusal, [(a, True), (a, True)]),
+        False, locked + "; a duplicate listing is also "
+               "one distinct member",
+        ("member_a",))
+    add("cpi-transfer-from-locked-source-member-and-"
+        "nonmember",
+        cpi_out(refusal, [(a, True), (mallory, True)]),
+        False, locked + "; a nonmember signature also "
+               "does not count toward the threshold",
+        ("member_a", "mallory"))
+    # The same movement sent directly lands under the
+    # lock, and so do a direct approve and the
+    # delegate's transfers: the delegate's CPI
+    # transfer out lands under the lock, unlike the
+    # owner's -- the guard refuses the owner through
+    # CPI, not an approved delegate.
+    add("direct-transfer-from-locked-source",
+        multisig_transfer_instruction(
+            src, mint, dst, multisig,
+            [(a, True), (b, True)], CGH_DIRECT_AMOUNT,
+            token_2022),
+        True, None, ("member_a", "member_b"),
+        src_amount=(CGH_SRC_AMOUNT
+                    - CGH_BEFORE_LOCK_AMOUNT
+                    - CGH_DIRECT_AMOUNT),
+        dst_amount=(CGH_DST_AMOUNT_BEFORE
+                    + CGH_BEFORE_LOCK_AMOUNT
+                    + CGH_DIRECT_AMOUNT))
+    add("approve-delegate-direct-while-locked",
+        multisig_approve_instruction(
+            src, delegate, multisig, CGH_APPROVED_AMOUNT,
+            token_2022, signer_accounts=[(a, True),
+                                        (b, True)],
+            owner_signer=False),
+        True, None, ("member_a", "member_b"),
+        delegated_amount=CGH_APPROVED_AMOUNT)
+    add("cpi-transfer-by-delegate-from-locked-source",
+        cpi_helper_transfer_instruction(
+            helper, src, mint, dst, delegate, [],
+            CGH_DELEGATE_REFUSAL_AMOUNT,
+            authority_signer=True),
+        True, None, ("delegate",),
+        src_amount=(CGH_SRC_AMOUNT
+                    - CGH_BEFORE_LOCK_AMOUNT
+                    - CGH_DIRECT_AMOUNT
+                    - CGH_DELEGATE_REFUSAL_AMOUNT),
+        dst_amount=(CGH_DST_AMOUNT_BEFORE
+                    + CGH_BEFORE_LOCK_AMOUNT
+                    + CGH_DIRECT_AMOUNT
+                    + CGH_DELEGATE_REFUSAL_AMOUNT),
+        delegated_amount=(CGH_APPROVED_AMOUNT
+                          - CGH_DELEGATE_REFUSAL_AMOUNT))
+    add("direct-transfer-by-delegate-from-locked-source",
+        multisig_transfer_instruction(
+            src, mint, dst, delegate, [(delegate, True)],
+            CGH_DELEGATE_DIRECT_AMOUNT, token_2022),
+        True, None, ("delegate",),
+        src_amount=(CGH_SRC_AMOUNT
+                    - CGH_BEFORE_LOCK_AMOUNT
+                    - CGH_DIRECT_AMOUNT
+                    - CGH_DELEGATE_DIRECT_AMOUNT
+                    - CGH_DELEGATE_REFUSAL_AMOUNT),
+        dst_amount=(CGH_DST_AMOUNT_BEFORE
+                    + CGH_BEFORE_LOCK_AMOUNT
+                    + CGH_DIRECT_AMOUNT
+                    + CGH_DELEGATE_DIRECT_AMOUNT
+                    + CGH_DELEGATE_REFUSAL_AMOUNT),
+        delegated_amount=(CGH_APPROVED_AMOUNT
+                          - CGH_DELEGATE_DIRECT_AMOUNT
+                          - CGH_DELEGATE_REFUSAL_AMOUNT))
+    # Locking the destination does not block CPI (or
+    # direct) transfers into it: the lock guards the
+    # source account.
+    add("enable-cpi-guard-destination-two-members",
+        guard(dst, [(a, True), (b, True)]),
+        True, None, ("member_a", "member_b"),
+        cpi_dst=True)
+    add("cpi-transfer-into-locked-destination",
+        cpi_helper_transfer_instruction(
+            helper, plain, mint, dst, holder, [],
+            CGH_INTO_GUARD_AMOUNT, authority_signer=True),
+        True, None, ("holder",),
+        plain_amount=CGH_PLAIN_AMOUNT - CGH_INTO_GUARD_AMOUNT,
+        dst_amount=(CGH_DST_AMOUNT_BEFORE
+                    + CGH_BEFORE_LOCK_AMOUNT
+                    + CGH_DIRECT_AMOUNT
+                    + CGH_DELEGATE_DIRECT_AMOUNT
+                    + CGH_DELEGATE_REFUSAL_AMOUNT
+                    + CGH_INTO_GUARD_AMOUNT))
+    add("direct-transfer-into-locked-destination",
+        multisig_transfer_instruction(
+            plain, mint, dst, holder, [(holder, True)],
+            CGH_DIRECT_INTO_GUARD_AMOUNT, token_2022),
+        True, None, ("holder",),
+        plain_amount=(CGH_PLAIN_AMOUNT
+                      - CGH_INTO_GUARD_AMOUNT
+                      - CGH_DIRECT_INTO_GUARD_AMOUNT),
+        dst_amount=(CGH_DST_AMOUNT_BEFORE
+                    + CGH_BEFORE_LOCK_AMOUNT
+                    + CGH_DIRECT_AMOUNT
+                    + CGH_DELEGATE_DIRECT_AMOUNT
+                    + CGH_DELEGATE_REFUSAL_AMOUNT
+                    + CGH_INTO_GUARD_AMOUNT
+                    + CGH_DIRECT_INTO_GUARD_AMOUNT))
+    # Unlocking takes the same threshold; until it
+    # lands, the CPI transfer out still refuses.
+    add("disable-cpi-guard-source-one-member",
+        guard(src, [(b, True)], enable=False),
+        False, threshold, ("member_b",))
+    add("disable-cpi-guard-source-duplicate-member",
+        guard(src, [(b, True), (b, True)], enable=False),
+        False, duplicate, ("member_b",))
+    add("disable-cpi-guard-source-member-and-nonmember",
+        guard(src, [(b, True), (mallory, True)],
+              enable=False),
+        False, nonmember, ("member_b", "mallory"))
+    add("disable-cpi-guard-source-unsigned-multisig-"
+        "beside-one-member",
+        guard(src, [(multisig, False), (b, True)],
+              enable=False),
+        False, unsigned, ("member_b",))
+    add("cpi-transfer-from-locked-source-after-failed-"
+        "disables",
+        cpi_out(refusal, [(a, True), (b, True)]),
+        False, locked + "; the failed disables left it "
+               "locked",
+        ("member_a", "member_b"))
+    add("disable-cpi-guard-source-two-members",
+        guard(src, [(b, True), (c, True)], enable=False),
+        True, None, ("member_b", "member_c"),
+        cpi_src=False)
+    # The exact refusal amount now lands through CPI,
+    # checked and plain, and so does the delegate's
+    # CPI transfer; disabling again is idempotent.
+    add("cpi-transfer-checked-from-unlocked-source",
+        cpi_out(refusal, [(a, True), (b, True)]),
+        True, None, ("member_a", "member_b"),
+        src_amount=(CGH_SRC_AMOUNT
+                    - CGH_BEFORE_LOCK_AMOUNT
+                    - CGH_DIRECT_AMOUNT
+                    - CGH_DELEGATE_DIRECT_AMOUNT
+                    - CGH_DELEGATE_REFUSAL_AMOUNT
+                    - refusal),
+        dst_amount=(CGH_DST_AMOUNT_BEFORE
+                    + CGH_BEFORE_LOCK_AMOUNT
+                    + CGH_DIRECT_AMOUNT
+                    + CGH_DELEGATE_DIRECT_AMOUNT
+                    + CGH_DELEGATE_REFUSAL_AMOUNT
+                    + CGH_INTO_GUARD_AMOUNT
+                    + CGH_DIRECT_INTO_GUARD_AMOUNT
+                    + refusal))
+    add("cpi-transfer-plain-from-unlocked-source",
+        cpi_out(CGH_PLAIN_AFTER_DISABLE_AMOUNT,
+                [(a, True), (c, True)], checked=False),
+        True, None, ("member_a", "member_c"),
+        src_amount=(CGH_SRC_AMOUNT
+                    - CGH_BEFORE_LOCK_AMOUNT
+                    - CGH_DIRECT_AMOUNT
+                    - CGH_DELEGATE_DIRECT_AMOUNT
+                    - CGH_DELEGATE_REFUSAL_AMOUNT
+                    - refusal
+                    - CGH_PLAIN_AFTER_DISABLE_AMOUNT),
+        dst_amount=(CGH_DST_AMOUNT_BEFORE
+                    + CGH_BEFORE_LOCK_AMOUNT
+                    + CGH_DIRECT_AMOUNT
+                    + CGH_DELEGATE_DIRECT_AMOUNT
+                    + CGH_DELEGATE_REFUSAL_AMOUNT
+                    + CGH_INTO_GUARD_AMOUNT
+                    + CGH_DIRECT_INTO_GUARD_AMOUNT
+                    + refusal
+                    + CGH_PLAIN_AFTER_DISABLE_AMOUNT))
+    add("cpi-transfer-by-delegate-from-unlocked-source",
+        cpi_helper_transfer_instruction(
+            helper, src, mint, dst, delegate, [],
+            CGH_DELEGATE_REFUSAL_AMOUNT,
+            authority_signer=True),
+        True, None, ("delegate",),
+        src_amount=(CGH_SRC_AMOUNT
+                    - CGH_BEFORE_LOCK_AMOUNT
+                    - CGH_DIRECT_AMOUNT
+                    - CGH_DELEGATE_DIRECT_AMOUNT
+                    - CGH_DELEGATE_REFUSAL_AMOUNT
+                    - refusal
+                    - CGH_PLAIN_AFTER_DISABLE_AMOUNT
+                    - CGH_DELEGATE_REFUSAL_AMOUNT),
+        dst_amount=(CGH_DST_AMOUNT_BEFORE
+                    + CGH_BEFORE_LOCK_AMOUNT
+                    + CGH_DIRECT_AMOUNT
+                    + CGH_DELEGATE_DIRECT_AMOUNT
+                    + CGH_DELEGATE_REFUSAL_AMOUNT
+                    + CGH_INTO_GUARD_AMOUNT
+                    + CGH_DIRECT_INTO_GUARD_AMOUNT
+                    + refusal
+                    + CGH_PLAIN_AFTER_DISABLE_AMOUNT
+                    + CGH_DELEGATE_REFUSAL_AMOUNT),
+        delegated_amount=(CGH_APPROVED_AMOUNT
+                          - CGH_DELEGATE_DIRECT_AMOUNT
+                          - CGH_DELEGATE_REFUSAL_AMOUNT
+                          - CGH_DELEGATE_REFUSAL_AMOUNT))
+    add("disable-cpi-guard-source-again-two-members",
+        guard(src, [(a, True), (b, True)], enable=False),
+        True, None, ("member_a", "member_b"))
+    # One more lock cycle: re-locking refuses the CPI
+    # transfer out again, unlocking at three members
+    # lets it land.
+    add("enable-cpi-guard-source-again-two-members",
+        guard(src, [(a, True), (c, True)]),
+        True, None, ("member_a", "member_c"),
+        cpi_src=True)
+    add("cpi-transfer-from-relocked-source",
+        cpi_out(refusal, [(a, True), (c, True)]),
+        False, locked, ("member_a", "member_c"))
+    add("disable-cpi-guard-source-three-members",
+        guard(src, [(a, True), (b, True), (c, True)],
+              enable=False),
+        True, None,
+        ("member_a", "member_b", "member_c"),
+        cpi_src=False)
+    add("cpi-transfer-from-unlocked-source-again",
+        cpi_out(CGH_FINAL_AMOUNT, [(b, True), (c, True)]),
+        True, None, ("member_b", "member_c"),
+        src_amount=(CGH_SRC_AMOUNT
+                    - CGH_BEFORE_LOCK_AMOUNT
+                    - CGH_DIRECT_AMOUNT
+                    - CGH_DELEGATE_DIRECT_AMOUNT
+                    - CGH_DELEGATE_REFUSAL_AMOUNT
+                    - refusal
+                    - CGH_PLAIN_AFTER_DISABLE_AMOUNT
+                    - CGH_DELEGATE_REFUSAL_AMOUNT
+                    - CGH_FINAL_AMOUNT),
+        dst_amount=(CGH_DST_AMOUNT_BEFORE
+                    + CGH_BEFORE_LOCK_AMOUNT
+                    + CGH_DIRECT_AMOUNT
+                    + CGH_DELEGATE_DIRECT_AMOUNT
+                    + CGH_DELEGATE_REFUSAL_AMOUNT
+                    + CGH_INTO_GUARD_AMOUNT
+                    + CGH_DIRECT_INTO_GUARD_AMOUNT
+                    + refusal
+                    + CGH_PLAIN_AFTER_DISABLE_AMOUNT
+                    + CGH_DELEGATE_REFUSAL_AMOUNT
+                    + CGH_FINAL_AMOUNT))
+    return rows
+
+
+def _multisig_cpi_guard_helper_leg(url, payer):
+    """CPI-guard outgoing CPI leg on the validator.
+
+    Setup deploys the checked-in CPI helper ELF (sha256
+    pinned, re-asserted by fixture_pin_mismatches
+    before the validator boots) through the upgradeable
+    loader under a throwaway key, then creates the
+    355-byte multisig, the extension-free mint (the
+    validator payer is mint authority, no freeze
+    authority), the 176-byte multisig-owned source and
+    destination, and the 165-byte holder account, and
+    mints the modeled balances. The
+    multisig_cpi_guard_helper_cases sequence then runs
+    as signed transactions with the validator payer as
+    fee payer only; bytes and lamports of the
+    multisig, mint, source, destination, and plain
+    account are read back after every case and
+    compared to the exact modeled state, refusals
+    included, and each case records whether it went
+    through the helper and the CPI depth the
+    transaction logs show. CPI approve, burn, close,
+    and set-authority out of a locked account are not
+    exercised; not an audit."""
+    token_key = chain.b58decode(
+        behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-cpi-guard-helper-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    delegate = throwaway("delegate")
+    helper_kp = throwaway("helper-program")
+    account_kps = {
+        role: throwaway(role)
+        for role in ("multisig", "mint", "src", "dst",
+                     "plain")}
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    plain = account_kps["plain"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    helper_elf = CGH_HELPER_FIXTURE.read_bytes()
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    for step in deploy_program(url, payer, helper_kp,
+                               helper_elf):
+        setup.append({"step": "deploy-helper-"
+                              + step["step"],
+                      "sig": step.get("sig"),
+                      "err": step.get("err")})
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              "src": CGH_ACCOUNT_LEN, "dst": CGH_ACCOUNT_LEN,
+              "plain": CGH_PLAIN_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True),
+             (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, payer.pubkey, None,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account, owner in (
+            ("initialize-src", src, multisig),
+            ("initialize-dst", dst, multisig),
+            ("initialize-plain", plain, holder.pubkey)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, owner,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, dest, amount in (
+            ("mint-src-amount", src, CGH_SRC_AMOUNT),
+            ("mint-dst-amount", dst,
+             CGH_DST_AMOUNT_BEFORE),
+            ("mint-plain-amount", plain, CGH_PLAIN_AMOUNT)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+
+    supply = (CGH_SRC_AMOUNT + CGH_DST_AMOUNT_BEFORE
+              + CGH_PLAIN_AMOUNT)
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": supply,
+                "mint_authority": payer.pubkey,
+                "freeze_authority": None}),
+            "src": memo_cpi_account_bytes(
+                mint, multisig, model["src_amount"],
+                delegate.pubkey
+                if model["delegated_amount"] else None,
+                model["delegated_amount"],
+                [(11, model["cpi_src"])]
+                if model["cpi_src"] is not None else []),
+            "dst": memo_cpi_account_bytes(
+                mint, multisig, model["dst_amount"], None, 0,
+                [(11, model["cpi_dst"])]
+                if model["cpi_dst"] is not None else []),
+            "plain": behavior.encode_account({
+                "initialized": True, "mint": mint,
+                "owner": holder.pubkey,
+                "amount": model["plain_amount"],
+                "delegate": None, "state": 1,
+                "is_native": None, "delegated_amount": 0,
+                "close_authority": None}),
+        }
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst, "plain": plain}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "mallory": mallory.pubkey,
+        "holder": holder.pubkey,
+        "delegate": delegate.pubkey,
+        "helper": helper_kp.pubkey,
+        **{role: kp.pubkey for role, kp in
+           member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder, "delegate": delegate}
+    cases = multisig_cpi_guard_helper_cases(addresses)
+    pre_model = cases[0][5]
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (rents[role], modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        evidence = _tx_evidence(url, sig)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "via_cpi": instruction[0] == helper_kp.pubkey,
+            "cpi_max_depth":
+                evidence["cpi"]["max_depth"],
+            "cpi_inner_program_ids":
+                evidence["cpi"]["inner_program_ids"],
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "error_code": instruction_error_code(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == rents[role]
+                for role in watched),
+            "model": model,
+            "evidence": evidence,
+        })
+        previous = after
+        final_model = model
+    final = previous
+    src_decoded = memo_cpi_decode(final["src"][1]) or {}
+    dst_decoded = memo_cpi_decode(final["dst"][1]) or {}
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at "
+                "its canonical id, as in the token "
+                "legs; the caller is the checked-in "
+                "CPI helper (proof/cpi-helper-program, "
+                "sha256 pinned and re-asserted before "
+                "deploy), deployed through the "
+                "upgradeable loader under a throwaway "
+                "key on this local validator and "
+                "nowhere else, forwarding one "
+                "Token-2022 transfer per instruction "
+                "with signer and writable flags as "
+                "granted and the token program account "
+                "checked against the canonical id. One "
+                "2-of-3 multisig owns the 176-byte "
+                "source and destination carrying the "
+                "CpiGuard tail (type 11); the holder "
+                "owns the 165-byte plain account. A "
+                "CPI transfer out lands before the "
+                "lock and after disabling and refuses "
+                "while locked (Custom 42), checked and "
+                "plain, at threshold and below it, "
+                "while direct transfer, approve, and "
+                "delegate transfer land under the "
+                "lock and an approved delegate's CPI "
+                "transfer out lands too; a CPI "
+                "transfer into "
+                "the locked destination lands. "
+                "Enabling and disabling refuse one "
+                "member, a duplicate, a member plus a "
+                "nonmember, and the unsigned multisig "
+                "beside one member. The fee payer is "
+                "a separate key and signs no case as "
+                "a member. CPI approve, burn, close, "
+                "and set-authority out of a locked "
+                "account are not exercised; not an "
+                "audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "helper_program_id": helper_kp.address,
+        "helper_fixture":
+            "proof/cpi-helper-program/deploy/"
+            "meridian_cpi_helper.so",
+        "helper_elf_bytes": len(helper_elf),
+        "helper_elf_sha256":
+            hashlib.sha256(helper_elf).hexdigest(),
+        "helper_pin_sha256": CGH_HELPER_ELF_SHA256,
+        "helper_fixture_matches_pin":
+            hashlib.sha256(helper_elf).hexdigest()
+            == CGH_HELPER_ELF_SHA256,
+        "helper_sbpf_version":
+            helper_elf[0x30] if len(helper_elf) > 0x30
+            else None,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "mint_len": behavior.MINT_LEN,
+        "account_len": CGH_ACCOUNT_LEN,
+        "plain_len": CGH_PLAIN_LEN,
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "plain": chain.b58encode(plain),
+        "src_owner": chain.b58encode(multisig),
+        "dst_owner": chain.b58encode(multisig),
+        "plain_owner": chain.b58encode(holder.pubkey),
+        "holder_account": chain.b58encode(holder.pubkey),
+        "delegate_account": chain.b58encode(delegate.pubkey),
+        "cpi_src_after": src_decoded.get(11),
+        "cpi_dst_after": dst_decoded.get(11),
+        "refusal_amount": CGH_REFUSAL_AMOUNT,
+        "cpi_guard_locked_error_code":
+            CGH_CPI_GUARD_LOCKED_CODE,
+        "before_lock_amount": CGH_BEFORE_LOCK_AMOUNT,
+        "direct_amount": CGH_DIRECT_AMOUNT,
+        "approved_amount": CGH_APPROVED_AMOUNT,
+        "delegate_refusal_amount":
+            CGH_DELEGATE_REFUSAL_AMOUNT,
+        "delegate_direct_amount":
+            CGH_DELEGATE_DIRECT_AMOUNT,
+        "into_guard_amount": CGH_INTO_GUARD_AMOUNT,
+        "direct_into_guard_amount":
+            CGH_DIRECT_INTO_GUARD_AMOUNT,
+        "plain_after_disable_amount":
+            CGH_PLAIN_AFTER_DISABLE_AMOUNT,
+        "final_amount": CGH_FINAL_AMOUNT,
+        "src_amount_before": CGH_SRC_AMOUNT,
+        "dst_amount_before": CGH_DST_AMOUNT_BEFORE,
+        "plain_amount_before": CGH_PLAIN_AMOUNT,
+        "supply_after": supply,
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "plain_amount_after": final_model["plain_amount"],
+        "delegated_amount_after":
+            final_model["delegated_amount"],
+        "src_tail_hex": (final["src"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "dst_tail_hex": (final["dst"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(
+            final["mint"][1]),
+        "src_decoded": behavior.decode_account(
+            final["src"][1]),
+        "dst_decoded": behavior.decode_account(
+            final["dst"][1]),
+        "plain_decoded": behavior.decode_account(
+            final["plain"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and leg["helper_fixture_matches_pin"]
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values())
+        and final_model["cpi_src"] is False
+        and final_model["cpi_dst"] is True
+        and supply == (final_model["src_amount"]
+                       + final_model["dst_amount"]
+                       + final_model["plain_amount"]))
+    return leg
+
+
 # --- pinned Token-2022 memo-transfer destination leg --------------
 # The memo/CPI-guard leg left one destination shape
 # unexercised: its RecoverNested destination ATA is 170
@@ -28787,6 +29642,11 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 multisig_pausable = \
                     _multisig_pausable_leg(url, payer)
                 multisig_pausable["preload"] = preload
+            if "token_2022_multisig_cpi_guard_helper" \
+                    in selected:
+                multisig_cpi_guard_helper = \
+                    _multisig_cpi_guard_helper_leg(url, payer)
+                multisig_cpi_guard_helper["preload"] = preload
             if "address_lookup_table" in selected:
                 lookup_table = _lookup_table_leg(url, payer)
                 lookup_table["preload"] = preload
@@ -35286,6 +36146,230 @@ def _multisig_pausable_leg_ok(leg):
             ["holder"]])
 
 
+def _multisig_cpi_guard_helper_leg_ok(leg):
+    """Main-gate shape for the CPI-guard outgoing CPI
+    leg. Pure. The caller is the checked-in CPI helper
+    (sha256 pinned, sBPF v3, deployed through the
+    upgradeable loader under a throwaway key) forwarding
+    one Token-2022 transfer per instruction; one 2-of-3
+    multisig owns the 176-byte source and destination
+    carrying the CpiGuard tail (type 11) and the holder
+    owns the 165-byte plain account. The helper refuses
+    a token program account that is not Token-2022
+    (IncorrectProgramId) and an unknown tag
+    (InvalidInstructionData) before any CPI. A CPI
+    transfer out lands before the lock; enabling
+    refuses one member, a duplicate, and a member plus
+    a nonmember (MissingRequiredSignature), then lands
+    at threshold and idempotently at three. While
+    locked, the owner's CPI transfer out refuses
+    Custom 42 checked and plain, at threshold and
+    below it -- the guard refusal ahead of the
+    threshold check -- while direct transfer, approve,
+    and delegate transfer land and an approved
+    delegate's CPI transfer out lands too. A CPI
+    transfer into the locked destination lands.
+    Disabling refuses the same threshold forms and the
+    unsigned multisig beside one member, the CPI
+    transfer out still refuses after those failed
+    disables, and after disabling at threshold the
+    exact refusal amount lands through CPI, checked
+    and plain, as does the delegate's CPI transfer.
+    Re-locking refuses the CPI transfer out again and
+    unlocking at three members lets it land, ending
+    with the source unlocked, the destination locked,
+    and the delegate's remaining allowance modeled."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    missing = "MissingRequiredSignature"
+    final_model = (cases[-1].get("model") or {}) if cases \
+        else {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("helper_fixture")
+            == "proof/cpi-helper-program/deploy/"
+               "meridian_cpi_helper.so"
+        and leg.get("helper_elf_bytes") == 25160
+        and leg.get("helper_elf_sha256")
+            == CGH_HELPER_ELF_SHA256
+        and leg.get("helper_pin_sha256")
+            == CGH_HELPER_ELF_SHA256
+        and leg.get("helper_fixture_matches_pin") is True
+        and leg.get("helper_sbpf_version") == 3
+        and leg.get("helper_program_id")
+        and leg.get("helper_program_id")
+            not in members
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len") == behavior.MINT_LEN
+        and leg.get("account_len") == CGH_ACCOUNT_LEN
+        and leg.get("plain_len") == CGH_PLAIN_LEN
+        and leg.get("src_owner")
+            == leg.get("multisig_account")
+        and leg.get("dst_owner")
+            == leg.get("multisig_account")
+        and leg.get("plain_owner")
+            == leg.get("holder_account")
+        and leg.get("holder_account") not in members
+        and leg.get("delegate_account") not in members
+        and leg.get("cpi_src_after") is False
+        and leg.get("cpi_dst_after") is True
+        and leg.get("cpi_guard_locked_error_code")
+            == CGH_CPI_GUARD_LOCKED_CODE
+        and leg.get("refusal_amount")
+            == CGH_REFUSAL_AMOUNT
+        and leg.get("before_lock_amount")
+            == CGH_BEFORE_LOCK_AMOUNT
+        and leg.get("direct_amount") == CGH_DIRECT_AMOUNT
+        and leg.get("approved_amount")
+            == CGH_APPROVED_AMOUNT
+        and leg.get("delegate_refusal_amount")
+            == CGH_DELEGATE_REFUSAL_AMOUNT
+        and leg.get("delegate_direct_amount")
+            == CGH_DELEGATE_DIRECT_AMOUNT
+        and leg.get("into_guard_amount")
+            == CGH_INTO_GUARD_AMOUNT
+        and leg.get("direct_into_guard_amount")
+            == CGH_DIRECT_INTO_GUARD_AMOUNT
+        and leg.get("plain_after_disable_amount")
+            == CGH_PLAIN_AFTER_DISABLE_AMOUNT
+        and leg.get("final_amount") == CGH_FINAL_AMOUNT
+        and leg.get("src_amount_before") == CGH_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == CGH_DST_AMOUNT_BEFORE
+        and leg.get("plain_amount_before")
+            == CGH_PLAIN_AMOUNT
+        and leg.get("supply_after") == 1500007
+        and leg.get("src_amount_after") == 793885
+        and leg.get("dst_amount_after") == 229122
+        and leg.get("plain_amount_after") == 477000
+        and leg.get("delegated_amount_after") == 12777
+        and leg.get("src_tail_hex")
+            == "020b000100000000000000"
+        and leg.get("dst_tail_hex")
+            == "020b000100010000000000"
+        and final_model.get("cpi_src") is False
+        and final_model.get("cpi_dst") is True
+        and final_model.get("delegated_amount") == 12777
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all(c.get("cpi_inner_program_ids")
+                == [behavior.TOKEN_2022_PROGRAM_ID]
+                for c in cases
+                if c.get("cpi_max_depth") == 2)
+        and [c.get("label") for c in cases] == [
+            "cpi-helper-wrong-token-program",
+            "cpi-helper-unknown-tag",
+            "cpi-transfer-checked-before-lock",
+            "enable-cpi-guard-source-one-member",
+            "enable-cpi-guard-source-duplicate-member",
+            "enable-cpi-guard-source-member-and-nonmember",
+            "enable-cpi-guard-source-two-members",
+            "enable-cpi-guard-source-again-three-members",
+            "cpi-transfer-checked-from-locked-source",
+            "cpi-transfer-plain-from-locked-source",
+            "cpi-transfer-from-locked-source-one-member",
+            "cpi-transfer-from-locked-source-"
+            "duplicate-member",
+            "cpi-transfer-from-locked-source-member-and-"
+            "nonmember",
+            "direct-transfer-from-locked-source",
+            "approve-delegate-direct-while-locked",
+            "cpi-transfer-by-delegate-from-locked-source",
+            "direct-transfer-by-delegate-from-locked-"
+            "source",
+            "enable-cpi-guard-destination-two-members",
+            "cpi-transfer-into-locked-destination",
+            "direct-transfer-into-locked-destination",
+            "disable-cpi-guard-source-one-member",
+            "disable-cpi-guard-source-duplicate-member",
+            "disable-cpi-guard-source-member-and-"
+            "nonmember",
+            "disable-cpi-guard-source-unsigned-multisig-"
+            "beside-one-member",
+            "cpi-transfer-from-locked-source-after-"
+            "failed-disables",
+            "disable-cpi-guard-source-two-members",
+            "cpi-transfer-checked-from-unlocked-source",
+            "cpi-transfer-plain-from-unlocked-source",
+            "cpi-transfer-by-delegate-from-unlocked-"
+            "source",
+            "disable-cpi-guard-source-again-two-members",
+            "enable-cpi-guard-source-again-two-members",
+            "cpi-transfer-from-relocked-source",
+            "disable-cpi-guard-source-three-members",
+            "cpi-transfer-from-unlocked-source-again"]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, True, False, False, False,
+            True, True, False, False, False, False,
+            False, True, True, True, True, True, True,
+            True, False, False, False, False, False,
+            True, True, True, True, True, True, False,
+            True, True]
+        and [c.get("error_kind") for c in cases] == [
+            "IncorrectProgramId", "InvalidInstructionData",
+            None, missing, missing, missing, None, None,
+            "Custom", "Custom", "Custom", "Custom",
+            "Custom", None, None, None, None, None, None,
+            None, missing, missing, missing, missing,
+            "Custom", None, None, None, None, None, None,
+            "Custom", None, None]
+        and [c.get("error_code") for c in cases] == [
+            None, None, None, None, None, None, None,
+            None, 42, 42, 42, 42, 42, None, None, None,
+            None, None, None, None, None, None, None,
+            None, 42, None, None, None, None, None, None,
+            42, None, None]
+        and [c.get("via_cpi") for c in cases] == [
+            True, True, True, False, False, False, False,
+            False, True, True, True, True, True, False,
+            False, True, False, False, True, False,
+            False, False, False, False, True, False,
+            True, True, True, False, False, True, False,
+            True]
+        and [c.get("cpi_max_depth") for c in cases] == [
+            1, 1, 2, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 1, 1,
+            2, 1, 1, 2, 1, 1, 1, 1, 1, 2, 1, 2, 2, 2, 1,
+            1, 2, 1, 2]
+        and [c.get("signers") for c in cases] == [
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["member_a"], ["member_a"],
+            ["member_a", "mallory"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b", "member_c"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["member_a"], ["member_a"],
+            ["member_a", "mallory"],
+            ["member_a", "member_b"],
+            ["member_a", "member_b"],
+            ["delegate"], ["delegate"],
+            ["member_a", "member_b"],
+            ["holder"], ["holder"],
+            ["member_b"], ["member_b"],
+            ["member_b", "mallory"], ["member_b"],
+            ["member_a", "member_b"],
+            ["member_b", "member_c"],
+            ["member_a", "member_b"],
+            ["member_a", "member_c"],
+            ["delegate"],
+            ["member_a", "member_b"],
+            ["member_a", "member_c"],
+            ["member_a", "member_c"],
+            ["member_a", "member_b", "member_c"],
+            ["member_b", "member_c"]])
+
+
 def _lifecycle_ok(out):
     """Main-gate shape for the lifecycle core. Pure."""
     life = out.get("lifecycle") or {}
@@ -35586,6 +36670,11 @@ def _run_ok(out):
             lambda: _multisig_pausable_leg_ok(
                 out.get("token_2022_multisig_pausable")
                 or {}),
+        "token_2022_multisig_cpi_guard_helper":
+            lambda: _multisig_cpi_guard_helper_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_cpi_guard_helper") or {}),
         "address_lookup_table": lambda: _lookup_table_leg_ok(
             out.get("address_lookup_table") or {}),
         "address_lookup_table_close_cap": lambda:
