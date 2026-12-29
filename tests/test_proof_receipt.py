@@ -2288,5 +2288,70 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_spl_single_pool_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "spl-single-pool-2026-12-29.json")
+        r = json.loads(path.read_text())
+        # ID verified directly in the official
+        # solana-program/single-pool repo at issuance:
+        # program/src/lib.rs carries
+        # solana_pubkey::declare_id!(
+        # "SVSPxpvHdN29nkVg9rPapPNDddN5DipNLRUFhyjFThE"),
+        # and the README table maps "Single Pool" to the
+        # same address and states the deployed BPF program
+        # is built with solana-verify. This pins deployed
+        # bytes and authority only; behavior is unchecked
+        # and this is not an audit.
+        self.assertEqual(r["label"], "SPL Single Pool")
+        self.assertEqual(
+            r["program_id"],
+            "SVSPxpvHdN29nkVg9rPapPNDddN5DipNLRUFhyjFThE")
+        self.assertEqual(r["program"]["bytecode_len"],
+                         254256)
+        self.assertEqual(r["elf"]["text_len"], 195328)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         462954258)
+        self.assertEqual(r["staleness_at_issue"]["status"],
+                         "fresh")
+        # Live upgrade authority is an off-curve PDA: no
+        # private key can sign for it; which program
+        # derives it, and any threshold, members or
+        # timelock behind it, are not read.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "AeLmXCbPaQHGWRLr2saFsEVfmMNuKnxRAbWCT9P5twgz")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        # Headline check: a verified-build record is
+        # present under the current upgrade authority and
+        # names the official repo, but its recorded deploy
+        # slot predates the current deployment, so as
+        # recorded it does not cover these bytes. No
+        # rebuild is run, so source correspondence is
+        # unchecked.
+        vb = r["authority"]["verified_build"]
+        self.assertEqual(vb["status"], "present")
+        self.assertEqual(
+            vb["record"]["git_url"],
+            "https://github.com/solana-program/single-pool")
+        self.assertEqual(
+            vb["record"]["commit"],
+            "f7670b19d94fe9aa7133bbebb45ec1cc90112c6d")
+        self.assertEqual(
+            vb["record"]["recorded_deploy_slot"], 408388782)
+        self.assertEqual(vb["deployed_slot"], 462954258)
+        self.assertEqual(vb["deploy_slot_relation"],
+                         "recorded-before-deployment")
+        self.assertTrue(vb["signer_matches_authority"])
+        self.assertTrue(vb["address_matches_program"])
+        # Canonical IDL and security metadata both absent;
+        # absences pinned.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 if __name__ == "__main__":
     unittest.main()
