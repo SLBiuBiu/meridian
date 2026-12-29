@@ -9,3 +9,4 @@ ledger.jsonl
 node_modules/
 proof/settlement-program/target/
 .cache/
+proof/cpi-helper-program/target/

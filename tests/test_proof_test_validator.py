@@ -9669,6 +9669,373 @@ class TransactionShapeTest(unittest.TestCase):
             {**leg, "mint_tail_hex":
                 "011a002100" + "11" * 32 + "01"}))
 
+    def _multisig_cpi_guard_helper_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "delegate",
+                 "multisig", "mint", "src", "dst",
+                 "plain", "helper")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=231)}
+
+    def test_multisig_cpi_guard_helper_shapes(self):
+        addresses = \
+            self._multisig_cpi_guard_helper_addresses()
+        cases = test_validator \
+            .multisig_cpi_guard_helper_cases(addresses)
+        self.assertEqual(len(cases), 34)
+        self.assertEqual(
+            sum(ok for _l, _ix, ok, _r, _s, _m in cases),
+            18)
+        # Helper cases target the helper program, the
+        # rest Token-2022; the helper's first account
+        # is the token program it must check.
+        helper = addresses["helper"]
+        token_2022 = chain.b58decode(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(
+            [ix[0] == helper
+             for _l, ix, _ok, _r, _s, _m in cases],
+            [True, True, True, False, False, False,
+             False, False, True, True, True, True, True,
+             False, False, True, False, False, True,
+             False, False, False, False, False, True,
+             False, True, True, True, False, False, True,
+             False, True])
+        self.assertTrue(all(
+            ix[0] in (helper, token_2022)
+            for _l, ix, _ok, _r, _s, _m in cases))
+        # The wrong-token-program case names SPL Token
+        # in the helper's token program slot; every
+        # other helper case names Token-2022.
+        self.assertEqual(
+            cases[0][1][1][0][0],
+            chain.b58decode(behavior.TOKEN_PROGRAM_ID))
+        self.assertTrue(all(
+            ix[1][0][0] == token_2022
+            for _l, ix, _ok, _r, _s, _m in cases
+            if ix[0] == helper and _l != cases[0][0]))
+        # Helper data is [tag, amount u64, decimals]:
+        # tag 0 checked, 1 plain, 9 the unknown-tag
+        # refusal; the locked refusal amount is the
+        # amount that lands after disabling.
+        self.assertEqual(cases[1][1][2][0], 9)
+        self.assertEqual(cases[2][1][2][0], 0)
+        self.assertEqual(cases[9][1][2][0], 1)
+        self.assertEqual(cases[27][1][2][0], 1)
+        for index in (8, 26):
+            self.assertEqual(
+                struct.unpack_from(
+                    "<Q", cases[index][1][2], 1)[0],
+                test_validator.CGH_REFUSAL_AMOUNT)
+            self.assertEqual(
+                cases[index][1][2][9], behavior.DECIMALS)
+        # Guard enable is [34, 0] and disable [34, 1]
+        # on the source, account writable then the
+        # multisig and member signer accounts; the
+        # unsigned-multisig disable lists the multisig
+        # itself unsigned beside one member.
+        self.assertEqual(cases[6][1][2], bytes([34, 0]))
+        self.assertEqual(cases[25][1][2], bytes([34, 1]))
+        self.assertEqual(
+            cases[6][1][1],
+            [(addresses["src"], False, True),
+             (addresses["multisig"], False, False),
+             (addresses["member_a"], True, False),
+             (addresses["member_b"], True, False)])
+        self.assertEqual(
+            cases[23][1][1],
+            [(addresses["src"], False, True),
+             (addresses["multisig"], False, False),
+             (addresses["multisig"], False, False),
+             (addresses["member_b"], True, False)])
+        # The delegate CPI cases carry the delegate as
+        # the signing authority with no signer
+        # accounts; the CPI-in case carries the holder.
+        for index in (15, 28):
+            self.assertEqual(
+                cases[index][1][1][4],
+                (addresses["delegate"], True, False))
+            self.assertEqual(len(cases[index][1][1]), 5)
+        self.assertEqual(
+            cases[18][1][1][1],
+            (addresses["plain"], False, True))
+        self.assertEqual(
+            cases[18][1][1][4],
+            (addresses["holder"], True, False))
+        # Refusals leave the model untouched; the
+        # source locks at case 6, unlocks at 25,
+        # re-locks at 30, and ends unlocked with the
+        # destination locked from case 17.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        self.assertEqual(
+            [cases[i][5]["cpi_src"]
+             for i in (0, 6, 24, 25, 30, 32, 33)],
+            [None, True, True, False, True, False,
+             False])
+        self.assertEqual(
+            [cases[i][5]["cpi_dst"] for i in (0, 17, 33)],
+            [None, True, True])
+        final = cases[-1][5]
+        self.assertEqual(final["src_amount"], 793885)
+        self.assertEqual(final["dst_amount"], 229122)
+        self.assertEqual(final["plain_amount"], 477000)
+        self.assertEqual(final["delegated_amount"], 12777)
+        self.assertEqual(
+            final["src_amount"] + final["dst_amount"]
+            + final["plain_amount"], 1500007)
+
+    def test_multisig_cpi_guard_helper_layout(self):
+        addresses = \
+            self._multisig_cpi_guard_helper_addresses()
+        # The checked-in helper ELF is the pinned
+        # bytes, sBPF v3, so the leg's deploy executes
+        # exactly what the source describes.
+        elf = test_validator.CGH_HELPER_FIXTURE \
+            .read_bytes()
+        self.assertEqual(len(elf), 25160)
+        self.assertEqual(
+            hashlib.sha256(elf).hexdigest(),
+            test_validator.CGH_HELPER_ELF_SHA256)
+        self.assertEqual(elf[0x30], 3)
+        self.assertEqual(
+            test_validator.fixture_pin_mismatches(), [])
+        # Source and destination are 176 bytes: the
+        # 165-byte base account, account type 2, then
+        # the CpiGuard TLV (type 11, one bool byte)
+        # once enabled, zero-padded; before the first
+        # enable the tail is all zero.
+        cases = test_validator \
+            .multisig_cpi_guard_helper_cases(addresses)
+        src_before = test_validator.memo_cpi_account_bytes(
+            addresses["mint"], addresses["multisig"],
+            cases[0][5]["src_amount"], None, 0, [])
+        src_locked = test_validator.memo_cpi_account_bytes(
+            addresses["mint"], addresses["multisig"],
+            cases[8][5]["src_amount"], None, 0,
+            [(11, True)])
+        src_unlocked = test_validator \
+            .memo_cpi_account_bytes(
+                addresses["mint"], addresses["multisig"],
+                cases[-1][5]["src_amount"],
+                addresses["delegate"],
+                cases[-1][5]["delegated_amount"],
+                [(11, False)])
+        for account_bytes in (src_before, src_locked,
+                              src_unlocked):
+            self.assertEqual(len(account_bytes), 176)
+            self.assertEqual(account_bytes[165], 2)
+        self.assertEqual(src_before[166:], bytes(10))
+        self.assertEqual(
+            src_locked[166:],
+            struct.pack("<HH", 11, 1) + b"\x01"
+            + bytes(5))
+        self.assertEqual(
+            src_unlocked[166:].hex(),
+            "0b000100000000000000")
+        decoded = test_validator.memo_cpi_decode(
+            src_locked)
+        self.assertEqual(decoded, {11: True})
+        self.assertEqual(
+            behavior.decode_account(src_unlocked)
+            ["delegated_amount"], 12777)
+        # The helper instruction builder forwards the
+        # account order the program documents: token
+        # program, source, mint, destination,
+        # authority, then signer accounts.
+        ix = test_validator.cpi_helper_transfer_instruction(
+            addresses["helper"], addresses["src"],
+            addresses["mint"], addresses["dst"],
+            addresses["multisig"],
+            [(addresses["member_a"], True)], 5)
+        self.assertEqual(ix[0], addresses["helper"])
+        self.assertEqual(
+            [account for account, _s, _w in ix[1]],
+            [chain.b58decode(
+                behavior.TOKEN_2022_PROGRAM_ID),
+             addresses["src"], addresses["mint"],
+             addresses["dst"], addresses["multisig"],
+             addresses["member_a"]])
+        self.assertEqual(
+            ix[2],
+            bytes([0]) + struct.pack("<Q", 5)
+            + bytes([behavior.DECIMALS]))
+
+    def _multisig_cpi_guard_helper_leg(self):
+        cases = test_validator \
+            .multisig_cpi_guard_helper_cases(
+                self._multisig_cpi_guard_helper_addresses())
+        missing = "MissingRequiredSignature"
+        kinds = (
+            ["IncorrectProgramId", "InvalidInstructionData",
+             None] + [missing] * 3 + [None, None]
+            + ["Custom"] * 5 + [None] * 7
+            + [missing] * 4 + ["Custom"]
+            + [None] * 6 + ["Custom", None, None])
+        codes = (
+            [None] * 8 + [42] * 5 + [None] * 11
+            + [42] + [None] * 6 + [42, None, None])
+        via_cpi = (
+            [True, True, True] + [False] * 5
+            + [True] * 5 + [False, False, True, False,
+                            False, True, False]
+            + [False] * 4 + [True, False]
+            + [True, True, True, False, False, True,
+               False, True])
+        depths = (
+            [1, 1, 2] + [1] * 5 + [2] * 5
+            + [1, 1, 2, 1, 1, 2, 1] + [1] * 4
+            + [2, 1, 2, 2, 2, 1, 1, 2, 1, 2])
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "helper_fixture":
+                "proof/cpi-helper-program/deploy/"
+                "meridian_cpi_helper.so",
+            "helper_program_id": "helper-program",
+            "helper_elf_bytes": 25160,
+            "helper_elf_sha256":
+                test_validator.CGH_HELPER_ELF_SHA256,
+            "helper_pin_sha256":
+                test_validator.CGH_HELPER_ELF_SHA256,
+            "helper_fixture_matches_pin": True,
+            "helper_sbpf_version": 3,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": 2, "multisig_n": 3,
+            "members": members,
+            "multisig_account": "multisig",
+            "mint": "mint", "mint_len": 82,
+            "account_len": 176, "plain_len": 165,
+            "src": "src", "dst": "dst", "plain": "plain",
+            "src_owner": "multisig",
+            "dst_owner": "multisig",
+            "plain_owner": "holder",
+            "holder_account": "holder",
+            "delegate_account": "delegate",
+            "cpi_src_after": False, "cpi_dst_after": True,
+            "cpi_guard_locked_error_code": 42,
+            "refusal_amount": 111111,
+            "before_lock_amount": 10001,
+            "direct_amount": 30000,
+            "approved_amount": 50000,
+            "delegate_refusal_amount": 11111,
+            "delegate_direct_amount": 15001,
+            "into_guard_amount": 20000,
+            "direct_into_guard_amount": 3000,
+            "plain_after_disable_amount": 10003,
+            "final_amount": 7777,
+            "src_amount_before": 1000000,
+            "dst_amount_before": 7,
+            "plain_amount_before": 500000,
+            "supply_after": 1500007,
+            "src_amount_after": 793885,
+            "dst_amount_after": 229122,
+            "plain_amount_after": 477000,
+            "delegated_amount_after": 12777,
+            "src_tail_hex": "020b000100000000000000",
+            "dst_tail_hex": "020b000100010000000000",
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind, "error_code": code,
+                 "signers": list(signers),
+                 "via_cpi": via, "cpi_max_depth": depth,
+                 "cpi_inner_program_ids":
+                     [behavior.TOKEN_2022_PROGRAM_ID]
+                     if depth == 2 else [],
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "model": model}
+                for (label, _ix, ok, _r, signers, model),
+                kind, code, via, depth in zip(
+                    cases, kinds, codes, via_cpi, depths,
+                    strict=True)]}
+
+    def test_multisig_cpi_guard_helper_gate(self):
+        gate = test_validator \
+            ._multisig_cpi_guard_helper_leg_ok
+        leg = self._multisig_cpi_guard_helper_leg()
+        self.assertTrue(gate(leg))
+        self.assertFalse(gate(
+            {**leg, "cpi_src_after": True}))
+        self.assertFalse(gate(
+            {**leg, "cpi_dst_after": False}))
+        self.assertFalse(gate(
+            {**leg, "src_amount_after": 793886}))
+        self.assertFalse(gate(
+            {**leg, "cpi_guard_locked_error_code": 36}))
+        self.assertFalse(gate(
+            {**leg, "helper_fixture_matches_pin": False}))
+        self.assertFalse(gate(
+            {**leg, "helper_elf_sha256": "0" * 64}))
+        self.assertFalse(gate(
+            {**leg, "account_len": 170}))
+
+    def test_multisig_cpi_guard_helper_mutations(self):
+        gate = test_validator \
+            ._multisig_cpi_guard_helper_leg_ok
+        leg = self._multisig_cpi_guard_helper_leg()
+        # A helper shape refusal, a below-threshold
+        # enable or disable, the owner's CPI transfer
+        # out succeeding while locked or re-locked, or
+        # the delegate's CPI transfer out refusing
+        # while locked each fail.
+        for index in (0, 1, 3, 8, 9, 10, 20, 24, 31):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None,
+                     "error_code": None}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "actual_ok": False,
+                 "error_kind": "Custom", "error_code": 42}
+                if i == 15 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+        # The locked refusal reading as the threshold
+        # refusal or with the memo code, a refusal
+        # that moved state, a CPI case logging no CPI
+        # depth, or the source tail still locked each
+        # fail.
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case,
+                 "error_kind":
+                     "MissingRequiredSignature",
+                 "error_code": None}
+                if i == 10 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "error_code": 36}
+                if i == 8 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 8 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "cpi_max_depth": 1}
+                if i == 8 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+        self.assertFalse(gate(
+            {**leg, "src_tail_hex":
+                "020b000100010000000000"}))
+
     def _multisig_memo_cpi_guard_addresses(self):
         roles = ("member_a", "member_b", "member_c",
                  "mallory", "holder", "delegate",
