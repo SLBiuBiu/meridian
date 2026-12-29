@@ -157,6 +157,9 @@ RECEIPTS = {
     "metaplex-candy-guard":
         "proof/receipts/"
         "metaplex-candy-guard-2026-12-29.json",
+    "spl-single-pool":
+        "proof/receipts/"
+        "spl-single-pool-2026-12-29.json",
 }
 
 COLORS = {
