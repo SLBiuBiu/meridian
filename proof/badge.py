@@ -151,6 +151,9 @@ RECEIPTS = {
     "mpl-account-compression":
         "proof/receipts/"
         "mpl-account-compression-2026-12-29.json",
+    "metaplex-candy-machine-v3":
+        "proof/receipts/"
+        "metaplex-candy-machine-v3-2026-12-29.json",
 }
 
 COLORS = {
