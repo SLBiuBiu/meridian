@@ -1551,3 +1551,26 @@ behavior unchecked, verified fresh, not an audit. Outreach 0
 stars 2 forks starter issues unclaimed, awesome PRs open, Up For
 Grabs merged, GitHub API rate-limited partial sweep.
 1074 tests.
+
+## 2026-12-29 iteration 54
+Validator: ScaledUiAmount scheduled multiplier multisig leg 48
+cases exact bytes refusals unchanged. Scheduled multiplier applies
+at its timestamp while stored field stays old until next update;
+scheduling again overwrites pending, overwritten value never
+applies; clearing authority does not cancel a pending schedule,
+it still takes effect with no authority; subnormal, infinite, and
+negative-zero multipliers refuse Custom 66, smallest normal lands
+and truncates conversions to zero. Bridge: static-route
+antecedents refuted in Lean for every proper interval slice
+containing entry, static paths entry to 0 and entry to last pc
+kernel-decided, adding callx antecedents cannot save a proper
+slice; remaining condition SerEntrySliceGuardCondition neither
+discharged nor refuted; census 3358/7024 47.8% over 137
+executions jumps165/629 opcode 0xaf and 65/67 abort sites
+unvisited equivalence not proved. Receipt SPL Single Pool
+fifty-seventh, ID verified official solana-program/single-pool
+declare_id, off-curve PDA authority, verified-build record present
+but recorded before current deployment so it does not cover
+current bytes, IDL/security absent, behavior unchecked, verified
+fresh, not an audit.
+1089 tests.
