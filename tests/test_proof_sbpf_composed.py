@@ -37,12 +37,12 @@ import proofseat  # noqa: E402
 import sbpf  # noqa: E402
 import sbpf_census_abort as ca  # noqa: E402
 import sbpf_census_push as cp  # noqa: E402
+import sbpf_composed as cm  # noqa: E402
 import sbpf_entrypoint_slice as es  # noqa: E402
 import sbpf_fault_char as fc  # noqa: E402
 import sbpf_guard_discharge as gd  # noqa: E402
 import sbpf_guard_fault as gf  # noqa: E402
 import sbpf_halted_char as hc  # noqa: E402
-import sbpf_composed as cm  # noqa: E402
 import sbpf_intext as it  # noqa: E402
 import sbpf_outcome_class as oc  # noqa: E402
 import sbpf_outcome_trace as ot  # noqa: E402
