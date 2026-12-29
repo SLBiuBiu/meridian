@@ -1196,9 +1196,36 @@ member; the helper's own refusals (a token program
 account that is not Token-2022, an unknown tag) pin
 its narrowness. Every refusal leaves every watched
 account's bytes and lamports unchanged, exact modeled
-bytes after every case. CPI approve, burn, close, and
-set-authority out of a locked account are not
-exercised: the helper forwards transfers only.
+bytes after every case.
+
+Then the Token-2022 CPI-guard approve/burn/close/
+set-authority leg, the remainder the transfer leg left:
+the helper also forwards Approve/ApproveChecked,
+Burn/BurnChecked, CloseAccount, and SetAuthority (owner
+and close authority types only), each tag one named
+Token-2022 instruction, no arbitrary-CPI path. Eight
+separate 176-byte sources owned by one 2-of-3 multisig
+are guard-locked, a second 2-of-3 multisig being close
+authority of its two drained sources. The guard refusal
+code is per operation -- burn Custom 43, close 44,
+approve 45, set-authority through CPI 46, owner
+rotation directly while locked 47, beside transfer's
+42 -- and the order differs: burn and close refuse on
+the guard ahead of the threshold (close ahead of a
+wrong authority too, burn not), while approve and
+set-authority check authority and threshold first.
+Direct forms land under the lock except owner rotation;
+a delegate's CPI burn, a CPI close with rent to the
+owner, and a CPI clear of the close authority by the
+close authority itself land under the lock, while the
+owner cannot clear an appointed close authority.
+Disabling at threshold lets the refused CPI operation
+land, re-locking refuses it again, and once unlocked
+the close authority and owner rotate through CPI with
+the former authorities refused. Exact modeled bytes,
+lamports, supply, and delegated amount after every
+case, rent destinations exact. Revoke through CPI and
+confidential operations are not exercised.
 
 Then the Token-2022 scaled-ui-amount multisig leg:
 the last plain extension with no coverage here, and
@@ -2176,6 +2203,7 @@ LEG_NAMES = (
     "token_2022_multisig_memo_default_state",
     "token_2022_multisig_pausable_authority",
     "token_2022_multisig_cpi_guard_helper",
+    "token_2022_multisig_cpi_guard_ops",
     "token_2022_multisig_scaled_ui_amount",
     "address_lookup_table",
     "address_lookup_table_close_cap",
@@ -2289,6 +2317,8 @@ LEG_RESULT_VARS = {
         "multisig_pausable_authority",
     "token_2022_multisig_cpi_guard_helper":
         "multisig_cpi_guard_helper",
+    "token_2022_multisig_cpi_guard_ops":
+        "multisig_cpi_guard_ops",
     "token_2022_multisig_scaled_ui_amount":
         "multisig_scaled_ui_amount",
     "address_lookup_table": "lookup_table",
@@ -25440,8 +25470,8 @@ def _multisig_pausable_authority_leg(url, payer):
 # Every refusal leaves every watched account's bytes
 # and lamports unchanged, exact modeled bytes after
 # every case. CPI approve, burn, close, and
-# set-authority out of a locked account are not
-# exercised: the helper forwards transfers only.
+# set-authority out of a locked account are the
+# cpi_guard_ops leg below.
 CGH_ACCOUNT_LEN = 176
 CGH_PLAIN_LEN = 165
 CGH_SRC_AMOUNT = 1_000_000
@@ -25461,8 +25491,8 @@ CGH_CPI_GUARD_LOCKED_CODE = 42
 CGH_HELPER_FIXTURE = (HERE / "cpi-helper-program" / "deploy"
                       / "meridian_cpi_helper.so")
 CGH_HELPER_ELF_SHA256 = (
-    "9e3617b11717844beee71c0cf91176c0ee74b9c77422f6a77af17f621"
-    "dfce2a6")
+    "eb4e7add1e1a46e9dde85b437faa07952711f50c0f642793fe3bf761"
+    "e08944bf")
 
 
 def cpi_helper_transfer_instruction(
@@ -25880,8 +25910,8 @@ def _multisig_cpi_guard_helper_leg(url, payer):
     included, and each case records whether it went
     through the helper and the CPI depth the
     transaction logs show. CPI approve, burn, close,
-    and set-authority out of a locked account are not
-    exercised; not an audit."""
+    and set-authority out of a locked account are the
+    cpi_guard_ops leg below; not an audit."""
     token_key = chain.b58decode(
         behavior.TOKEN_2022_PROGRAM_ID)
     system_key = chain.b58decode(SYSTEM_PROGRAM)
@@ -26098,8 +26128,8 @@ def _multisig_cpi_guard_helper_leg(url, payer):
                 "a separate key and signs no case as "
                 "a member. CPI approve, burn, close, "
                 "and set-authority out of a locked "
-                "account are not exercised; not an "
-                "audit",
+                "account are the cpi_guard_ops leg; "
+                "not an audit",
         "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
         "helper_program_id": helper_kp.address,
         "helper_fixture":
@@ -26196,6 +26226,1111 @@ def _multisig_cpi_guard_helper_leg(url, payer):
         and supply == (final_model["src_amount"]
                        + final_model["dst_amount"]
                        + final_model["plain_amount"]))
+    return leg
+
+
+# --- Token-2022 CPI-guard approve/burn/close/set-authority leg -----
+# The iteration 46 remainder: CPI approve, burn, close, and
+# set-authority out of a CPI-guard-locked account, which the
+# helper leg above could not exercise while the helper
+# forwarded transfers only. The helper now also forwards
+# Approve/ApproveChecked, Burn/BurnChecked, CloseAccount,
+# and SetAuthority (account owner and close authority
+# types only), each tag constructing exactly one
+# Token-2022 instruction with the interface's discriminant
+# and account order, signer and writable flags forwarded
+# exactly, the token program account still checked against
+# the canonical id; no arbitrary-CPI path.
+#
+# Shape: eight separate 176-byte source accounts owned by
+# one 2-of-3 multisig on an extension-free mint, so the
+# terminal and authority-changing operations each get
+# their own locked account: approve, burn, close to a
+# wallet, close to the owner, direct close, close by a
+# close-authority multisig (a second 2-of-3 multisig,
+# appointed before the lock) to a wallet, the same direct,
+# and set-authority. Every account is guard-locked first.
+# The leg pins, per operation, whether the guard
+# refusal -- a distinct Custom code per operation, 43
+# burn, 44 close, 45 approve, 46 set-authority through
+# CPI, 47 owner rotation directly while locked, beside
+# transfer's 42 in the helper leg -- fires ahead of the
+# multisig threshold (one member, a duplicate, a member
+# plus a nonmember, the unsigned multisig beside one
+# member) and ahead of a wrong authority, or whether
+# the operation is not guard-blocked at all: a
+# delegate's CPI burn, a CPI close whose rent
+# destination is the account owner, and a CPI clear of
+# the close authority by the close authority itself are
+# the carve-outs sampled. The order differs by
+# operation: burn and close refuse on the guard ahead
+# of the threshold (close ahead of a wrong authority
+# too, burn not), while approve and set-authority
+# check the authority and threshold first and refuse
+# on the guard only at threshold under the right
+# authority. Direct forms land under the lock (owner
+# rotation is the exception sampled), disabling the
+# guard at threshold lets the refused CPI operation
+# land, and re-locking refuses it again. Exact modeled
+# bytes, lamports, supply, and delegated amount after
+# every case, refusals unchanged; rent destinations are
+# exact (the wallet and the owner multisig each collect
+# the closed accounts' rent). Revoke through CPI,
+# permanent delegate, and confidential operations are
+# not exercised.
+CGO_ACCOUNT_LEN = 176
+CGO_APPROVE_AMOUNT = 1_000_000
+CGO_BURN_AMOUNT = 1_000_000
+CGO_SETAUTH_AMOUNT = 500_000
+CGO_WALLET_LAMPORTS = 1_000_000
+CGO_REFUSAL_AMOUNT = 111_111
+CGO_DIRECT_APPROVE_AMOUNT = 50_000
+CGO_DIRECT_APPROVE_CHECKED_AMOUNT = 60_000
+CGO_DIRECT_BURN_AMOUNT = 100_001
+CGO_DIRECT_BURN_CHECKED_AMOUNT = 200_003
+CGO_DELEGATE_APPROVED_AMOUNT = 400_000
+CGO_DELEGATE_BURN_AMOUNT = 123_457
+CGO_NEW_OWNER_APPROVE_AMOUNT = 25_000
+# Guard refusal codes are per operation in the pinned
+# bytes, not one shared code: transfer is Custom 42 in
+# the helper leg; here burn, close, approve, and
+# set-authority through CPI refuse 43, 44, 45, and 46,
+# and rotating the owner directly while locked 47.
+CGO_BURN_LOCKED_CODE = 43
+CGO_CLOSE_LOCKED_CODE = 44
+CGO_APPROVE_LOCKED_CODE = 45
+CGO_SET_AUTHORITY_LOCKED_CODE = 46
+CGO_SET_OWNER_LOCKED_CODE = 47
+CGO_OWNER_MISMATCH_CODE = 4
+CGO_SOURCES = ("approve_src", "burn_src", "close_src",
+               "close_owner_src", "close_direct_src",
+               "close_auth_src", "close_auth_direct_src",
+               "setauth_src")
+
+
+def cpi_helper_op_instruction(
+        helper, op, src, mint, other, authority,
+        signer_accounts, amount=0, authority_type=None,
+        new_authority=None, authority_signer=False,
+        other_writable=False, tag=None):
+    """CPI-helper approve/burn/close/set-authority tuple.
+    Pure. op names the helper tag: approve 2,
+    approve_checked 3, burn 4, burn_checked 5, close 6,
+    set_authority 7 (tag overrides, for refusal shapes).
+    Accounts are the token program, then the forwarded
+    instruction's accounts in its own order: approve
+    source, delegate (other), authority; approve_checked
+    source, mint, delegate, authority; burn source,
+    mint (writable: supply falls), authority; close
+    account, rent destination (other, writable),
+    authority; set_authority account, authority; then
+    the multisig signer accounts [(pubkey, signer)].
+    Amount forms carry [tag, amount u64, decimals] like
+    the transfer tags; close carries the tag alone;
+    set_authority carries [tag, authority_type, COption
+    new authority]. The helper forwards the signer and
+    writable flags exactly as listed here."""
+    tags = {"approve": 2, "approve_checked": 3,
+            "burn": 4, "burn_checked": 5, "close": 6,
+            "set_authority": 7}
+    token = (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+             False, False)
+    signers = [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts]
+    auth = (authority, authority_signer, False)
+    if op == "approve":
+        accounts = [token, (src, False, True),
+                    (other, False, other_writable), auth]
+    elif op == "approve_checked":
+        accounts = [token, (src, False, True),
+                    (mint, False, False),
+                    (other, False, other_writable), auth]
+    elif op in ("burn", "burn_checked"):
+        accounts = [token, (src, False, True),
+                    (mint, False, True), auth]
+    elif op == "close":
+        accounts = [token, (src, False, True),
+                    (other, False, True), auth]
+    elif op == "set_authority":
+        accounts = [token, (src, False, True), auth]
+    else:
+        raise ValueError(op)
+    if op in ("approve", "approve_checked", "burn",
+              "burn_checked"):
+        data = (bytes([tag if tag is not None else tags[op]])
+                + struct.pack("<Q", amount)
+                + bytes([behavior.DECIMALS]))
+    elif op == "close":
+        data = bytes([tag if tag is not None else tags[op]])
+    else:
+        data = (bytes([tag if tag is not None else tags[op],
+                       authority_type])
+                + (b"\x00" if new_authority is None
+                   else b"\x01" + new_authority))
+    return (helper, accounts + signers, data)
+
+
+def cpi_guard_ops_account_bytes(acct, pubkeys, mint):
+    """Exact modeled bytes of one 176-byte source. Pure.
+    The 165-byte base account (owner, delegate, and
+    close authority by role), account type 2, then the
+    CpiGuard TLV (type 11) once the guard has first
+    been enabled, zero-padded to 176 bytes."""
+    out = (behavior.encode_account({
+               "initialized": True, "mint": mint,
+               "owner": pubkeys[acct["owner"]],
+               "amount": acct["amount"],
+               "delegate": (pubkeys[acct["delegate"]]
+                            if acct["delegate"] else None),
+               "state": 1, "is_native": None,
+               "delegated_amount": acct["delegated"],
+               "close_authority": (
+                   pubkeys[acct["close_authority"]]
+                   if acct["close_authority"] else None)})
+           + bytes([2]))
+    if acct["guard"] is not None:
+        out += (struct.pack("<HH", 11, 1)
+                + bytes([1 if acct["guard"] else 0]))
+    return out + bytes(CGO_ACCOUNT_LEN - len(out))
+
+
+def multisig_cpi_guard_ops_cases(addresses):
+    """(label, instruction, expect_ok, reason, signers,
+    model) rows. Pure. addresses carries member_a..c,
+    mallory, holder, delegate, new_owner, multisig,
+    multisig2, mint, wallet, helper, and the eight
+    CGO_SOURCES. Both multisigs are already initialized
+    2-of-3 over the same members; the owner multisig
+    owns every source; the close-authority sources
+    already name multisig2 as close authority; no guard
+    is enabled and no delegate approved before the first
+    case. Model is the exact state after the case:
+    supply, rent-closing counts for the wallet and the
+    owner multisig, and per source the amount, owner,
+    delegate, delegated amount, close authority, guard
+    flag (None before its first enable), and closure.
+    Each refusal differs from a succeeding instruction
+    in one respect -- the lock, the threshold, the
+    signer set, the authority, or the rent destination
+    -- so the refusal is attributable to that one
+    difference."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig = addresses["multisig"]
+    multisig2 = addresses["multisig2"]
+    mint = addresses["mint"]
+    wallet = addresses["wallet"]
+    mallory = addresses["mallory"]
+    holder = addresses["holder"]
+    delegate = addresses["delegate"]
+    new_owner = addresses["new_owner"]
+    helper = addresses["helper"]
+    token_2022 = behavior.TOKEN_2022_PROGRAM_ID
+    src = {role: addresses[role] for role in CGO_SOURCES}
+
+    def fresh(amount, close_authority=None):
+        return {"amount": amount, "owner": "multisig",
+                "delegate": None, "delegated": 0,
+                "close_authority": close_authority,
+                "guard": None, "closed": False}
+
+    model = {
+        "supply": (CGO_APPROVE_AMOUNT + CGO_BURN_AMOUNT
+                   + CGO_SETAUTH_AMOUNT),
+        "wallet_rent_closes": 0,
+        "multisig_rent_closes": 0,
+        "approve_src": fresh(CGO_APPROVE_AMOUNT),
+        "burn_src": fresh(CGO_BURN_AMOUNT),
+        "close_src": fresh(0),
+        "close_owner_src": fresh(0),
+        "close_direct_src": fresh(0),
+        "close_auth_src": fresh(0, "multisig2"),
+        "close_auth_direct_src": fresh(0, "multisig2"),
+        "setauth_src": fresh(CGO_SETAUTH_AMOUNT),
+    }
+    rows = []
+
+    def add(label, instruction, expect_ok, reason, signers,
+            **updates):
+        nonlocal model
+        model = {**model}
+        for key, value in updates.items():
+            if key in CGO_SOURCES:
+                model[key] = {**model[key], **value}
+            else:
+                model[key] = value
+        rows.append((label, instruction, expect_ok, reason,
+                     signers, model))
+
+    def guard(role, signer_accounts, enable=True,
+              authority=None, authority_signer=False):
+        return cpi_guard_instruction(
+            src[role], authority or multisig,
+            signer_accounts, enable,
+            authority_signer=authority_signer)
+
+    def cpi(op, role, other, authority, signer_accounts,
+            **kwargs):
+        return cpi_helper_op_instruction(
+            helper, op, src[role], mint, other, authority,
+            signer_accounts, **kwargs)
+
+    two = [(a, True), (b, True)]
+    two_names = ("member_a", "member_b")
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    unsigned = ("the unsigned multisig account listed "
+                "beside one member is not its own member "
+                "and does not count toward the threshold")
+    refusal = CGO_REFUSAL_AMOUNT
+
+    # Lock every source. The enable refusal battery runs
+    # on the approve source; the rest lock at threshold.
+    add("enable-guard-approve-one-member",
+        guard("approve_src", [(a, True)]),
+        False, threshold, ("member_a",))
+    add("enable-guard-approve-duplicate-member",
+        guard("approve_src", [(a, True), (a, True)]),
+        False, duplicate, ("member_a",))
+    add("enable-guard-approve-member-and-nonmember",
+        guard("approve_src", [(a, True), (mallory, True)]),
+        False, nonmember, ("member_a", "mallory"))
+    add("enable-guard-approve-unsigned-multisig-beside-"
+        "one-member",
+        guard("approve_src", [(multisig, False), (a, True)]),
+        False, unsigned, ("member_a",))
+    for role in CGO_SOURCES:
+        add(f"enable-guard-{role[:-4].replace('_', '-')}-"
+            "two-members",
+            guard(role, two), True, None, two_names,
+            **{role: {"guard": True}})
+
+    # Approve: the owner's CPI approve out of the locked
+    # account, plain and checked, refuses on the guard
+    # at threshold, while every below-threshold shape
+    # and a wrong authority refuse on the authority
+    # check first; then the direct forms land under the
+    # lock, disabling lets the CPI approve land, and
+    # re-locking refuses it again.
+    locked_approve = ("the source is CPI-guard locked; "
+                      "approving a delegate through CPI "
+                      "is refused")
+    add("cpi-approve-from-locked-source",
+        cpi("approve", "approve_src", delegate, multisig,
+            two, amount=refusal),
+        False, locked_approve, two_names)
+    add("cpi-approve-checked-from-locked-source",
+        cpi("approve_checked", "approve_src", delegate,
+            multisig, two, amount=refusal),
+        False, locked_approve, two_names)
+    add("cpi-approve-from-locked-source-one-member",
+        cpi("approve", "approve_src", delegate, multisig,
+            [(a, True)], amount=refusal),
+        False, locked_approve + "; one member is also "
+               "below the threshold", ("member_a",))
+    add("cpi-approve-from-locked-source-duplicate-member",
+        cpi("approve", "approve_src", delegate, multisig,
+            [(a, True), (a, True)], amount=refusal),
+        False, locked_approve + "; a duplicate listing "
+               "is also one distinct member",
+        ("member_a",))
+    add("cpi-approve-from-locked-source-member-and-"
+        "nonmember",
+        cpi("approve", "approve_src", delegate, multisig,
+            [(a, True), (mallory, True)], amount=refusal),
+        False, locked_approve + "; a nonmember "
+               "signature also does not count toward "
+               "the threshold", ("member_a", "mallory"))
+    add("cpi-approve-from-locked-source-unsigned-"
+        "multisig-beside-one-member",
+        cpi("approve", "approve_src", delegate, multisig,
+            [(multisig, False), (a, True)], amount=refusal),
+        False, locked_approve + "; the unsigned "
+               "multisig beside one member also does "
+               "not count toward the threshold",
+        ("member_a",))
+    add("cpi-approve-from-locked-source-wrong-authority",
+        cpi("approve", "approve_src", delegate, mallory,
+            [], amount=refusal, authority_signer=True),
+        False, locked_approve + "; the authority is "
+               "also not the owner", ("mallory",))
+    add("direct-approve-while-locked",
+        multisig_approve_instruction(
+            src["approve_src"], delegate, multisig,
+            CGO_DIRECT_APPROVE_AMOUNT, token_2022,
+            signer_accounts=two, owner_signer=False),
+        True, None, two_names,
+        approve_src={"delegate": "delegate",
+                     "delegated": CGO_DIRECT_APPROVE_AMOUNT})
+    add("direct-approve-checked-while-locked",
+        multisig_approve_checked_instruction(
+            src["approve_src"], mint, delegate, multisig,
+            two, CGO_DIRECT_APPROVE_CHECKED_AMOUNT,
+            token_2022),
+        True, None, two_names,
+        approve_src={
+            "delegated": CGO_DIRECT_APPROVE_CHECKED_AMOUNT})
+    add("disable-guard-approve-one-member",
+        guard("approve_src", [(b, True)], enable=False),
+        False, threshold, ("member_b",))
+    add("disable-guard-approve-two-members",
+        guard("approve_src", [(b, True), (c, True)],
+              enable=False),
+        True, None, ("member_b", "member_c"),
+        approve_src={"guard": False})
+    add("cpi-approve-from-unlocked-source",
+        cpi("approve", "approve_src", delegate, multisig,
+            two, amount=refusal),
+        True, None, two_names,
+        approve_src={"delegated": refusal})
+    add("enable-guard-approve-again-two-members",
+        guard("approve_src", [(a, True), (c, True)]),
+        True, None, ("member_a", "member_c"),
+        approve_src={"guard": True})
+    add("cpi-approve-from-relocked-source",
+        cpi("approve", "approve_src", delegate, multisig,
+            [(a, True), (c, True)], amount=refusal),
+        False, locked_approve, ("member_a", "member_c"))
+
+    # Burn: the owner's CPI burn out of the locked
+    # account, plain and checked, refuses on the guard
+    # at threshold and in every below-threshold shape,
+    # while a wrong authority refuses on the authority
+    # check first; the direct burns land under the lock;
+    # an approved delegate's CPI burns land under the
+    # lock, unlike the owner's; disabling lets the
+    # owner's CPI burn land and re-locking refuses it.
+    locked_burn = ("the source is CPI-guard locked; the "
+                   "owner burning through CPI is refused")
+    burn_amount = CGO_BURN_AMOUNT
+    supply = model["supply"]
+    add("cpi-burn-by-owner-from-locked-source",
+        cpi("burn", "burn_src", None, multisig, two,
+            amount=refusal),
+        False, locked_burn, two_names)
+    add("cpi-burn-checked-by-owner-from-locked-source",
+        cpi("burn_checked", "burn_src", None, multisig,
+            two, amount=refusal),
+        False, locked_burn, two_names)
+    add("cpi-burn-by-owner-from-locked-source-one-member",
+        cpi("burn", "burn_src", None, multisig,
+            [(a, True)], amount=refusal),
+        False, locked_burn + "; one member is also "
+               "below the threshold", ("member_a",))
+    add("cpi-burn-by-owner-from-locked-source-duplicate-"
+        "member",
+        cpi("burn", "burn_src", None, multisig,
+            [(a, True), (a, True)], amount=refusal),
+        False, locked_burn + "; a duplicate listing is "
+               "also one distinct member", ("member_a",))
+    add("cpi-burn-by-owner-from-locked-source-member-"
+        "and-nonmember",
+        cpi("burn", "burn_src", None, multisig,
+            [(a, True), (mallory, True)], amount=refusal),
+        False, locked_burn + "; a nonmember signature "
+               "also does not count toward the "
+               "threshold", ("member_a", "mallory"))
+    add("cpi-burn-by-owner-from-locked-source-unsigned-"
+        "multisig-beside-one-member",
+        cpi("burn", "burn_src", None, multisig,
+            [(multisig, False), (a, True)], amount=refusal),
+        False, locked_burn + "; the unsigned multisig "
+               "beside one member also does not count "
+               "toward the threshold", ("member_a",))
+    add("cpi-burn-from-locked-source-wrong-authority",
+        cpi("burn", "burn_src", None, mallory, [],
+            amount=refusal, authority_signer=True),
+        False, locked_burn + "; the authority is also "
+               "neither owner nor delegate", ("mallory",))
+    burn_amount -= CGO_DIRECT_BURN_AMOUNT
+    supply -= CGO_DIRECT_BURN_AMOUNT
+    add("direct-burn-while-locked",
+        multisig_burn_instruction(
+            src["burn_src"], mint, multisig, two,
+            CGO_DIRECT_BURN_AMOUNT, token_2022),
+        True, None, two_names, supply=supply,
+        burn_src={"amount": burn_amount})
+    burn_amount -= CGO_DIRECT_BURN_CHECKED_AMOUNT
+    supply -= CGO_DIRECT_BURN_CHECKED_AMOUNT
+    add("direct-burn-checked-while-locked",
+        multisig_burn_instruction(
+            src["burn_src"], mint, multisig, two,
+            CGO_DIRECT_BURN_CHECKED_AMOUNT, token_2022,
+            checked=True),
+        True, None, two_names, supply=supply,
+        burn_src={"amount": burn_amount})
+    add("direct-approve-delegate-on-burn-source",
+        multisig_approve_instruction(
+            src["burn_src"], delegate, multisig,
+            CGO_DELEGATE_APPROVED_AMOUNT, token_2022,
+            signer_accounts=two, owner_signer=False),
+        True, None, two_names,
+        burn_src={"delegate": "delegate",
+                  "delegated": CGO_DELEGATE_APPROVED_AMOUNT})
+    burn_amount -= CGO_DELEGATE_BURN_AMOUNT
+    supply -= CGO_DELEGATE_BURN_AMOUNT
+    add("cpi-burn-by-delegate-from-locked-source",
+        cpi("burn", "burn_src", None, delegate, [],
+            amount=CGO_DELEGATE_BURN_AMOUNT,
+            authority_signer=True),
+        True, None, ("delegate",), supply=supply,
+        burn_src={
+            "amount": burn_amount,
+            "delegated": (CGO_DELEGATE_APPROVED_AMOUNT
+                          - CGO_DELEGATE_BURN_AMOUNT)})
+    burn_amount -= refusal
+    supply -= refusal
+    add("cpi-burn-checked-by-delegate-from-locked-source",
+        cpi("burn_checked", "burn_src", None, delegate,
+            [], amount=refusal, authority_signer=True),
+        True, None, ("delegate",), supply=supply,
+        burn_src={
+            "amount": burn_amount,
+            "delegated": (CGO_DELEGATE_APPROVED_AMOUNT
+                          - CGO_DELEGATE_BURN_AMOUNT
+                          - refusal)})
+    add("disable-guard-burn-one-member",
+        guard("burn_src", [(b, True)], enable=False),
+        False, threshold, ("member_b",))
+    add("disable-guard-burn-two-members",
+        guard("burn_src", [(b, True), (c, True)],
+              enable=False),
+        True, None, ("member_b", "member_c"),
+        burn_src={"guard": False})
+    burn_amount -= refusal
+    supply -= refusal
+    add("cpi-burn-by-owner-from-unlocked-source",
+        cpi("burn", "burn_src", None, multisig, two,
+            amount=refusal),
+        True, None, two_names, supply=supply,
+        burn_src={"amount": burn_amount})
+    add("enable-guard-burn-again-two-members",
+        guard("burn_src", [(a, True), (c, True)]),
+        True, None, ("member_a", "member_c"),
+        burn_src={"guard": True})
+    add("cpi-burn-by-owner-from-relocked-source",
+        cpi("burn", "burn_src", None, multisig,
+            [(a, True), (c, True)], amount=refusal),
+        False, locked_burn, ("member_a", "member_c"))
+
+    # Close: a CPI close of the drained locked account
+    # sending rent to a wallet refuses at threshold and
+    # below it and under a wrong authority, lands after
+    # disabling, and lands under the lock when the rent
+    # destination is the owner itself (below threshold
+    # it then refuses on the threshold alone); the
+    # direct close to a wallet lands under the lock. The
+    # close-authority multisig's CPI close of its
+    # drained locked account refuses to a wallet and
+    # lands to the owner, rent exact either way; its
+    # direct close to a wallet lands under the lock.
+    locked_close = ("the source is CPI-guard locked; "
+                    "closing through CPI with rent to "
+                    "a destination other than the owner "
+                    "is refused")
+    add("cpi-close-to-wallet-from-locked-source",
+        cpi("close", "close_src", wallet, multisig, two),
+        False, locked_close, two_names)
+    add("cpi-close-to-wallet-from-locked-source-one-"
+        "member",
+        cpi("close", "close_src", wallet, multisig,
+            [(a, True)]),
+        False, locked_close + "; one member is also "
+               "below the threshold", ("member_a",))
+    add("cpi-close-from-locked-source-wrong-authority",
+        cpi("close", "close_src", wallet, mallory, [],
+            authority_signer=True),
+        False, locked_close + "; the authority is also "
+               "neither owner nor close authority",
+        ("mallory",))
+    add("disable-guard-close-two-members",
+        guard("close_src", [(b, True), (c, True)],
+              enable=False),
+        True, None, ("member_b", "member_c"),
+        close_src={"guard": False})
+    add("cpi-close-to-wallet-from-unlocked-source",
+        cpi("close", "close_src", wallet, multisig, two),
+        True, None, two_names, wallet_rent_closes=1,
+        close_src={"closed": True})
+    add("cpi-close-to-owner-from-locked-source-one-member",
+        cpi("close", "close_owner_src", multisig,
+            multisig, [(a, True)]),
+        False, "rent to the owner is not guard-blocked, "
+               "so the refusal is the threshold alone: "
+               + threshold, ("member_a",))
+    add("cpi-close-to-owner-from-locked-source",
+        cpi("close", "close_owner_src", multisig,
+            multisig, two),
+        True, None, two_names, multisig_rent_closes=1,
+        close_owner_src={"closed": True})
+    add("direct-close-to-wallet-while-locked",
+        multisig_close_instruction(
+            src["close_direct_src"], wallet, multisig, two,
+            token_2022),
+        True, None, two_names, wallet_rent_closes=2,
+        close_direct_src={"closed": True})
+    add("cpi-close-by-close-authority-to-wallet-from-"
+        "locked-source",
+        cpi("close", "close_auth_src", wallet, multisig2,
+            two),
+        False, locked_close, two_names)
+    add("cpi-close-by-close-authority-to-wallet-from-"
+        "locked-source-one-member",
+        cpi("close", "close_auth_src", wallet, multisig2,
+            [(a, True)]),
+        False, locked_close + "; one member is also "
+               "below the close-authority threshold",
+        ("member_a",))
+    add("cpi-close-by-close-authority-to-owner-from-"
+        "locked-source",
+        cpi("close", "close_auth_src", multisig,
+            multisig2, two),
+        True, None, two_names, multisig_rent_closes=2,
+        close_auth_src={"closed": True})
+    add("direct-close-by-close-authority-to-wallet-while-"
+        "locked",
+        multisig_close_instruction(
+            src["close_auth_direct_src"], wallet,
+            multisig2, two, token_2022),
+        True, None, two_names, wallet_rent_closes=3,
+        close_auth_direct_src={"closed": True})
+
+    # SetAuthority: adding a close authority through CPI
+    # refuses under the lock at threshold, while the
+    # below-threshold shapes and a wrong authority
+    # refuse on the authority check first; it lands
+    # directly, the owner cannot clear the appointed
+    # close authority, and the close authority clearing
+    # itself through CPI lands under the lock; rotating
+    # the owner refuses through CPI and directly while
+    # locked. After disabling, the close authority
+    # rotates through CPI, the former
+    # close authority is refused, the owner rotates
+    # through CPI, and the former owner is refused
+    # directly and through CPI while the new owner
+    # approves, re-locks, is refused through CPI, and
+    # unlocks.
+    locked_set_close = ("the source is CPI-guard locked; "
+                        "adding or replacing the close "
+                        "authority through CPI is refused")
+    setauth = src["setauth_src"]
+    add("cpi-set-close-authority-from-locked-source",
+        cpi("set_authority", "setauth_src", None,
+            multisig, two, authority_type=3,
+            new_authority=multisig2),
+        False, locked_set_close, two_names)
+    add("cpi-set-close-authority-from-locked-source-one-"
+        "member",
+        cpi("set_authority", "setauth_src", None,
+            multisig, [(a, True)], authority_type=3,
+            new_authority=multisig2),
+        False, locked_set_close + "; one member is also "
+               "below the threshold", ("member_a",))
+    add("cpi-set-close-authority-from-locked-source-"
+        "duplicate-member",
+        cpi("set_authority", "setauth_src", None,
+            multisig, [(a, True), (a, True)],
+            authority_type=3, new_authority=multisig2),
+        False, locked_set_close + "; a duplicate listing "
+               "is also one distinct member",
+        ("member_a",))
+    add("cpi-set-close-authority-from-locked-source-"
+        "member-and-nonmember",
+        cpi("set_authority", "setauth_src", None,
+            multisig, [(a, True), (mallory, True)],
+            authority_type=3, new_authority=multisig2),
+        False, locked_set_close + "; a nonmember "
+               "signature also does not count toward "
+               "the threshold", ("member_a", "mallory"))
+    add("cpi-set-close-authority-from-locked-source-"
+        "unsigned-multisig-beside-one-member",
+        cpi("set_authority", "setauth_src", None,
+            multisig, [(multisig, False), (a, True)],
+            authority_type=3, new_authority=multisig2),
+        False, locked_set_close + "; the unsigned "
+               "multisig beside one member also does "
+               "not count toward the threshold",
+        ("member_a",))
+    add("cpi-set-close-authority-from-locked-source-"
+        "wrong-authority",
+        cpi("set_authority", "setauth_src", None,
+            mallory, [], authority_type=3,
+            new_authority=multisig2,
+            authority_signer=True),
+        False, locked_set_close + "; the authority is "
+               "also neither owner nor close authority",
+        ("mallory",))
+    add("direct-set-close-authority-while-locked",
+        multisig_set_authority_instruction(
+            setauth, multisig, two, 3, multisig2,
+            token_2022),
+        True, None, two_names,
+        setauth_src={"close_authority": "multisig2"})
+    add("cpi-clear-close-authority-by-owner-from-locked-"
+        "source",
+        cpi("set_authority", "setauth_src", None,
+            multisig, two, authority_type=3,
+            new_authority=None),
+        False, "once a close authority is appointed the "
+               "owner cannot clear it; only the close "
+               "authority itself can", two_names)
+    add("cpi-clear-close-authority-by-close-authority-"
+        "from-locked-source",
+        cpi("set_authority", "setauth_src", None,
+            multisig2, two, authority_type=3,
+            new_authority=None),
+        True, None, two_names,
+        setauth_src={"close_authority": None})
+    add("direct-set-close-authority-again-while-locked",
+        multisig_set_authority_instruction(
+            setauth, multisig, two, 3, multisig2,
+            token_2022),
+        True, None, two_names,
+        setauth_src={"close_authority": "multisig2"})
+    locked_set_owner = ("the source is CPI-guard locked; "
+                        "rotating the account owner is "
+                        "refused")
+    add("cpi-set-owner-from-locked-source",
+        cpi("set_authority", "setauth_src", None,
+            multisig, two, authority_type=2,
+            new_authority=new_owner),
+        False, locked_set_owner + " through CPI",
+        two_names)
+    add("direct-set-owner-while-locked",
+        multisig_set_authority_instruction(
+            setauth, multisig, two, 2, new_owner,
+            token_2022),
+        False, locked_set_owner + " even directly",
+        two_names)
+    add("disable-guard-setauth-one-member",
+        guard("setauth_src", [(b, True)], enable=False),
+        False, threshold, ("member_b",))
+    add("disable-guard-setauth-two-members",
+        guard("setauth_src", [(b, True), (c, True)],
+              enable=False),
+        True, None, ("member_b", "member_c"),
+        setauth_src={"guard": False})
+    add("cpi-set-close-authority-from-unlocked-source",
+        cpi("set_authority", "setauth_src", None,
+            multisig2, two, authority_type=3,
+            new_authority=holder),
+        True, None, two_names,
+        setauth_src={"close_authority": "holder"})
+    add("cpi-set-close-authority-by-former-close-"
+        "authority",
+        cpi("set_authority", "setauth_src", None,
+            multisig2, two, authority_type=3,
+            new_authority=mallory),
+        False, "the former close authority no longer "
+               "holds the close authority", two_names)
+    add("cpi-set-owner-from-unlocked-source",
+        cpi("set_authority", "setauth_src", None,
+            multisig, two, authority_type=2,
+            new_authority=new_owner),
+        True, None, two_names,
+        setauth_src={"owner": "new_owner"})
+    add("direct-approve-by-former-owner",
+        multisig_approve_instruction(
+            setauth, delegate, multisig, refusal,
+            token_2022, signer_accounts=two,
+            owner_signer=False),
+        False, "the former owner no longer owns the "
+               "account", two_names)
+    add("cpi-approve-by-former-owner",
+        cpi("approve", "setauth_src", delegate, multisig,
+            two, amount=refusal),
+        False, "the former owner no longer owns the "
+               "account, through CPI as directly",
+        two_names)
+    add("direct-approve-by-new-owner",
+        multisig_approve_instruction(
+            setauth, delegate, new_owner,
+            CGO_NEW_OWNER_APPROVE_AMOUNT, token_2022,
+            owner_signer=True),
+        True, None, ("new_owner",),
+        setauth_src={
+            "delegate": "delegate",
+            "delegated": CGO_NEW_OWNER_APPROVE_AMOUNT})
+    add("enable-guard-by-new-owner",
+        guard("setauth_src", [], authority=new_owner,
+              authority_signer=True),
+        True, None, ("new_owner",),
+        setauth_src={"guard": True})
+    add("cpi-approve-by-new-owner-from-relocked-source",
+        cpi("approve", "setauth_src", delegate,
+            new_owner, [], amount=refusal,
+            authority_signer=True),
+        False, locked_approve, ("new_owner",))
+    add("disable-guard-by-new-owner",
+        guard("setauth_src", [], enable=False,
+              authority=new_owner, authority_signer=True),
+        True, None, ("new_owner",),
+        setauth_src={"guard": False})
+    add("cpi-approve-by-new-owner-from-unlocked-source",
+        cpi("approve", "setauth_src", delegate,
+            new_owner, [], amount=refusal,
+            authority_signer=True),
+        True, None, ("new_owner",),
+        setauth_src={"delegated": refusal})
+    return rows
+
+
+def _multisig_cpi_guard_ops_leg(url, payer):
+    """CPI-guard approve/burn/close/set-authority leg.
+
+    Setup deploys the checked-in CPI helper ELF (sha256
+    pinned, re-asserted by fixture_pin_mismatches
+    before the validator boots) through the upgradeable
+    loader under a throwaway key, then creates the two
+    355-byte multisigs over the same members, the
+    extension-free mint (the validator payer is mint
+    authority, no freeze authority), the eight 176-byte
+    sources, and the rent wallet, appoints the second
+    multisig close authority of its two sources, and
+    mints the modeled balances. The
+    multisig_cpi_guard_ops_cases sequence then runs as
+    signed transactions with the validator payer as fee
+    payer only; bytes and lamports of both multisigs,
+    the mint, the wallet, and every source are read
+    back after every case and compared to the exact
+    modeled state, refusals included. Revoke through
+    CPI and confidential operations are not exercised;
+    not an audit."""
+    token_key = chain.b58decode(
+        behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-cpi-guard-ops-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    delegate = throwaway("delegate")
+    new_owner = throwaway("new-owner")
+    wallet_kp = throwaway("wallet")
+    helper_kp = throwaway("helper-program")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "multisig2", "mint")
+        + CGO_SOURCES}
+    multisig = account_kps["multisig"].pubkey
+    multisig2 = account_kps["multisig2"].pubkey
+    mint = account_kps["mint"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    helper_elf = CGH_HELPER_FIXTURE.read_bytes()
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    for step in deploy_program(url, payer, helper_kp,
+                               helper_elf):
+        setup.append({"step": "deploy-helper-"
+                              + step["step"],
+                      "sig": step.get("sig"),
+                      "err": step.get("err")})
+    spaces = {"multisig": MULTISIG_LEN,
+              "multisig2": MULTISIG_LEN,
+              "mint": behavior.MINT_LEN,
+              **{role: CGO_ACCOUNT_LEN
+                 for role in CGO_SOURCES}}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True),
+             (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    send_step("fund-wallet", [payer], [(
+        system_key,
+        [(payer.pubkey, True, True),
+         (wallet_kp.pubkey, False, True)],
+        struct.pack("<IQ", 2, CGO_WALLET_LAMPORTS))])
+    for role in ("multisig", "multisig2"):
+        send_step(f"initialize-{role}", [payer], [
+            initialize_multisig_instruction(
+                account_kps[role].pubkey, members,
+                MULTISIG_M, behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, payer.pubkey, None,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    for role in CGO_SOURCES:
+        send_step(f"initialize-{role}", [payer], [
+            initialize_account3_instruction(
+                account_kps[role].pubkey, mint, multisig,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, role, amount in (
+            ("mint-approve-amount", "approve_src",
+             CGO_APPROVE_AMOUNT),
+            ("mint-burn-amount", "burn_src",
+             CGO_BURN_AMOUNT),
+            ("mint-setauth-amount", "setauth_src",
+             CGO_SETAUTH_AMOUNT)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint, False, True),
+             (account_kps[role].pubkey, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+    for role in ("close_auth_src", "close_auth_direct_src"):
+        send_step(f"appoint-close-authority-{role}",
+                  [payer] + [member_kps[r] for r in
+                             ("member_a", "member_b")],
+                  [multisig_set_authority_instruction(
+                      account_kps[role].pubkey, multisig,
+                      [(members[0], True),
+                       (members[1], True)],
+                      3, multisig2,
+                      behavior.TOKEN_2022_PROGRAM_ID)])
+
+    pubkeys = {
+        "multisig": multisig, "multisig2": multisig2,
+        "holder": holder.pubkey,
+        "delegate": delegate.pubkey,
+        "new_owner": new_owner.pubkey,
+        "mallory": mallory.pubkey}
+    watched = {"multisig": multisig,
+               "multisig2": multisig2, "mint": mint,
+               "wallet": wallet_kp.pubkey,
+               **{role: account_kps[role].pubkey
+                  for role in CGO_SOURCES}}
+    account_rent = rents["approve_src"]
+
+    def modeled_state(model):
+        state = {
+            "multisig": (
+                rents["multisig"]
+                + model["multisig_rent_closes"]
+                * account_rent,
+                multisig_bytes(MULTISIG_M, members)),
+            "multisig2": (
+                rents["multisig2"],
+                multisig_bytes(MULTISIG_M, members)),
+            "mint": (
+                rents["mint"],
+                behavior.encode_mint({
+                    "initialized": True,
+                    "decimals": behavior.DECIMALS,
+                    "supply": model["supply"],
+                    "mint_authority": payer.pubkey,
+                    "freeze_authority": None})),
+            "wallet": (
+                CGO_WALLET_LAMPORTS
+                + model["wallet_rent_closes"]
+                * account_rent,
+                b""),
+        }
+        for role in CGO_SOURCES:
+            acct = model[role]
+            state[role] = (
+                (0, None) if acct["closed"] else
+                (rents[role],
+                 cpi_guard_ops_account_bytes(
+                     acct, pubkeys, mint)))
+        return state
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "mallory": mallory.pubkey,
+        "holder": holder.pubkey,
+        "delegate": delegate.pubkey,
+        "new_owner": new_owner.pubkey,
+        "helper": helper_kp.pubkey,
+        **{role: kp.pubkey for role, kp in
+           member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder, "delegate": delegate,
+                  "new_owner": new_owner}
+    cases = multisig_cpi_guard_ops_cases(addresses)
+    pre_model = cases[0][5]
+    previous = snapshot()
+    pre_state_match = previous == modeled_state(pre_model)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        evidence = _tx_evidence(url, sig)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "via_cpi": instruction[0] == helper_kp.pubkey,
+            "cpi_max_depth":
+                evidence["cpi"]["max_depth"],
+            "cpi_inner_program_ids":
+                evidence["cpi"]["inner_program_ids"],
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "error_code": instruction_error_code(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": after == expected,
+            "lamports_match": all(
+                after[role][0] == expected[role][0]
+                for role in watched),
+            "model": model,
+            "evidence": evidence,
+        })
+        previous = after
+        final_model = model
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at "
+                "its canonical id, as in the token "
+                "legs; the caller is the checked-in "
+                "CPI helper (proof/cpi-helper-program, "
+                "sha256 pinned and re-asserted before "
+                "deploy), deployed through the "
+                "upgradeable loader under a throwaway "
+                "key on this local validator and "
+                "nowhere else, forwarding one named "
+                "Token-2022 instruction per tag "
+                "(approve, approve-checked, burn, "
+                "burn-checked, close, set-authority) "
+                "with signer and writable flags as "
+                "granted and the token program account "
+                "checked against the canonical id. "
+                "Eight 176-byte sources owned by one "
+                "2-of-3 multisig carry the CpiGuard "
+                "tail (type 11), each guard-locked; a "
+                "second 2-of-3 multisig is close "
+                "authority of its two drained sources. "
+                "The owner's CPI approve, burn, close "
+                "to a non-owner rent destination, "
+                "close-authority appointment, and "
+                "owner rotation refuse while locked "
+                "with a distinct Custom code per "
+                "operation (43 burn, 44 close, 45 "
+                "approve, 46 set-authority, 47 owner "
+                "rotation directly); burn and close "
+                "refuse on the guard ahead of the "
+                "threshold, approve and set-authority "
+                "check authority and threshold first; "
+                "direct forms land under the lock "
+                "except owner rotation; a delegate's "
+                "CPI burn, a CPI close with rent to "
+                "the owner, and a CPI clear of the "
+                "close authority by the close "
+                "authority itself land under the "
+                "lock, while the owner cannot clear "
+                "an appointed close authority; "
+                "disabling at threshold lets the "
+                "refused CPI operation land and "
+                "re-locking refuses it again; the "
+                "close authority and the owner rotate "
+                "through CPI once unlocked and the "
+                "former authorities are refused. The "
+                "fee payer is a separate key and "
+                "signs no case as a member. Revoke "
+                "through CPI and confidential "
+                "operations are not exercised; not an "
+                "audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "helper_program_id": helper_kp.address,
+        "helper_fixture":
+            "proof/cpi-helper-program/deploy/"
+            "meridian_cpi_helper.so",
+        "helper_elf_bytes": len(helper_elf),
+        "helper_elf_sha256":
+            hashlib.sha256(helper_elf).hexdigest(),
+        "helper_pin_sha256": CGH_HELPER_ELF_SHA256,
+        "helper_fixture_matches_pin":
+            hashlib.sha256(helper_elf).hexdigest()
+            == CGH_HELPER_ELF_SHA256,
+        "helper_sbpf_version":
+            helper_elf[0x30] if len(helper_elf) > 0x30
+            else None,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "close_authority_multisig_account":
+            chain.b58encode(multisig2),
+        "mint": chain.b58encode(mint),
+        "mint_len": behavior.MINT_LEN,
+        "account_len": CGO_ACCOUNT_LEN,
+        "account_rent": account_rent,
+        "wallet_account": chain.b58encode(wallet_kp.pubkey),
+        "wallet_lamports_before": CGO_WALLET_LAMPORTS,
+        "wallet_lamports_after":
+            CGO_WALLET_LAMPORTS
+            + final_model["wallet_rent_closes"]
+            * account_rent,
+        "multisig_lamports_after":
+            rents["multisig"]
+            + final_model["multisig_rent_closes"]
+            * account_rent,
+        "wallet_rent_closes":
+            final_model["wallet_rent_closes"],
+        "multisig_rent_closes":
+            final_model["multisig_rent_closes"],
+        "cpi_guard_locked_error_codes": {
+            "burn": CGO_BURN_LOCKED_CODE,
+            "close": CGO_CLOSE_LOCKED_CODE,
+            "approve": CGO_APPROVE_LOCKED_CODE,
+            "set_authority":
+                CGO_SET_AUTHORITY_LOCKED_CODE,
+            "set_owner_direct": CGO_SET_OWNER_LOCKED_CODE},
+        "owner_mismatch_error_code":
+            CGO_OWNER_MISMATCH_CODE,
+        "refusal_amount": CGO_REFUSAL_AMOUNT,
+        "supply_before": (CGO_APPROVE_AMOUNT
+                          + CGO_BURN_AMOUNT
+                          + CGO_SETAUTH_AMOUNT),
+        "supply_after": final_model["supply"],
+        "sources_after": {
+            role: final_model[role] for role in CGO_SOURCES},
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: previous[role]
+            == modeled_state(final_model)[role]
+            for role in watched},
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and leg["helper_fixture_matches_pin"]
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values())
+        and final_model["supply"] == sum(
+            final_model[role]["amount"]
+            for role in CGO_SOURCES
+            if not final_model[role]["closed"]))
     return leg
 
 
@@ -32997,6 +34132,11 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 multisig_cpi_guard_helper = \
                     _multisig_cpi_guard_helper_leg(url, payer)
                 multisig_cpi_guard_helper["preload"] = preload
+            if "token_2022_multisig_cpi_guard_ops" \
+                    in selected:
+                multisig_cpi_guard_ops = \
+                    _multisig_cpi_guard_ops_leg(url, payer)
+                multisig_cpi_guard_ops["preload"] = preload
             if "token_2022_multisig_scaled_ui_amount" \
                     in selected:
                 multisig_scaled_ui_amount = \
@@ -40357,7 +41497,7 @@ def _multisig_cpi_guard_helper_leg_ok(leg):
         and leg.get("helper_fixture")
             == "proof/cpi-helper-program/deploy/"
                "meridian_cpi_helper.so"
-        and leg.get("helper_elf_bytes") == 25160
+        and leg.get("helper_elf_bytes") == 25568
         and leg.get("helper_elf_sha256")
             == CGH_HELPER_ELF_SHA256
         and leg.get("helper_pin_sha256")
@@ -40534,6 +41674,281 @@ def _multisig_cpi_guard_helper_leg_ok(leg):
             ["member_a", "member_b", "member_c"],
             ["member_b", "member_c"]])
 
+
+def _multisig_cpi_guard_ops_leg_ok(leg):
+    """Main-gate shape for the CPI-guard approve/burn/
+    close/set-authority leg. Pure. The caller is the
+    checked-in CPI helper (sha256 pinned, sBPF v3)
+    forwarding one named Token-2022 instruction per
+    tag; eight 176-byte sources owned by one 2-of-3
+    multisig carry the CpiGuard tail (type 11), each
+    guard-locked, and a second 2-of-3 multisig is
+    close authority of its two drained sources. The
+    guard refusal code is per operation: burn Custom
+    43, close 44, approve 45, set-authority through
+    CPI 46, owner rotation directly while locked 47.
+    Burn and close refuse on the guard ahead of the
+    threshold (close ahead of a wrong authority too,
+    burn not: wrong authority is Custom 4); approve
+    and set-authority check authority and threshold
+    first (MissingRequiredSignature below threshold,
+    Custom 4 under a wrong authority) and refuse on
+    the guard only at threshold. Direct approve, burn,
+    close, and close-authority appointment land under
+    the lock; a delegate's CPI burn, a CPI close with
+    rent to the owner, and a CPI clear of the close
+    authority by the close authority itself land under
+    the lock, while the owner cannot clear an
+    appointed close authority (Custom 4). Disabling
+    at threshold lets the refused CPI operation land
+    and re-locking refuses it again; once unlocked the
+    close authority and the owner rotate through CPI
+    and the former authorities are refused Custom 4.
+    Rent is exact: the wallet collects three closed
+    accounts' rent, the owner multisig two."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    missing = "MissingRequiredSignature"
+    final_model = (cases[-1].get("model") or {}) if cases \
+        else {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("helper_fixture")
+            == "proof/cpi-helper-program/deploy/"
+               "meridian_cpi_helper.so"
+        and leg.get("helper_elf_bytes") == 25568
+        and leg.get("helper_elf_sha256")
+            == CGH_HELPER_ELF_SHA256
+        and leg.get("helper_pin_sha256")
+            == CGH_HELPER_ELF_SHA256
+        and leg.get("helper_fixture_matches_pin") is True
+        and leg.get("helper_sbpf_version") == 3
+        and leg.get("helper_program_id")
+        and leg.get("helper_program_id")
+            not in members
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("close_authority_multisig_account")
+        and leg.get("close_authority_multisig_account")
+            != leg.get("multisig_account")
+        and leg.get("mint_len") == behavior.MINT_LEN
+        and leg.get("account_len") == CGO_ACCOUNT_LEN
+        and leg.get("cpi_guard_locked_error_codes") == {
+            "burn": CGO_BURN_LOCKED_CODE,
+            "close": CGO_CLOSE_LOCKED_CODE,
+            "approve": CGO_APPROVE_LOCKED_CODE,
+            "set_authority":
+                CGO_SET_AUTHORITY_LOCKED_CODE,
+            "set_owner_direct": CGO_SET_OWNER_LOCKED_CODE}
+        and leg.get("owner_mismatch_error_code")
+            == CGO_OWNER_MISMATCH_CODE
+        and leg.get("refusal_amount")
+            == CGO_REFUSAL_AMOUNT
+        and leg.get("supply_before") == 2500000
+        and leg.get("supply_after") == 1854317
+        and leg.get("wallet_rent_closes") == 3
+        and leg.get("multisig_rent_closes") == 2
+        and leg.get("wallet_lamports_after")
+            == leg.get("wallet_lamports_before")
+            + 3 * (leg.get("account_rent") or 0)
+        and final_model.get("supply") == 1854317
+        and final_model.get("wallet_rent_closes") == 3
+        and final_model.get("multisig_rent_closes") == 2
+        and (final_model.get("approve_src") or {})
+            .get("guard") is True
+        and (final_model.get("burn_src") or {})
+            .get("amount") == 354317
+        and (final_model.get("burn_src") or {})
+            .get("delegated") == 165432
+        and (final_model.get("setauth_src") or {})
+            .get("owner") == "new_owner"
+        and (final_model.get("setauth_src") or {})
+            .get("close_authority") == "holder"
+        and all((final_model.get(role) or {})
+                .get("closed")
+                for role in ("close_src", "close_owner_src",
+                             "close_direct_src",
+                             "close_auth_src",
+                             "close_auth_direct_src"))
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all(c.get("cpi_inner_program_ids")
+                == [behavior.TOKEN_2022_PROGRAM_ID]
+                for c in cases
+                if c.get("cpi_max_depth") == 2)
+        and [c.get("label") for c in cases] == [
+            'enable-guard-approve-one-member',
+            'enable-guard-approve-duplicate-member',
+            'enable-guard-approve-member-and-nonmember',
+            'enable-guard-approve-unsigned-multisig-beside-one-member',
+            'enable-guard-approve-two-members',
+            'enable-guard-burn-two-members',
+            'enable-guard-close-two-members',
+            'enable-guard-close-owner-two-members',
+            'enable-guard-close-direct-two-members',
+            'enable-guard-close-auth-two-members',
+            'enable-guard-close-auth-direct-two-members',
+            'enable-guard-setauth-two-members',
+            'cpi-approve-from-locked-source',
+            'cpi-approve-checked-from-locked-source',
+            'cpi-approve-from-locked-source-one-member',
+            'cpi-approve-from-locked-source-duplicate-member',
+            'cpi-approve-from-locked-source-member-and-nonmember',
+            'cpi-approve-from-locked-source-unsigned-'
+            'multisig-beside-one-member',
+            'cpi-approve-from-locked-source-wrong-authority',
+            'direct-approve-while-locked',
+            'direct-approve-checked-while-locked',
+            'disable-guard-approve-one-member',
+            'disable-guard-approve-two-members',
+            'cpi-approve-from-unlocked-source',
+            'enable-guard-approve-again-two-members',
+            'cpi-approve-from-relocked-source',
+            'cpi-burn-by-owner-from-locked-source',
+            'cpi-burn-checked-by-owner-from-locked-source',
+            'cpi-burn-by-owner-from-locked-source-one-member',
+            'cpi-burn-by-owner-from-locked-source-duplicate-member',
+            'cpi-burn-by-owner-from-locked-source-member-and-nonmember',
+            'cpi-burn-by-owner-from-locked-source-'
+            'unsigned-multisig-beside-one-member',
+            'cpi-burn-from-locked-source-wrong-authority',
+            'direct-burn-while-locked',
+            'direct-burn-checked-while-locked',
+            'direct-approve-delegate-on-burn-source',
+            'cpi-burn-by-delegate-from-locked-source',
+            'cpi-burn-checked-by-delegate-from-locked-source',
+            'disable-guard-burn-one-member',
+            'disable-guard-burn-two-members',
+            'cpi-burn-by-owner-from-unlocked-source',
+            'enable-guard-burn-again-two-members',
+            'cpi-burn-by-owner-from-relocked-source',
+            'cpi-close-to-wallet-from-locked-source',
+            'cpi-close-to-wallet-from-locked-source-one-member',
+            'cpi-close-from-locked-source-wrong-authority',
+            'disable-guard-close-two-members',
+            'cpi-close-to-wallet-from-unlocked-source',
+            'cpi-close-to-owner-from-locked-source-one-member',
+            'cpi-close-to-owner-from-locked-source',
+            'direct-close-to-wallet-while-locked',
+            'cpi-close-by-close-authority-to-wallet-from-locked-source',
+            'cpi-close-by-close-authority-to-wallet-'
+            'from-locked-source-one-member',
+            'cpi-close-by-close-authority-to-owner-from-locked-source',
+            'direct-close-by-close-authority-to-wallet-while-locked',
+            'cpi-set-close-authority-from-locked-source',
+            'cpi-set-close-authority-from-locked-source-one-member',
+            'cpi-set-close-authority-from-locked-source-duplicate-member',
+            'cpi-set-close-authority-from-locked-source-member-and-nonmember',
+            'cpi-set-close-authority-from-locked-'
+            'source-unsigned-multisig-beside-one-member',
+            'cpi-set-close-authority-from-locked-source-wrong-authority',
+            'direct-set-close-authority-while-locked',
+            'cpi-clear-close-authority-by-owner-from-locked-source',
+            'cpi-clear-close-authority-by-close-authority-from-locked-source',
+            'direct-set-close-authority-again-while-locked',
+            'cpi-set-owner-from-locked-source',
+            'direct-set-owner-while-locked',
+            'disable-guard-setauth-one-member',
+            'disable-guard-setauth-two-members',
+            'cpi-set-close-authority-from-unlocked-source',
+            'cpi-set-close-authority-by-former-close-authority',
+            'cpi-set-owner-from-unlocked-source',
+            'direct-approve-by-former-owner',
+            'cpi-approve-by-former-owner',
+            'direct-approve-by-new-owner', 'enable-guard-by-new-owner',
+            'cpi-approve-by-new-owner-from-relocked-source',
+            'disable-guard-by-new-owner',
+            'cpi-approve-by-new-owner-from-unlocked-source',]
+        and [c.get("actual_ok") for c in cases] == [
+            False, False, False, False, True, True, True, True, True,
+            True, True, True, False, False, False, False, False, False,
+            False, True, True, False, True, True, True, False, False,
+            False, False, False, False, False, False, True, True, True,
+            True, True, False, True, True, True, False, False, False,
+            False, True, True, False, True, True, False, False, True,
+            True, False, False, False, False, False, False, True,
+            False, True, True, False, False, False, True, True, False,
+            True, False, False, True, True, False, True, True,]
+        and [c.get("error_kind") for c in cases] == [
+            missing, missing, missing, missing, None, None,
+            None, None, None, None, None, None, 'Custom', 'Custom',
+            missing, missing, missing, missing, 'Custom', None,
+            None, missing, None, None, None, 'Custom', 'Custom',
+            'Custom', 'Custom', 'Custom', 'Custom', 'Custom', 'Custom',
+            None, None, None, None, None, missing, None, None, None,
+            'Custom', 'Custom', 'Custom', 'Custom', None, None,
+            missing, None, None, 'Custom', 'Custom', None, None,
+            'Custom', missing, missing, missing, missing,
+            'Custom', None, 'Custom', None, None, 'Custom', 'Custom',
+            missing, None, None, 'Custom', None, 'Custom', 'Custom',
+            None, None, 'Custom', None, None,]
+        and [c.get("error_code") for c in cases] == [
+            None, None, None, None, None, None, None, None, None, None,
+            None, None, 45, 45, None, None, None, None, 4, None, None,
+            None, None, None, None, 45, 43, 43, 43, 43, 43, 43, 4,
+            None, None, None, None, None, None, None, None, None, 43,
+            44, 44, 44, None, None, None, None, None, 44, 44, None,
+            None, 46, None, None, None, None, 4, None, 4, None, None,
+            46, 47, None, None, None, 4, None, 4, 4, None, None, 45,
+            None, None,]
+        and [c.get("via_cpi") for c in cases] == [
+            False, False, False, False, False, False, False, False,
+            False, False, False, False, True, True, True, True, True,
+            True, True, False, False, False, False, True, False, True,
+            True, True, True, True, True, True, True, False, False,
+            False, True, True, False, False, True, False, True, True,
+            True, True, False, True, True, True, False, True, True,
+            True, False, True, True, True, True, True, True, False,
+            True, True, False, True, False, False, False, True, True,
+            True, False, True, False, False, True, False, True,]
+        and [c.get("cpi_max_depth") for c in cases] == [
+            1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 1,
+            1, 1, 1, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 1, 1,
+            2, 1, 2, 2, 2, 2, 1, 2, 2, 2, 1, 2, 2, 2, 1, 2, 2, 2, 2, 2,
+            2, 1, 2, 2, 1, 2, 1, 1, 1, 2, 2, 2, 1, 2, 1, 1, 2, 1, 2,]
+        and [c.get("signers") for c in cases] == [
+            ['member_a'], ['member_a'], ['member_a', 'mallory'],
+            ['member_a'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['member_a'], ['member_a'],
+            ['member_a', 'mallory'], ['member_a'], ['mallory'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_b'], ['member_b', 'member_c'],
+            ['member_a', 'member_b'], ['member_a', 'member_c'],
+            ['member_a', 'member_c'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['member_a'], ['member_a'],
+            ['member_a', 'mallory'], ['member_a'], ['mallory'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['delegate'], ['delegate'],
+            ['member_b'], ['member_b', 'member_c'],
+            ['member_a', 'member_b'], ['member_a', 'member_c'],
+            ['member_a', 'member_c'], ['member_a', 'member_b'],
+            ['member_a'], ['mallory'], ['member_b', 'member_c'],
+            ['member_a', 'member_b'], ['member_a'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['member_a'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['member_a'], ['member_a'],
+            ['member_a', 'mallory'], ['member_a'], ['mallory'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_b'], ['member_b', 'member_c'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['member_a', 'member_b'],
+            ['member_a', 'member_b'], ['new_owner'], ['new_owner'],
+            ['new_owner'], ['new_owner'], ['new_owner'],])
 
 def _lifecycle_ok(out):
     """Main-gate shape for the lifecycle core. Pure."""
@@ -40855,6 +42270,11 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_cpi_guard_helper") or {}),
+        "token_2022_multisig_cpi_guard_ops":
+            lambda: _multisig_cpi_guard_ops_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_cpi_guard_ops") or {}),
         "token_2022_multisig_scaled_ui_amount":
             lambda: _multisig_scaled_ui_amount_leg_ok(
                 out.get(

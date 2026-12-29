@@ -11262,7 +11262,7 @@ class TransactionShapeTest(unittest.TestCase):
         # exactly what the source describes.
         elf = test_validator.CGH_HELPER_FIXTURE \
             .read_bytes()
-        self.assertEqual(len(elf), 25160)
+        self.assertEqual(len(elf), 25568)
         self.assertEqual(
             hashlib.sha256(elf).hexdigest(),
             test_validator.CGH_HELPER_ELF_SHA256)
@@ -11364,7 +11364,7 @@ class TransactionShapeTest(unittest.TestCase):
                 "proof/cpi-helper-program/deploy/"
                 "meridian_cpi_helper.so",
             "helper_program_id": "helper-program",
-            "helper_elf_bytes": 25160,
+            "helper_elf_bytes": 25568,
             "helper_elf_sha256":
                 test_validator.CGH_HELPER_ELF_SHA256,
             "helper_pin_sha256":
@@ -11502,6 +11502,383 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertFalse(gate(
             {**leg, "src_tail_hex":
                 "020b000100010000000000"}))
+
+    def _multisig_cpi_guard_ops_addresses(self):
+        roles = (("member_a", "member_b", "member_c",
+                  "mallory", "holder", "delegate",
+                  "new_owner", "multisig", "multisig2",
+                  "mint", "wallet", "helper")
+                 + test_validator.CGO_SOURCES)
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=201)}
+
+    def test_multisig_cpi_guard_ops_shapes(self):
+        addresses = self._multisig_cpi_guard_ops_addresses()
+        cases = test_validator \
+            .multisig_cpi_guard_ops_cases(addresses)
+        self.assertEqual(len(cases), 79)
+        self.assertEqual(
+            sum(ok for _l, _ix, ok, _r, _s, _m in cases),
+            37)
+        helper = addresses["helper"]
+        token_2022 = chain.b58decode(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        # Every instruction targets the helper or
+        # Token-2022; helper cases name Token-2022 in
+        # the token program slot the helper checks.
+        self.assertTrue(all(
+            ix[0] in (helper, token_2022)
+            for _l, ix, _ok, _r, _s, _m in cases))
+        self.assertTrue(all(
+            ix[1][0][0] == token_2022
+            for _l, ix, _ok, _r, _s, _m in cases
+            if ix[0] == helper))
+        # Helper tags per operation: approve 2,
+        # approve-checked 3, burn 4, burn-checked 5,
+        # close 6, set-authority 7.
+        by_label = {label: ix
+                    for label, ix, _ok, _r, _s, _m
+                    in cases}
+        for label, tag in (
+                ("cpi-approve-from-locked-source", 2),
+                ("cpi-approve-checked-from-locked-source", 3),
+                ("cpi-burn-by-owner-from-locked-source", 4),
+                ("cpi-burn-checked-by-owner-from-locked-"
+                 "source", 5),
+                ("cpi-close-to-wallet-from-locked-source", 6),
+                ("cpi-set-close-authority-from-locked-"
+                 "source", 7),
+                ("cpi-set-owner-from-unlocked-source", 7)):
+            self.assertEqual(by_label[label][2][0], tag,
+                             label)
+        # Close carries the tag alone; set-authority
+        # carries [tag, type, COption]; amount forms
+        # carry [tag, amount u64, decimals], and the
+        # locked refusal amount is the amount that
+        # lands after disabling.
+        self.assertEqual(
+            by_label["cpi-close-to-wallet-from-locked-"
+                     "source"][2], bytes([6]))
+        self.assertEqual(
+            by_label["cpi-set-owner-from-unlocked-source"]
+            [2],
+            bytes([7, 2, 1]) + addresses["new_owner"])
+        self.assertEqual(
+            by_label["cpi-clear-close-authority-by-close-"
+                     "authority-from-locked-source"][2],
+            bytes([7, 3, 0]))
+        for label in ("cpi-approve-from-locked-source",
+                      "cpi-approve-from-unlocked-source",
+                      "cpi-burn-by-owner-from-locked-source",
+                      "cpi-burn-by-owner-from-unlocked-"
+                      "source"):
+            data = by_label[label][2]
+            self.assertEqual(
+                struct.unpack_from("<Q", data, 1)[0],
+                test_validator.CGO_REFUSAL_AMOUNT, label)
+            self.assertEqual(data[9], behavior.DECIMALS,
+                             label)
+        # Refusals leave the model untouched; every
+        # source locks before its operation phase; the
+        # five close sources end closed, rent counts
+        # three to the wallet and two to the owner
+        # multisig, and supply falls only on burns.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        locked_at = cases[11][5]
+        self.assertTrue(all(
+            locked_at[role]["guard"] is True
+            for role in test_validator.CGO_SOURCES))
+        final = cases[-1][5]
+        self.assertEqual(final["supply"], 1854317)
+        self.assertEqual(final["wallet_rent_closes"], 3)
+        self.assertEqual(final["multisig_rent_closes"], 2)
+        for role in ("close_src", "close_owner_src",
+                     "close_direct_src", "close_auth_src",
+                     "close_auth_direct_src"):
+            self.assertTrue(final[role]["closed"], role)
+        self.assertEqual(final["approve_src"]["guard"],
+                         True)
+        self.assertEqual(final["approve_src"]["delegated"],
+                         test_validator.CGO_REFUSAL_AMOUNT)
+        self.assertEqual(final["burn_src"]["amount"],
+                         354317)
+        self.assertEqual(final["burn_src"]["delegated"],
+                         165432)
+        self.assertEqual(final["setauth_src"]["owner"],
+                         "new_owner")
+        self.assertEqual(
+            final["setauth_src"]["close_authority"],
+            "holder")
+        self.assertEqual(
+            sum(final[role]["amount"]
+                for role in test_validator.CGO_SOURCES
+                if not final[role]["closed"]),
+            final["supply"])
+
+    def test_multisig_cpi_guard_ops_layout(self):
+        addresses = self._multisig_cpi_guard_ops_addresses()
+        # The modeled source bytes: 165-byte base, type
+        # 2, CpiGuard TLV once enabled, zero padding;
+        # owner, delegate, and close authority by role.
+        cases = test_validator \
+            .multisig_cpi_guard_ops_cases(addresses)
+        pubkeys = {role: addresses[role] for role in
+                   ("multisig", "multisig2", "holder",
+                    "delegate", "new_owner", "mallory")}
+        final = cases[-1][5]["setauth_src"]
+        data = test_validator.cpi_guard_ops_account_bytes(
+            final, pubkeys, addresses["mint"])
+        self.assertEqual(len(data), 176)
+        self.assertEqual(data[165], 2)
+        self.assertEqual(
+            data[166:],
+            struct.pack("<HH", 11, 1) + b"\x00" + bytes(5))
+        decoded = behavior.decode_account(data)
+        self.assertEqual(
+            decoded["owner"],
+            chain.b58encode(addresses["new_owner"]))
+        self.assertEqual(
+            decoded["close_authority"],
+            chain.b58encode(addresses["holder"]))
+        self.assertEqual(decoded["delegated_amount"],
+                         test_validator.CGO_REFUSAL_AMOUNT)
+        # The op builder forwards each operation's own
+        # account order after the token program slot.
+        helper = addresses["helper"]
+        src = addresses["approve_src"]
+        mint = addresses["mint"]
+        delegate = addresses["delegate"]
+        multisig = addresses["multisig"]
+        member = [(addresses["member_a"], True)]
+        token = chain.b58decode(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        shapes = {
+            "approve": [token, src, delegate, multisig,
+                        addresses["member_a"]],
+            "approve_checked": [token, src, mint, delegate,
+                                multisig,
+                                addresses["member_a"]],
+            "burn": [token, src, mint, multisig,
+                     addresses["member_a"]],
+            "close": [token, src, addresses["wallet"],
+                      multisig, addresses["member_a"]],
+            "set_authority": [token, src, multisig,
+                              addresses["member_a"]],
+        }
+        for op, accounts in shapes.items():
+            ix = test_validator.cpi_helper_op_instruction(
+                helper, op, src, mint,
+                delegate if "approve" in op
+                else addresses["wallet"],
+                multisig, member, amount=5,
+                authority_type=3,
+                new_authority=addresses["multisig2"])
+            self.assertEqual(
+                [account for account, _s, _w in ix[1]],
+                accounts, op)
+        # Burn lists the mint writable (supply falls);
+        # approve lists the delegate readonly.
+        burn = test_validator.cpi_helper_op_instruction(
+            helper, "burn", src, mint, None, multisig,
+            member, amount=5)
+        self.assertEqual(burn[1][2], (mint, False, True))
+        approve = test_validator.cpi_helper_op_instruction(
+            helper, "approve", src, mint, delegate,
+            multisig, member, amount=5)
+        self.assertEqual(approve[1][2],
+                         (delegate, False, False))
+
+    def _multisig_cpi_guard_ops_leg(self):
+        cases = test_validator \
+            .multisig_cpi_guard_ops_cases(
+                self._multisig_cpi_guard_ops_addresses())
+        missing = "MissingRequiredSignature"
+        kinds = (
+            [missing] * 4 + [None] * 8
+            + ["Custom", "Custom"] + [missing] * 4
+            + ["Custom", None, None, missing, None, None,
+               None, "Custom"]
+            + ["Custom"] * 7
+            + [None, None, None, None, None,
+               missing, None, None, None, "Custom"]
+            + ["Custom", "Custom", "Custom", None, None,
+               missing, None, None, "Custom", "Custom",
+               None, None]
+            + ["Custom", missing, missing, missing,
+               missing, "Custom", None, "Custom", None,
+               None, "Custom", "Custom", missing, None,
+               None, "Custom", None, "Custom", "Custom",
+               None, None, "Custom", None, None])
+        codes = (
+            [None] * 12 + [45, 45] + [None] * 4
+            + [4, None, None, None, None, None, None, 45]
+            + [43] * 6
+            + [4, None, None, None, None, None, None,
+               None, None, None, 43]
+            + [44, 44, 44, None, None, None, None, None,
+               44, 44, None, None]
+            + [46, None, None, None, None, 4, None, 4,
+               None, None, 46, 47, None, None, None, 4,
+               None, 4, 4, None, None, 45, None, None])
+        assert len(kinds) == len(cases), len(kinds)
+        assert len(codes) == len(cases), len(codes)
+        rows = []
+        for (label, instruction, ok, _reason, signers,
+             model), kind, code in zip(cases, kinds, codes):
+            via = instruction[0] == \
+                self._multisig_cpi_guard_ops_addresses()[
+                    "helper"]
+            rows.append({
+                "label": label, "actual_ok": ok,
+                "error_kind": kind, "error_code": code,
+                "via_cpi": via,
+                "cpi_max_depth": 2 if via else 1,
+                "cpi_inner_program_ids":
+                    [behavior.TOKEN_2022_PROGRAM_ID]
+                    if via else [],
+                "signers": list(signers),
+                "unchanged": not ok,
+                "state_match": True,
+                "lamports_match": True,
+                "model": model})
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "helper_fixture":
+                "proof/cpi-helper-program/deploy/"
+                "meridian_cpi_helper.so",
+            "helper_elf_bytes": 25568,
+            "helper_elf_sha256":
+                test_validator.CGH_HELPER_ELF_SHA256,
+            "helper_pin_sha256":
+                test_validator.CGH_HELPER_ELF_SHA256,
+            "helper_fixture_matches_pin": True,
+            "helper_sbpf_version": 3,
+            "helper_program_id": "helper-id",
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": test_validator.MULTISIG_M,
+            "multisig_n": 3,
+            "members": ["m1", "m2", "m3"],
+            "multisig_account": "multisig-id",
+            "close_authority_multisig_account":
+                "multisig2-id",
+            "mint_len": behavior.MINT_LEN,
+            "account_len": test_validator.CGO_ACCOUNT_LEN,
+            "account_rent": 782800,
+            "wallet_lamports_before": 1000000,
+            "wallet_lamports_after": 1000000 + 3 * 782800,
+            "wallet_rent_closes": 3,
+            "multisig_rent_closes": 2,
+            "cpi_guard_locked_error_codes": {
+                "burn": 43, "close": 44, "approve": 45,
+                "set_authority": 46,
+                "set_owner_direct": 47},
+            "owner_mismatch_error_code": 4,
+            "refusal_amount":
+                test_validator.CGO_REFUSAL_AMOUNT,
+            "supply_before": 2500000,
+            "supply_after": 1854317,
+            "cases": rows}
+
+    def test_multisig_cpi_guard_ops_gate(self):
+        gate = test_validator \
+            ._multisig_cpi_guard_ops_leg_ok
+        leg = self._multisig_cpi_guard_ops_leg()
+        self.assertTrue(gate(leg))
+        self.assertFalse(gate({**leg, "all_agree": False}))
+        self.assertFalse(gate(
+            {**leg, "supply_after": 1854318}))
+        self.assertFalse(gate(
+            {**leg, "wallet_lamports_after":
+             leg["wallet_lamports_after"] - 1}))
+        self.assertFalse(gate(
+            {**leg, "cpi_guard_locked_error_codes": {
+                **leg["cpi_guard_locked_error_codes"],
+                "approve": 42}}))
+
+    def test_multisig_cpi_guard_ops_mutations(self):
+        gate = test_validator \
+            ._multisig_cpi_guard_ops_leg_ok
+        leg = self._multisig_cpi_guard_ops_leg()
+        labels = [c["label"] for c in leg["cases"]]
+        # A locked CPI approve, burn, close, or
+        # set-authority succeeding, a carve-out
+        # refusing, or the former authorities landing
+        # each fail.
+        for label in (
+                "cpi-approve-from-locked-source",
+                "cpi-burn-by-owner-from-locked-source",
+                "cpi-close-to-wallet-from-locked-source",
+                "cpi-set-close-authority-from-locked-"
+                "source",
+                "cpi-set-owner-from-locked-source",
+                "direct-set-owner-while-locked",
+                "cpi-clear-close-authority-by-owner-from-"
+                "locked-source",
+                "cpi-set-close-authority-by-former-close-"
+                "authority",
+                "direct-approve-by-former-owner"):
+            index = labels.index(label)
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None,
+                     "error_code": None}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ), label)
+        for label in (
+                "cpi-burn-by-delegate-from-locked-source",
+                "cpi-close-to-owner-from-locked-source",
+                "cpi-clear-close-authority-by-close-"
+                "authority-from-locked-source",
+                "cpi-approve-from-unlocked-source",
+                "cpi-set-owner-from-unlocked-source"):
+            index = labels.index(label)
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": False,
+                     "error_kind": "Custom",
+                     "error_code": 45}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ), label)
+        # The order pins: approve below threshold
+        # reading as the guard refusal, burn below
+        # threshold reading as the threshold refusal,
+        # close under a wrong authority reading as the
+        # authority refusal, and a refusal that moved
+        # state each fail.
+        swaps = (
+            ("cpi-approve-from-locked-source-one-member",
+             "Custom", 45),
+            ("cpi-burn-by-owner-from-locked-source-one-"
+             "member", "MissingRequiredSignature", None),
+            ("cpi-close-from-locked-source-wrong-"
+             "authority", "Custom", 4),
+            ("cpi-set-close-authority-from-locked-source-"
+             "one-member", "Custom", 46))
+        for label, kind, code in swaps:
+            index = labels.index(label)
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "error_kind": kind,
+                     "error_code": code}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ), label)
+        index = labels.index(
+            "cpi-approve-from-locked-source")
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == index else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
 
     def _multisig_memo_cpi_guard_addresses(self):
         roles = ("member_a", "member_b", "member_c",

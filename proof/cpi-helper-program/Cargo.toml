@@ -3,7 +3,7 @@ name = "meridian-cpi-helper"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Meridian CPI helper: forwards one Token-2022 transfer as a CPI so the validator leg can exercise CpiGuard outgoing blocking. Test fixture only."
+description = "Meridian CPI helper: forwards one named Token-2022 instruction as a CPI so the validator leg can exercise CpiGuard outgoing blocking. Test fixture only."
 
 [lib]
 crate-type = ["cdylib", "lib"]

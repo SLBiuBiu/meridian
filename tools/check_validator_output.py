@@ -7335,7 +7335,7 @@ def check_token_2022_multisig_cpi_guard_helper(out):
         cg["helper_fixture"] ==
         "proof/cpi-helper-program/deploy/"
         "meridian_cpi_helper.so" and
-        cg["helper_elf_bytes"] == 25160 and
+        cg["helper_elf_bytes"] == 25568 and
         cg["helper_elf_sha256"] == cg["helper_pin_sha256"] and
         cg["helper_fixture_matches_pin"] is True and
         cg["helper_sbpf_version"] == 3 and
@@ -7652,6 +7652,237 @@ def check_token_2022_multisig_cpi_guard_helper(out):
 
 
 
+
+def check_token_2022_multisig_cpi_guard_ops(out):
+    cg = out["token_2022_multisig_cpi_guard_ops"]
+    assert (
+        cg["preload"] == "agave genesis --bpf-program"
+    ), cg
+    assert cg["all_agree"] and cg["pre_state_match"], cg
+    assert (
+        cg["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    ), cg
+    assert (
+        cg["helper_fixture"] ==
+        "proof/cpi-helper-program/deploy/"
+        "meridian_cpi_helper.so" and
+        cg["helper_elf_bytes"] == 25568 and
+        cg["helper_elf_sha256"] == cg["helper_pin_sha256"] and
+        cg["helper_fixture_matches_pin"] is True and
+        cg["helper_sbpf_version"] == 3 and
+        cg["helper_program_id"] not in cg["members"]
+    ), cg
+    assert (
+        cg["multisig_len"] == 355 and
+        len(set(cg["members"])) == 3 and
+        cg["close_authority_multisig_account"] !=
+        cg["multisig_account"]
+    ), cg
+    assert (
+        cg["mint_len"] == 82 and cg["account_len"] == 176
+    ), cg
+    assert (
+        cg["cpi_guard_locked_error_codes"] == {
+            "burn": 43, "close": 44, "approve": 45,
+            "set_authority": 46, "set_owner_direct": 47} and
+        cg["owner_mismatch_error_code"] == 4
+    ), cg
+    assert (
+        cg["supply_before"] == 2500000 and
+        cg["supply_after"] == 1854317 and
+        cg["wallet_rent_closes"] == 3 and
+        cg["multisig_rent_closes"] == 2 and
+        cg["wallet_lamports_after"] ==
+        cg["wallet_lamports_before"] +
+        3 * cg["account_rent"]
+    ), cg
+    assert (
+        [c["label"] for c in cg["cases"]] == [
+        'enable-guard-approve-one-member',
+        'enable-guard-approve-duplicate-member',
+        'enable-guard-approve-member-and-nonmember',
+        'enable-guard-approve-unsigned-multisig-' 'beside-one-member',
+        'enable-guard-approve-two-members',
+        'enable-guard-burn-two-members',
+        'enable-guard-close-two-members',
+        'enable-guard-close-owner-two-members',
+        'enable-guard-close-direct-two-members',
+        'enable-guard-close-auth-two-members',
+        'enable-guard-close-auth-direct-two-members',
+        'enable-guard-setauth-two-members',
+        'cpi-approve-from-locked-source',
+        'cpi-approve-checked-from-locked-source',
+        'cpi-approve-from-locked-source-one-member',
+        'cpi-approve-from-locked-source-duplicate-member',
+        'cpi-approve-from-locked-source-member-and-nonmember',
+        'cpi-approve-from-locked-source-unsigned-' 'multisig-beside-one-member',
+        'cpi-approve-from-locked-source-wrong-authority',
+        'direct-approve-while-locked',
+        'direct-approve-checked-while-locked',
+        'disable-guard-approve-one-member',
+        'disable-guard-approve-two-members',
+        'cpi-approve-from-unlocked-source',
+        'enable-guard-approve-again-two-members',
+        'cpi-approve-from-relocked-source',
+        'cpi-burn-by-owner-from-locked-source',
+        'cpi-burn-checked-by-owner-from-locked-source',
+        'cpi-burn-by-owner-from-locked-source-one-member',
+        'cpi-burn-by-owner-from-locked-source-' 'duplicate-member',
+        'cpi-burn-by-owner-from-locked-source-' 'member-and-nonmember',
+        'cpi-burn-by-owner-from-locked-source-' 'unsigned-multisig-beside-one-member',
+        'cpi-burn-from-locked-source-wrong-authority',
+        'direct-burn-while-locked', 'direct-burn-checked-while-locked',
+        'direct-approve-delegate-on-burn-source',
+        'cpi-burn-by-delegate-from-locked-source',
+        'cpi-burn-checked-by-delegate-from-locked-source',
+        'disable-guard-burn-one-member',
+        'disable-guard-burn-two-members',
+        'cpi-burn-by-owner-from-unlocked-source',
+        'enable-guard-burn-again-two-members',
+        'cpi-burn-by-owner-from-relocked-source',
+        'cpi-close-to-wallet-from-locked-source',
+        'cpi-close-to-wallet-from-locked-source-one-member',
+        'cpi-close-from-locked-source-wrong-authority',
+        'disable-guard-close-two-members',
+        'cpi-close-to-wallet-from-unlocked-source',
+        'cpi-close-to-owner-from-locked-source-one-member',
+        'cpi-close-to-owner-from-locked-source',
+        'direct-close-to-wallet-while-locked',
+        'cpi-close-by-close-authority-to-wallet-' 'from-locked-source',
+        'cpi-close-by-close-authority-to-wallet-' 'from-locked-source-one-member',
+        'cpi-close-by-close-authority-to-owner-' 'from-locked-source',
+        'direct-close-by-close-authority-to-' 'wallet-while-locked',
+        'cpi-set-close-authority-from-locked-source',
+        'cpi-set-close-authority-from-locked-' 'source-one-member',
+        'cpi-set-close-authority-from-locked-' 'source-duplicate-member',
+        'cpi-set-close-authority-from-locked-' 'source-member-and-nonmember',
+        'cpi-set-close-authority-from-locked-' 'source-unsigned-multisig-beside-one-member',
+        'cpi-set-close-authority-from-locked-' 'source-wrong-authority',
+        'direct-set-close-authority-while-locked',
+        'cpi-clear-close-authority-by-owner-from-' 'locked-source',
+        'cpi-clear-close-authority-by-close-' 'authority-from-locked-source',
+        'direct-set-close-authority-again-while-locked',
+        'cpi-set-owner-from-locked-source',
+        'direct-set-owner-while-locked',
+        'disable-guard-setauth-one-member',
+        'disable-guard-setauth-two-members',
+        'cpi-set-close-authority-from-unlocked-source',
+        'cpi-set-close-authority-by-former-close-authority',
+        'cpi-set-owner-from-unlocked-source',
+        'direct-approve-by-former-owner',
+        'cpi-approve-by-former-owner', 'direct-approve-by-new-owner',
+        'enable-guard-by-new-owner',
+        'cpi-approve-by-new-owner-from-relocked-source',
+        'disable-guard-by-new-owner',
+        'cpi-approve-by-new-owner-from-unlocked-source',
+        ]
+    ), cg
+    assert (
+        [c["actual_ok"] for c in cg["cases"]] == [
+        False, False, False, False, True, True, True, True, True, True,
+        True, True, False, False, False, False, False, False, False,
+        True, True, False, True, True, True, False, False, False,
+        False, False, False, False, False, True, True, True, True,
+        True, False, True, True, True, False, False, False, False,
+        True, True, False, True, True, False, False, True, True, False,
+        False, False, False, False, False, True, False, True, True,
+        False, False, False, True, True, False, True, False, False,
+        True, True, False, True, True,
+        ]
+    ), cg
+    assert (
+        [c["error_kind"] for c in cg["cases"]] == [
+        'MissingRequiredSignature', 'MissingRequiredSignature',
+        'MissingRequiredSignature', 'MissingRequiredSignature', None,
+        None, None, None, None, None, None, None, 'Custom', 'Custom',
+        'MissingRequiredSignature', 'MissingRequiredSignature',
+        'MissingRequiredSignature', 'MissingRequiredSignature',
+        'Custom', None, None, 'MissingRequiredSignature', None, None,
+        None, 'Custom', 'Custom', 'Custom', 'Custom', 'Custom',
+        'Custom', 'Custom', 'Custom', None, None, None, None, None,
+        'MissingRequiredSignature', None, None, None, 'Custom',
+        'Custom', 'Custom', 'Custom', None, None,
+        'MissingRequiredSignature', None, None, 'Custom', 'Custom',
+        None, None, 'Custom', 'MissingRequiredSignature',
+        'MissingRequiredSignature', 'MissingRequiredSignature',
+        'MissingRequiredSignature', 'Custom', None, 'Custom', None,
+        None, 'Custom', 'Custom', 'MissingRequiredSignature', None,
+        None, 'Custom', None, 'Custom', 'Custom', None, None, 'Custom',
+        None, None,
+        ]
+    ), cg
+    assert (
+        [c["error_code"] for c in cg["cases"]] == [
+        None, None, None, None, None, None, None, None, None, None,
+        None, None, 45, 45, None, None, None, None, 4, None, None,
+        None, None, None, None, 45, 43, 43, 43, 43, 43, 43, 4, None,
+        None, None, None, None, None, None, None, None, 43, 44, 44, 44,
+        None, None, None, None, None, 44, 44, None, None, 46, None,
+        None, None, None, 4, None, 4, None, None, 46, 47, None, None,
+        None, 4, None, 4, 4, None, None, 45, None, None,
+        ]
+    ), cg
+    assert (
+        [c["via_cpi"] for c in cg["cases"]] == [
+        False, False, False, False, False, False, False, False, False,
+        False, False, False, True, True, True, True, True, True, True,
+        False, False, False, False, True, False, True, True, True,
+        True, True, True, True, True, False, False, False, True, True,
+        False, False, True, False, True, True, True, True, False, True,
+        True, True, False, True, True, True, False, True, True, True,
+        True, True, True, False, True, True, False, True, False, False,
+        False, True, True, True, False, True, False, False, True,
+        False, True,
+        ]
+    ), cg
+    assert (
+        [c["cpi_max_depth"] for c in cg["cases"]] == [
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 1, 1,
+        1, 1, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 1, 1, 2, 1,
+        2, 2, 2, 2, 1, 2, 2, 2, 1, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1, 2,
+        2, 1, 2, 1, 1, 1, 2, 2, 2, 1, 2, 1, 1, 2, 1, 2,
+        ]
+    ), cg
+    assert (
+        [c["signers"] for c in cg["cases"]] == [
+        ['member_a'], ['member_a'], ['member_a', 'mallory'],
+        ['member_a'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['member_a'], ['member_a'],
+        ['member_a', 'mallory'], ['member_a'], ['mallory'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_b'], ['member_b', 'member_c'],
+        ['member_a', 'member_b'], ['member_a', 'member_c'],
+        ['member_a', 'member_c'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['member_a'], ['member_a'],
+        ['member_a', 'mallory'], ['member_a'], ['mallory'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['delegate'], ['delegate'],
+        ['member_b'], ['member_b', 'member_c'],
+        ['member_a', 'member_b'], ['member_a', 'member_c'],
+        ['member_a', 'member_c'], ['member_a', 'member_b'],
+        ['member_a'], ['mallory'], ['member_b', 'member_c'],
+        ['member_a', 'member_b'], ['member_a'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['member_a'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['member_a'], ['member_a'],
+        ['member_a', 'mallory'], ['member_a'], ['mallory'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_b'], ['member_b', 'member_c'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], ['new_owner'], ['new_owner'],
+        ['new_owner'], ['new_owner'], ['new_owner'],
+        ]
+    ), cg
+
 def check_token_2022_multisig_scaled_ui_amount(out):
     su = out["token_2022_multisig_scaled_ui_amount"]
     assert (
@@ -7916,6 +8147,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_pausable_authority,
     "token_2022_multisig_cpi_guard_helper":
         check_token_2022_multisig_cpi_guard_helper,
+    "token_2022_multisig_cpi_guard_ops":
+        check_token_2022_multisig_cpi_guard_ops,
     "token_2022_multisig_scaled_ui_amount":
         check_token_2022_multisig_scaled_ui_amount,
     "address_lookup_table": check_address_lookup_table,
