@@ -182,7 +182,8 @@ LATER_RECEIPTS = {"memo-deserialize-2026-12-27.json",
                   "memo-halted-char-2026-12-28.json",
                   "memo-intext-2026-12-28.json",
                   "memo-composed-2026-12-28.json",
-                  "memo-callx-2026-12-28.json"}
+                  "memo-callx-2026-12-28.json",
+                  "memo-guard-decode-2026-12-29.json"}
 
 NEW_THEOREMS = [
     "mem_distinctSites",

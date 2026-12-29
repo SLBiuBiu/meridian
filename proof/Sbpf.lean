@@ -19037,6 +19037,395 @@ theorem mem_callxSites_iff {fp : FProg}
       simp [hinsn, insnCallxReg]⟩
 
 
+/- Guard-slot decode hypothesis characterized
+   exactly, and shrunk to an opcode condition.
+   Iteration 47's composed statement still
+   assumed, when the guard pc `base + N` is
+   traced and in the text, the decode equality
+   `decodeSlot guardSlot [] = decodeSlot
+   guardSlot nextSlot`: the slice decodes its
+   last slot with no successor, the whole
+   program with the real successor. That
+   equality is not an opaque fact about two
+   decodes. `decode` reads the following
+   slot's immediate in exactly one branch, the
+   lddw branch `op = 0x18`
+   (`decode_nextImm_irrel_of_op_ne`,
+   `decodeSlot_next_irrel_of_opcode_ne`), and
+   an empty following slot has immediate 0
+   (`slotImm_nil`), so the equality holds iff
+   the guard slot's opcode byte is not 0x18,
+   or it is an lddw whose following slot's
+   immediate contributes zero to the high half
+   (`decodeSlot_empty_next_eq_iff`). Agreement
+   at a guard pc is therefore exactly that
+   opcode condition
+   (`fpSlice_agreeAt_guard_of_opcode_ne`,
+   `fpSlice_agreeAt_guard_iff`), and the
+   composed serialized-entry statement follows
+   under the opcode condition in place of the
+   decode equality
+   (`serEntry_composed_of_inText_bound_guard_opcode`):
+   the hypothesis now mentions only the guard
+   slot's opcode byte and, for an lddw guard
+   slot, the following immediate's high half.
+   `guardDecodeOk` packages the condition as a
+   decidable per-pc check, with
+   `guardDecodeOkSites` / `guardDecodeFailSites`
+   the exact site lists
+   (`mem_guardDecodeOkSites_iff`,
+   `mem_guardDecodeFailSites_iff`, lengths
+   summing to the slot count);
+   proof/sbpf_guard_decode.py kernel-decides
+   the failing list of the pinned Memo text
+   (204 lddw sites with a nonzero following
+   immediate, so 7,029 of 7,233 slots pass) and
+   the entrypoint guard slot 794, whose opcode
+   0x95 (exit) is not 0x18, so that slice's
+   guard hypothesis is discharged outright.
+   What remains assumed for a proper slice is
+   unchanged in kind: the in-text bound (or
+   entry plus static closure plus the callx
+   register condition, iteration 48), which
+   still fails / is execution-dependent for
+   proper Memo slices, and now the guard
+   opcode condition only when the guard pc is
+   actually traced in the text. This is the
+   model against itself; it does not prove the
+   model matches the ELF, the interpreter or
+   Agave on any input, unvisited does not mean
+   unreachable, and whole-program equivalence
+   is not proved. proof/sbpf_guard_decode.py
+   kernel-decides the census over one hundred
+   twenty-two executions. -/
+
+/-- The following slot's immediate is read by
+    `decode` only in the lddw branch: at any
+    other opcode the decode does not depend on
+    it at all. -/
+theorem decode_nextImm_irrel_of_op_ne
+    {op dst src : Nat} {off imm a b : Int}
+    (h : op ≠ 0x18) :
+    decode op dst src off imm a
+      = decode op dst src off imm b := by
+  unfold decode
+  split <;> simp_all
+
+/-- An empty following slot has immediate 0:
+    every byte reads 0 past the end. -/
+theorem slotImm_nil : slotImm [] = 0 := by decide
+
+/-- A non-lddw slot decodes the same whatever
+    follows it: the following slot is read only
+    to complete an lddw. -/
+theorem decodeSlot_next_irrel_of_opcode_ne
+    {slot next next' : List Nat}
+    (h : byteAt slot 0 ≠ 0x18) :
+    decodeSlot slot next
+      = decodeSlot slot next' :=
+  decode_nextImm_irrel_of_op_ne h
+
+/-- The guard-slot decode equality, exact: a
+    slot decodes the same with an empty
+    following slot as with the real following
+    slot iff its opcode byte is not 0x18, or it
+    is an lddw whose following immediate
+    contributes zero to the high half of the
+    64-bit immediate. No other slot content
+    matters. -/
+theorem decodeSlot_empty_next_eq_iff
+    {slot next : List Nat} :
+    decodeSlot slot [] = decodeSlot slot next
+      ↔ byteAt slot 0 ≠ 0x18
+        ∨ u64 (slotImm next) % 2 ^ 32 = 0 := by
+  by_cases hop : byteAt slot 0 = 0x18
+  · have hdec : ∀ n : List Nat,
+        decodeSlot slot n
+          = .lddw (byteAt slot 1 % 16)
+              ((u64 (slotImm n) % 2 ^ 32) * 2 ^ 32
+                + u64 (slotImm slot) % 2 ^ 32) := by
+      intro n
+      simp [decodeSlot, decode, hop]
+    constructor
+    · intro heq
+      right
+      rw [hdec [], hdec next, slotImm_nil] at heq
+      have hlow : u64 (slotImm slot) % 2 ^ 32
+          < 2 ^ 32 :=
+        Nat.mod_lt _ (by decide)
+      have hx : u64 (slotImm next) % 2 ^ 32
+          < 2 ^ 32 :=
+        Nat.mod_lt _ (by decide)
+      rw [show u64 (0 : Int) = 0 from rfl] at heq
+      simp only [Insn.lddw.injEq] at heq
+      omega
+    · rintro (h | h)
+      · exact absurd hop h
+      · rw [hdec [], hdec next, slotImm_nil]
+        rw [show u64 (0 : Int) = 0 from rfl, h]
+  · exact ⟨fun _ => Or.inl hop,
+      fun _ => decodeSlot_next_irrel_of_opcode_ne
+        hop⟩
+
+/-- Agreement at the guard slot of a proper
+    slice from the opcode byte alone: when the
+    guard pc is inside the text and its opcode
+    is not 0x18, no decode equality needs to be
+    assumed. -/
+theorem fpSlice_agreeAt_guard_of_opcode_ne
+    {fp : FProg} {base len pc : Nat}
+    (hbase : base ≤ pc)
+    (hguard : pc + 1 = base + len)
+    (hslot : pc < fp.slotCount)
+    (hop : byteAt
+        (pagedSlot fp.textPages fp.slotsPerPage
+          pc) 0 ≠ 0x18) :
+    ProgAgreeAt (absProg fp)
+      (progOfSlice base (fpSliceSlots fp base len)
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) pc :=
+  fpSlice_agreeAt_guard hbase hguard hslot
+    (decodeSlot_next_irrel_of_opcode_ne hop)
+
+/-- Agreement at a guard pc, exact: for a pc
+    that is the last slot of the slice and
+    inside the text, whole-program / slice
+    agreement holds iff the guard slot's opcode
+    is not 0x18 or its following immediate
+    contributes zero to the lddw high half.
+    The guard hypothesis of the composed
+    statement cannot shrink past this
+    condition. -/
+theorem fpSlice_agreeAt_guard_iff
+    {fp : FProg} {base len pc : Nat}
+    (hbase : base ≤ pc)
+    (hguard : pc + 1 = base + len)
+    (hslot : pc < fp.slotCount) :
+    ProgAgreeAt (absProg fp)
+        (progOfSlice base
+          (fpSliceSlots fp base len) fp.syscalls
+          fp.textOffset fp.imageLen fp.textLen) pc
+      ↔ byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage pc) 0 ≠ 0x18
+          ∨ u64 (slotImm
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (pc + 1)))
+              % 2 ^ 32 = 0 := by
+  rw [fpSlice_agreeAt_iff]
+  constructor
+  · rintro (⟨-, h, -⟩ | ⟨h, -⟩ | ⟨-, -, -, hdec⟩)
+    · omega
+    · omega
+    · exact decodeSlot_empty_next_eq_iff.mp hdec
+  · intro h
+    exact Or.inr (Or.inr ⟨hbase, hguard, hslot,
+      decodeSlot_empty_next_eq_iff.mpr h⟩)
+
+/-- The composed serialized-entry statement
+    with the guard hypothesis shrunk to the
+    opcode condition: the in-text bound in its
+    guard-weakened form, plus, only when the
+    guard pc is traced and in the text, that
+    the guard slot's opcode is not 0x18 or its
+    following immediate contributes zero to the
+    lddw high half. The decode equality of
+    iteration 47 is derived, no longer assumed;
+    whether the bound or the opcode condition
+    holds for a proper slice of a given program
+    is not claimed. -/
+theorem serEntry_composed_of_inText_bound_guard_opcode
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hin : ∀ pc,
+      pc ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) →
+      pc < fp.slotCount →
+      base ≤ pc ∧ pc ≤ base + N)
+    (hguardOpcode :
+      base + N ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) →
+      base + N < fp.slotCount →
+      byteAt
+          (pagedSlot fp.textPages fp.slotsPerPage
+            (base + N)) 0 ≠ 0x18
+        ∨ u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N + 1)))
+            % 2 ^ 32 = 0) :
+    SerEntryComposed fp imageLen entryPc base N n
+      entries ix prog :=
+  serEntry_composed_of_inText_bound_guard
+    hbound hWF hcount hix hprog hin
+    (fun hmem htext =>
+      decodeSlot_empty_next_eq_iff.mpr
+        (hguardOpcode hmem htext))
+
+/-- The guard condition at one pc as a decidable
+    check: the slot there decodes the same with
+    an empty following slot as with the real
+    following slot, so a slice ending at that
+    pc needs no guard hypothesis. -/
+def guardDecodeOk (fp : FProg) (pc : Nat) :
+    Bool :=
+  decide (decodeSlot
+      (pagedSlot fp.textPages fp.slotsPerPage pc)
+      []
+    = decodeSlot
+        (pagedSlot fp.textPages fp.slotsPerPage pc)
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (pc + 1)))
+
+/-- The guard check is exactly the opcode
+    condition: it passes iff the slot's opcode
+    is not 0x18 or the following immediate
+    contributes zero to the lddw high half. -/
+theorem guardDecodeOk_iff {fp : FProg}
+    {pc : Nat} :
+    guardDecodeOk fp pc = true
+      ↔ byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage pc) 0 ≠ 0x18
+          ∨ u64 (slotImm
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (pc + 1)))
+              % 2 ^ 32 = 0 := by
+  unfold guardDecodeOk
+  rw [decide_eq_true_eq]
+  exact decodeSlot_empty_next_eq_iff
+
+/-- Every non-lddw slot passes the guard check,
+    whatever follows it. -/
+theorem guardDecodeOk_of_opcode_ne {fp : FProg}
+    {pc : Nat}
+    (hop : byteAt
+        (pagedSlot fp.textPages fp.slotsPerPage
+          pc) 0 ≠ 0x18) :
+    guardDecodeOk fp pc = true :=
+  guardDecodeOk_iff.mpr (Or.inl hop)
+
+/-- Every pc in the text passing the guard
+    check, in pc order: the concrete list
+    proof/sbpf_guard_decode.py kernel-decides
+    the length of for the pinned Memo text. -/
+def guardDecodeOkSites (fp : FProg) :
+    List Nat :=
+  (List.range fp.slotCount).filter
+    (guardDecodeOk fp)
+
+/-- Every pc in the text failing the guard
+    check, in pc order: exactly the lddw sites
+    whose following immediate is nonzero in the
+    high half. -/
+def guardDecodeFailSites (fp : FProg) :
+    List Nat :=
+  (List.range fp.slotCount).filter
+    (fun pc => !guardDecodeOk fp pc)
+
+/-- Membership in `guardDecodeOkSites` is
+    exact: a pc is listed iff it is in the text
+    and its opcode is not 0x18 or its following
+    immediate contributes zero to the lddw high
+    half. -/
+theorem mem_guardDecodeOkSites_iff {fp : FProg}
+    {pc : Nat} :
+    pc ∈ guardDecodeOkSites fp
+      ↔ pc < fp.slotCount
+        ∧ (byteAt
+              (pagedSlot fp.textPages
+                fp.slotsPerPage pc) 0 ≠ 0x18
+            ∨ u64 (slotImm
+                (pagedSlot fp.textPages
+                  fp.slotsPerPage (pc + 1)))
+                % 2 ^ 32 = 0) := by
+  simp [guardDecodeOkSites, guardDecodeOk_iff]
+
+/-- Membership in `guardDecodeFailSites` is
+    exact: a pc is listed iff it is in the text,
+    its opcode is 0x18, and its following
+    immediate contributes a nonzero high half,
+    so a slice ending there genuinely decodes
+    differently from the whole program. -/
+theorem mem_guardDecodeFailSites_iff
+    {fp : FProg} {pc : Nat} :
+    pc ∈ guardDecodeFailSites fp
+      ↔ pc < fp.slotCount
+        ∧ byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage pc) 0 = 0x18
+        ∧ u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (pc + 1)))
+            % 2 ^ 32 ≠ 0 := by
+  simp only [guardDecodeFailSites,
+    List.mem_filter, List.mem_range]
+  constructor
+  · rintro ⟨hpc, hfail⟩
+    have hnot : ¬ (byteAt
+          (pagedSlot fp.textPages
+            fp.slotsPerPage pc) 0 ≠ 0x18
+        ∨ u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (pc + 1)))
+            % 2 ^ 32 = 0) := by
+      intro h
+      rw [guardDecodeOk_iff.mpr h] at hfail
+      simp at hfail
+    have hop : byteAt
+          (pagedSlot fp.textPages
+            fp.slotsPerPage pc) 0 = 0x18 := by
+      by_cases h : byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage pc) 0 = 0x18
+      · exact h
+      · exact absurd (Or.inl h) hnot
+    have hne : u64 (slotImm
+          (pagedSlot fp.textPages
+            fp.slotsPerPage (pc + 1)))
+          % 2 ^ 32 ≠ 0 :=
+      fun h => hnot (Or.inr h)
+    exact ⟨hpc, hop, hne⟩
+  · rintro ⟨hpc, hop, hne⟩
+    refine ⟨hpc, ?_⟩
+    by_cases hok : guardDecodeOk fp pc = true
+    · rcases guardDecodeOk_iff.mp hok with h | h
+      · exact absurd hop h
+      · exact absurd h hne
+    · simp [hok]
+
+/-- The guard site lists partition the text:
+    passing plus failing sites is the slot
+    count, so a kernel-decided failing list
+    pins the passing count. -/
+theorem guardDecodeOkSites_length_add_fail
+    (fp : FProg) :
+    (guardDecodeOkSites fp).length
+        + (guardDecodeFailSites fp).length
+      = fp.slotCount := by
+  have aux : ∀ l : List Nat,
+      (l.filter (guardDecodeOk fp)).length
+          + (l.filter
+              (fun pc => !guardDecodeOk fp pc)).length
+        = l.length := by
+    intro l
+    induction l with
+    | nil => rfl
+    | cons a rest ih =>
+        by_cases h : guardDecodeOk fp a = true
+          <;> simp [List.filter, h] <;> omega
+  unfold guardDecodeOkSites guardDecodeFailSites
+  rw [aux]
+  simp
+
+
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
 -- decide it; they pin the semantics to the interpreter's
