@@ -17982,6 +17982,1061 @@ theorem serEntry_composed_wholeSlice
     (fun _ hlt => absurd hlt (by omega))
 
 
+/- Callx step characterized exactly, and the
+   callx-target hypothesis shrunk to a register
+   condition. Iteration 47's composed statement
+   still assumed, for a proper slice, that every
+   callx step at a fuel below the trace fuel
+   lands in the allowed target set `T`
+   (`serEntry_composed_of_pcClosed`). That
+   hypothesis mentions the successor pc, which
+   the register value already determines. This
+   section states the callx step exactly in both
+   layers: a callx step is running iff the call
+   depth is below `maxCallDepth` and the
+   register value lies in the image window
+   `[programBase, programBase + imageLen)` or
+   below `textLen`, the successor pc is
+   `(v - programBase - textOffset) / 8` in the
+   first case and `v / 8` in the second, the
+   pushed frame is exactly the return pc
+   `pc + 1` with `r6`-`r9` and `r10` saved,
+   `r10` advances by one gapped frame and no
+   other register, memory, region, log or
+   return-data field changes; it faults iff the
+   value is in neither window (`badCallx v`,
+   checked before the depth, so an invalid
+   target faults `badCallx` even at full depth)
+   or the value is in a window at full depth
+   (`callDepth`), in place in both cases; it
+   never halts. Conversely a `badCallx v` fault
+   occurs iff the instruction is a callx whose
+   register holds `v` outside both windows, in
+   both layers, so that fault names the callx
+   step exactly. The successor pc lies in a
+   slice `[base, base + N)` iff the register
+   value lies in the corresponding address
+   interval (image window, given the value is
+   at or past the text start; small window
+   unconditionally), so the bounded
+   callx-target hypothesis for the slice
+   predicate follows from a condition on the
+   register value at the callx step alone
+   (`hcallx_of_reg_mem_slice`), and the
+   composed statement follows from entry plus
+   static closure plus that register condition
+   (`serEntry_composed_of_pcClosed_reg`). What
+   remains assumed is stated exactly there:
+   static closure of the slice predicate, and
+   that each callx register value taken below
+   the trace fuel lies in one of the two slice
+   address intervals. Neither is discharged
+   for a proper slice of the pinned Memo ELF:
+   closure already fails for every proper
+   interval slice containing the entry pc
+   (iteration 46), and the register condition
+   is a property of the execution, checked
+   here only for the decided traces
+   (proof/sbpf_callx.py extracts their callx
+   edges and kernel-decides the concrete
+   callx site/register list of the pinned
+   text). Note the image window is wider than
+   the text: a value in the image past the
+   text end lands past the slot count, and a
+   value in the image before the text start
+   lands at pc 0 by truncated subtraction, so
+   "in the image" alone does not put the
+   successor in the text; the interval form
+   above is the exact condition. This is the
+   model against itself; it does not prove the
+   model matches the ELF, the interpreter or
+   Agave on any input, unvisited does not mean
+   unreachable, and whole-program equivalence
+   is not proved. proof/sbpf_callx.py
+   kernel-decides the census over one hundred
+   nineteen executions. -/
+
+/-- A call push is running iff the depth is
+    below `maxCallDepth`, and then the successor
+    is exact: pc is the target, the pushed frame
+    is the return pc `pc + 1` with `r6`-`r9` and
+    `r10` saved, `r10` advances by one gapped
+    frame, every other register and the memory,
+    regions, logs and return data are
+    unchanged. -/
+theorem callTo_running_iff {s : State}
+    {target : Nat} {s' : State} :
+    callTo s target = .running s' ↔
+      s.stack.length < maxCallDepth
+        ∧ s'.pc = target
+        ∧ s'.stack
+          = { retPc := s.pc + 1
+              saved6 := s.regs 6
+              saved7 := s.regs 7
+              saved8 := s.regs 8
+              saved9 := s.regs 9
+              saved10 := s.regs 10 } :: s.stack
+        ∧ s'.regs = (fun j =>
+            if j = 10 then
+              s.regs 10 + stackFrame + stackGap
+            else s.regs j)
+        ∧ s'.mem = s.mem
+        ∧ s'.regions = s.regions
+        ∧ s'.logs = s.logs
+        ∧ s'.returnData = s.returnData := by
+  unfold callTo
+  by_cases h : maxCallDepth ≤ s.stack.length
+  · rw [ite_eq_left h]
+    simp only [reduceCtorEq, false_iff]
+    omega
+  · have hlt : s.stack.length < maxCallDepth :=
+      Nat.lt_of_not_le h
+    rw [ite_eq_right h]
+    simp only [Outcome.running.injEq]
+    constructor
+    · intro hh
+      subst hh
+      exact ⟨hlt, rfl, rfl, rfl, rfl, rfl, rfl,
+        rfl⟩
+    · rintro ⟨-, hpc, hstack, hregs, hmem,
+        hregions, hlogs, hret⟩
+      cases s'
+      simp only [setReg] at *
+      simp [hpc, hstack, hregs, hmem, hregions,
+        hlogs, hret]
+
+/-- A call push faults iff the depth is at
+    `maxCallDepth`, with `callDepth` in place;
+    it never halts and never faults otherwise. -/
+theorem callTo_fault_iff {s : State}
+    {target : Nat} {f : Fault} {s' : State} :
+    callTo s target = .fault f s' ↔
+      maxCallDepth ≤ s.stack.length
+        ∧ f = .callDepth ∧ s' = s := by
+  unfold callTo
+  by_cases h : maxCallDepth ≤ s.stack.length
+  · rw [ite_eq_left h]
+    simp only [Outcome.fault.injEq]
+    constructor
+    · rintro ⟨hf, hs⟩
+      exact ⟨h, hf.symm, hs.symm⟩
+    · rintro ⟨-, hf, hs⟩
+      exact ⟨hf.symm, hs.symm⟩
+  · rw [ite_eq_right h]
+    simp only [reduceCtorEq, false_iff]
+    rintro ⟨hdepth, -⟩
+    exact h hdepth
+
+theorem callTo_ne_halted {s : State}
+    {target r : Nat} {s' : State} :
+    callTo s target ≠ .halted r s' := by
+  unfold callTo
+  split <;> simp
+
+/-- The callx step, running case, exact: at a
+    callx instruction the step is running iff
+    the depth is below `maxCallDepth` and the
+    register value is in the image window or
+    (outside it) below `textLen`; the successor
+    pc is the corresponding address formula and
+    the frame push is the exact `callTo` push. -/
+theorem step_callx_running_iff {prog : Prog}
+    {s s' : State} {reg : Nat}
+    (hinsn : prog.insnAt s.pc = some (.callx reg)) :
+    step prog s = .running s' ↔
+      s.stack.length < maxCallDepth
+        ∧ ((programBase ≤ s.regs reg
+              ∧ s.regs reg
+                < programBase + prog.imageLen
+              ∧ s'.pc = (s.regs reg - programBase
+                  - prog.textOffset) / 8)
+            ∨ (¬ (programBase ≤ s.regs reg
+                  ∧ s.regs reg
+                    < programBase + prog.imageLen)
+                ∧ s.regs reg < prog.textLen
+                ∧ s'.pc = s.regs reg / 8))
+        ∧ s'.stack
+          = { retPc := s.pc + 1
+              saved6 := s.regs 6
+              saved7 := s.regs 7
+              saved8 := s.regs 8
+              saved9 := s.regs 9
+              saved10 := s.regs 10 } :: s.stack
+        ∧ s'.regs = (fun j =>
+            if j = 10 then
+              s.regs 10 + stackFrame + stackGap
+            else s.regs j)
+        ∧ s'.mem = s.mem
+        ∧ s'.regions = s.regions
+        ∧ s'.logs = s.logs
+        ∧ s'.returnData = s.returnData := by
+  have hstep : step prog s
+      = if programBase ≤ s.regs reg
+            ∧ s.regs reg
+              < programBase + prog.imageLen then
+          callTo s ((s.regs reg - programBase
+            - prog.textOffset) / 8)
+        else if s.regs reg < prog.textLen then
+          callTo s (s.regs reg / 8)
+        else .fault (.badCallx (s.regs reg)) s := by
+    unfold step
+    rw [hinsn]
+  rw [hstep]
+  by_cases h1 : programBase ≤ s.regs reg
+      ∧ s.regs reg < programBase + prog.imageLen
+  · rw [ite_eq_left h1, callTo_running_iff]
+    constructor
+    · rintro ⟨hlt, hpc, hstack, hregs, hmem,
+        hregions, hlogs, hret⟩
+      exact ⟨hlt, Or.inl ⟨h1.1, h1.2, hpc⟩,
+        hstack, hregs, hmem, hregions, hlogs,
+        hret⟩
+    · rintro ⟨hlt, hcase, hstack, hregs, hmem,
+        hregions, hlogs, hret⟩
+      cases hcase with
+      | inl hcase =>
+          exact ⟨hlt, hcase.2.2, hstack, hregs,
+            hmem, hregions, hlogs, hret⟩
+      | inr hcase => exact absurd h1 hcase.1
+  · by_cases h2 : s.regs reg < prog.textLen
+    · rw [ite_eq_right h1, ite_eq_left h2, callTo_running_iff]
+      constructor
+      · rintro ⟨hlt, hpc, hstack, hregs, hmem,
+          hregions, hlogs, hret⟩
+        exact ⟨hlt, Or.inr ⟨h1, h2, hpc⟩, hstack,
+          hregs, hmem, hregions, hlogs, hret⟩
+      · rintro ⟨hlt, hcase, hstack, hregs, hmem,
+          hregions, hlogs, hret⟩
+        cases hcase with
+        | inl hcase =>
+            exact absurd ⟨hcase.1, hcase.2.1⟩ h1
+        | inr hcase =>
+            exact ⟨hlt, hcase.2.2, hstack, hregs,
+              hmem, hregions, hlogs, hret⟩
+    · rw [ite_eq_right h1, ite_eq_right h2]
+      constructor
+      · intro h
+        cases h
+      · rintro ⟨-, hcase, -⟩
+        cases hcase with
+        | inl hcase =>
+            exact (h1 ⟨hcase.1, hcase.2.1⟩).elim
+        | inr hcase => exact (h2 hcase.2.1).elim
+
+/-- The callx step, fault case, exact: it faults
+    iff the register value is in neither window
+    (`badCallx` of the value, at any depth: the
+    target check precedes the depth check) or
+    the value is in a window at full depth
+    (`callDepth`); the fault state is the
+    pre-state in both cases. -/
+theorem step_callx_fault_iff {prog : Prog}
+    {s s' : State} {reg : Nat} {f : Fault}
+    (hinsn : prog.insnAt s.pc = some (.callx reg)) :
+    step prog s = .fault f s' ↔
+      s' = s
+        ∧ ((¬ (programBase ≤ s.regs reg
+                ∧ s.regs reg
+                  < programBase + prog.imageLen)
+              ∧ ¬ s.regs reg < prog.textLen
+              ∧ f = .badCallx (s.regs reg))
+            ∨ ((programBase ≤ s.regs reg
+                  ∧ s.regs reg
+                    < programBase + prog.imageLen
+                  ∨ s.regs reg < prog.textLen)
+                ∧ maxCallDepth ≤ s.stack.length
+                ∧ f = .callDepth)) := by
+  have hstep : step prog s
+      = if programBase ≤ s.regs reg
+            ∧ s.regs reg
+              < programBase + prog.imageLen then
+          callTo s ((s.regs reg - programBase
+            - prog.textOffset) / 8)
+        else if s.regs reg < prog.textLen then
+          callTo s (s.regs reg / 8)
+        else .fault (.badCallx (s.regs reg)) s := by
+    unfold step
+    rw [hinsn]
+  rw [hstep]
+  by_cases h1 : programBase ≤ s.regs reg
+      ∧ s.regs reg < programBase + prog.imageLen
+  · rw [ite_eq_left h1, callTo_fault_iff]
+    constructor
+    · rintro ⟨hdepth, hf, hs'⟩
+      exact ⟨hs', Or.inr ⟨Or.inl h1, hdepth,
+        hf⟩⟩
+    · rintro ⟨hs', hcase⟩
+      cases hcase with
+      | inl hcase => exact absurd h1 hcase.1
+      | inr hcase =>
+          exact ⟨hcase.2.1, hcase.2.2, hs'⟩
+  · by_cases h2 : s.regs reg < prog.textLen
+    · rw [ite_eq_right h1, ite_eq_left h2, callTo_fault_iff]
+      constructor
+      · rintro ⟨hdepth, hf, hs'⟩
+        exact ⟨hs', Or.inr ⟨Or.inr h2, hdepth,
+          hf⟩⟩
+      · rintro ⟨hs', hcase⟩
+        cases hcase with
+        | inl hcase => exact absurd h2 hcase.2.1
+        | inr hcase =>
+            exact ⟨hcase.2.1, hcase.2.2, hs'⟩
+    · rw [ite_eq_right h1, ite_eq_right h2]
+      simp only [Outcome.fault.injEq]
+      constructor
+      · rintro ⟨hf, hs'⟩
+        exact ⟨hs'.symm, Or.inl ⟨h1, h2,
+          hf.symm⟩⟩
+      · rintro ⟨hs', hcase⟩
+        cases hcase with
+        | inl hcase =>
+            exact ⟨hcase.2.2.symm, hs'.symm⟩
+        | inr hcase =>
+            cases hcase.1 with
+            | inl hwin => exact absurd hwin h1
+            | inr hwin => exact absurd hwin h2
+
+/-- A callx step never halts. -/
+theorem step_callx_ne_halted {prog : Prog}
+    {s s' : State} {reg r : Nat}
+    (hinsn : prog.insnAt s.pc = some (.callx reg)) :
+    step prog s ≠ .halted r s' := by
+  intro h
+  have hstep : step prog s
+      = if programBase ≤ s.regs reg
+            ∧ s.regs reg
+              < programBase + prog.imageLen then
+          callTo s ((s.regs reg - programBase
+            - prog.textOffset) / 8)
+        else if s.regs reg < prog.textLen then
+          callTo s (s.regs reg / 8)
+        else .fault (.badCallx (s.regs reg)) s := by
+    unfold step
+    rw [hinsn]
+  rw [hstep] at h
+  split at h
+  · exact callTo_ne_halted h
+  · split at h
+    · exact callTo_ne_halted h
+    · cases h
+
+/-- A `badCallx v` fault names the callx step
+    exactly: it occurs iff the instruction at
+    the pc is a callx whose register holds `v`
+    outside both windows, faulting in place.
+    No other instruction faults `badCallx`. -/
+theorem step_fault_badCallx_iff {prog : Prog}
+    {s s' : State} {v : Nat} :
+    step prog s = .fault (.badCallx v) s' ↔
+      s' = s ∧ ∃ reg,
+        prog.insnAt s.pc = some (.callx reg)
+          ∧ s.regs reg = v
+          ∧ ¬ (programBase ≤ v
+              ∧ v < programBase + prog.imageLen)
+          ∧ ¬ v < prog.textLen := by
+  constructor
+  · intro h
+    have hs' : s' = s := (step_fault_state_eq h).1
+    refine ⟨hs', ?_⟩
+    cases hinsn : prog.insnAt s.pc with
+    | none =>
+        unfold step at h
+        rw [hinsn] at h
+        cases h
+    | some insn =>
+        cases insn with
+        | callx reg =>
+            have hf := (step_callx_fault_iff
+              hinsn).mp h
+            cases hf.2 with
+            | inl hcase =>
+                injection hcase.2.2 with hv
+                exact ⟨reg, rfl, hv.symm,
+                  by rw [hv]; exact hcase.1,
+                  by rw [hv]; exact hcase.2.1⟩
+            | inr hcase => cases hcase.2.2
+        | unsupported op =>
+            unfold step at h
+            rw [hinsn] at h
+            cases h
+        | exit =>
+            cases hstack : s.stack with
+            | nil =>
+                unfold step at h
+                rw [hinsn, hstack] at h
+                cases h
+            | cons frame rest =>
+                unfold step at h
+                rw [hinsn, hstack] at h
+                cases h
+        | alu wide code dst src imm useReg =>
+            unfold step at h
+            rw [hinsn] at h
+            dsimp only at h
+            split at h
+            · cases h
+            · split at h <;> cases h
+        | jump code dst src imm off useReg =>
+            unfold step at h
+            rw [hinsn] at h
+            dsimp only at h
+            split at h <;> (try split at h) <;>
+              cases h
+        | load size dst src off =>
+            have hstep : step prog s
+                = loadStep s size dst
+                    ((s.regs src : Int)
+                      + off).toNat := by
+              unfold step; rw [hinsn]
+            rw [hstep] at h
+            unfold loadStep at h
+            split at h <;> cases h
+        | storeImm size dst off imm =>
+            have hstep : step prog s
+                = storeStep s size
+                    ((s.regs dst : Int)
+                      + off).toNat (u64 imm) := by
+              unfold step; rw [hinsn]
+            rw [hstep] at h
+            unfold storeStep at h
+            split at h
+            · cases h
+            · split at h <;> cases h
+        | storeReg size dst src off =>
+            have hstep : step prog s
+                = storeStep s size
+                    ((s.regs dst : Int)
+                      + off).toNat (s.regs src) := by
+              unfold step; rw [hinsn]
+            rw [hstep] at h
+            unfold storeStep at h
+            split at h
+            · cases h
+            · split at h <;> cases h
+        | lddw dst imm64 =>
+            unfold step at h
+            rw [hinsn] at h
+            cases h
+        | callImm imm =>
+            cases hsys : prog.syscallAt s.pc with
+            | some sys =>
+                have hstep : step prog s
+                    = syscallStep s sys := by
+                  unfold step; rw [hinsn, hsys]
+                rw [hstep] at h
+                cases sys <;>
+                  unfold syscallStep at h <;>
+                  dsimp only at h <;>
+                  (try split at h) <;>
+                  (try split at h) <;> cases h
+            | none =>
+                cases hrel : relPc s.pc imm with
+                | none =>
+                    unfold step at h
+                    rw [hinsn] at h
+                    dsimp only at h
+                    rw [hsys, hrel] at h
+                    cases h
+                | some target =>
+                    have hstep : step prog s
+                        = callTo s target := by
+                      unfold step; rw [hinsn]
+                      simp [hsys, hrel]
+                    rw [hstep] at h
+                    have hf := callTo_fault_iff.mp h
+                    cases hf.2.1
+  · rintro ⟨hs', reg, hinsn, hv, h1, h2⟩
+    subst hs'
+    have hf := (step_callx_fault_iff hinsn).mpr
+      ⟨rfl, Or.inl ⟨by rwa [hv], by rwa [hv],
+        by rw [hv]⟩⟩
+    exact hf
+
+/-- Fast call push, running case, exact: the
+    `fCallTo` form of `callTo_running_iff`, with
+    `r10` written by list update and the write
+    overlay and base memory unchanged. -/
+theorem fCallTo_running_iff {s : FState}
+    {target : Nat} {s' : FState} :
+    fCallTo s target = .running s' ↔
+      s.stack.length < maxCallDepth
+        ∧ s'.pc = target
+        ∧ s'.stack
+          = { retPc := s.pc + 1
+              saved6 := fReg s 6
+              saved7 := fReg s 7
+              saved8 := fReg s 8
+              saved9 := fReg s 9
+              saved10 := fReg s 10 } :: s.stack
+        ∧ s'.regs = s.regs.set 10
+            (fReg s 10 + stackFrame + stackGap)
+        ∧ s'.writes = s.writes
+        ∧ s'.baseMem = s.baseMem
+        ∧ s'.regions = s.regions
+        ∧ s'.logs = s.logs
+        ∧ s'.returnData = s.returnData := by
+  unfold fCallTo
+  by_cases h : maxCallDepth ≤ s.stack.length
+  · rw [ite_eq_left h]
+    simp only [reduceCtorEq, false_iff]
+    omega
+  · have hlt : s.stack.length < maxCallDepth :=
+      Nat.lt_of_not_le h
+    rw [ite_eq_right h]
+    simp only [FOutcome.running.injEq]
+    constructor
+    · intro hh
+      subst hh
+      exact ⟨hlt, rfl, rfl, rfl, rfl, rfl, rfl,
+        rfl, rfl⟩
+    · rintro ⟨-, hpc, hstack, hregs, hwrites,
+        hbase, hregions, hlogs, hret⟩
+      cases s'
+      simp only [fSetReg] at *
+      simp [hpc, hstack, hregs, hwrites, hbase,
+        hregions, hlogs, hret]
+
+/-- Fast call push, fault case, exact: the
+    `fCallTo` form of `callTo_fault_iff`. -/
+theorem fCallTo_fault_iff {s : FState}
+    {target : Nat} {f : Fault} {s' : FState} :
+    fCallTo s target = .fault f s' ↔
+      maxCallDepth ≤ s.stack.length
+        ∧ f = .callDepth ∧ s' = s := by
+  unfold fCallTo
+  by_cases h : maxCallDepth ≤ s.stack.length
+  · rw [ite_eq_left h]
+    simp only [FOutcome.fault.injEq]
+    constructor
+    · rintro ⟨hf, hs⟩
+      exact ⟨h, hf.symm, hs.symm⟩
+    · rintro ⟨-, hf, hs⟩
+      exact ⟨hf.symm, hs.symm⟩
+  · rw [ite_eq_right h]
+    simp only [reduceCtorEq, false_iff]
+    rintro ⟨hdepth, -⟩
+    exact h hdepth
+
+/-- The fast callx step, running case, exact:
+    the `fStep` form of
+    `step_callx_running_iff`. -/
+theorem fStep_callx_running_iff {fp : FProg}
+    {s s' : FState} {reg : Nat}
+    (hinsn : fInsnAt fp s.pc = some (.callx reg)) :
+    fStep fp s = .running s' ↔
+      s.stack.length < maxCallDepth
+        ∧ ((programBase ≤ fReg s reg
+              ∧ fReg s reg
+                < programBase + fp.imageLen
+              ∧ s'.pc = (fReg s reg - programBase
+                  - fp.textOffset) / 8)
+            ∨ (¬ (programBase ≤ fReg s reg
+                  ∧ fReg s reg
+                    < programBase + fp.imageLen)
+                ∧ fReg s reg < fp.textLen
+                ∧ s'.pc = fReg s reg / 8))
+        ∧ s'.stack
+          = { retPc := s.pc + 1
+              saved6 := fReg s 6
+              saved7 := fReg s 7
+              saved8 := fReg s 8
+              saved9 := fReg s 9
+              saved10 := fReg s 10 } :: s.stack
+        ∧ s'.regs = s.regs.set 10
+            (fReg s 10 + stackFrame + stackGap)
+        ∧ s'.writes = s.writes
+        ∧ s'.baseMem = s.baseMem
+        ∧ s'.regions = s.regions
+        ∧ s'.logs = s.logs
+        ∧ s'.returnData = s.returnData := by
+  have hstep : fStep fp s
+      = if programBase ≤ fReg s reg
+            ∧ fReg s reg
+              < programBase + fp.imageLen then
+          fCallTo s ((fReg s reg - programBase
+            - fp.textOffset) / 8)
+        else if fReg s reg < fp.textLen then
+          fCallTo s (fReg s reg / 8)
+        else .fault (.badCallx (fReg s reg)) s := by
+    unfold fStep
+    rw [hinsn]
+  rw [hstep]
+  by_cases h1 : programBase ≤ fReg s reg
+      ∧ fReg s reg < programBase + fp.imageLen
+  · rw [ite_eq_left h1, fCallTo_running_iff]
+    constructor
+    · rintro ⟨hlt, hpc, hstack, hregs, hwrites,
+        hbase, hregions, hlogs, hret⟩
+      exact ⟨hlt, Or.inl ⟨h1.1, h1.2, hpc⟩,
+        hstack, hregs, hwrites, hbase, hregions,
+        hlogs, hret⟩
+    · rintro ⟨hlt, hcase, hstack, hregs, hwrites,
+        hbase, hregions, hlogs, hret⟩
+      cases hcase with
+      | inl hcase =>
+          exact ⟨hlt, hcase.2.2, hstack, hregs,
+            hwrites, hbase, hregions, hlogs, hret⟩
+      | inr hcase => exact absurd h1 hcase.1
+  · by_cases h2 : fReg s reg < fp.textLen
+    · rw [ite_eq_right h1, ite_eq_left h2, fCallTo_running_iff]
+      constructor
+      · rintro ⟨hlt, hpc, hstack, hregs, hwrites,
+          hbase, hregions, hlogs, hret⟩
+        exact ⟨hlt, Or.inr ⟨h1, h2, hpc⟩, hstack,
+          hregs, hwrites, hbase, hregions, hlogs,
+          hret⟩
+      · rintro ⟨hlt, hcase, hstack, hregs,
+          hwrites, hbase, hregions, hlogs, hret⟩
+        cases hcase with
+        | inl hcase =>
+            exact absurd ⟨hcase.1, hcase.2.1⟩ h1
+        | inr hcase =>
+            exact ⟨hlt, hcase.2.2, hstack, hregs,
+              hwrites, hbase, hregions, hlogs,
+              hret⟩
+    · rw [ite_eq_right h1, ite_eq_right h2]
+      constructor
+      · intro h
+        cases h
+      · rintro ⟨-, hcase, -⟩
+        cases hcase with
+        | inl hcase =>
+            exact (h1 ⟨hcase.1, hcase.2.1⟩).elim
+        | inr hcase => exact (h2 hcase.2.1).elim
+
+/-- The fast callx step, fault case, exact: the
+    `fStep` form of `step_callx_fault_iff`,
+    including `badCallx` before `callDepth`. -/
+theorem fStep_callx_fault_iff {fp : FProg}
+    {s s' : FState} {reg : Nat} {f : Fault}
+    (hinsn : fInsnAt fp s.pc = some (.callx reg)) :
+    fStep fp s = .fault f s' ↔
+      s' = s
+        ∧ ((¬ (programBase ≤ fReg s reg
+                ∧ fReg s reg
+                  < programBase + fp.imageLen)
+              ∧ ¬ fReg s reg < fp.textLen
+              ∧ f = .badCallx (fReg s reg))
+            ∨ ((programBase ≤ fReg s reg
+                  ∧ fReg s reg
+                    < programBase + fp.imageLen
+                  ∨ fReg s reg < fp.textLen)
+                ∧ maxCallDepth ≤ s.stack.length
+                ∧ f = .callDepth)) := by
+  have hstep : fStep fp s
+      = if programBase ≤ fReg s reg
+            ∧ fReg s reg
+              < programBase + fp.imageLen then
+          fCallTo s ((fReg s reg - programBase
+            - fp.textOffset) / 8)
+        else if fReg s reg < fp.textLen then
+          fCallTo s (fReg s reg / 8)
+        else .fault (.badCallx (fReg s reg)) s := by
+    unfold fStep
+    rw [hinsn]
+  rw [hstep]
+  by_cases h1 : programBase ≤ fReg s reg
+      ∧ fReg s reg < programBase + fp.imageLen
+  · rw [ite_eq_left h1, fCallTo_fault_iff]
+    constructor
+    · rintro ⟨hdepth, hf, hs'⟩
+      exact ⟨hs', Or.inr ⟨Or.inl h1, hdepth,
+        hf⟩⟩
+    · rintro ⟨hs', hcase⟩
+      cases hcase with
+      | inl hcase => exact absurd h1 hcase.1
+      | inr hcase =>
+          exact ⟨hcase.2.1, hcase.2.2, hs'⟩
+  · by_cases h2 : fReg s reg < fp.textLen
+    · rw [ite_eq_right h1, ite_eq_left h2, fCallTo_fault_iff]
+      constructor
+      · rintro ⟨hdepth, hf, hs'⟩
+        exact ⟨hs', Or.inr ⟨Or.inr h2, hdepth,
+          hf⟩⟩
+      · rintro ⟨hs', hcase⟩
+        cases hcase with
+        | inl hcase => exact absurd h2 hcase.2.1
+        | inr hcase =>
+            exact ⟨hcase.2.1, hcase.2.2, hs'⟩
+    · rw [ite_eq_right h1, ite_eq_right h2]
+      simp only [FOutcome.fault.injEq]
+      constructor
+      · rintro ⟨hf, hs'⟩
+        exact ⟨hs'.symm, Or.inl ⟨h1, h2,
+          hf.symm⟩⟩
+      · rintro ⟨hs', hcase⟩
+        cases hcase with
+        | inl hcase =>
+            exact ⟨hcase.2.2.symm, hs'.symm⟩
+        | inr hcase =>
+            cases hcase.1 with
+            | inl hwin => exact absurd hwin h1
+            | inr hwin => exact absurd hwin h2
+
+/-- A fast `badCallx v` fault names the fast
+    callx step exactly: the `fStep` form of
+    `step_fault_badCallx_iff`. -/
+theorem fStep_fault_badCallx_iff {fp : FProg}
+    {s s' : FState} {v : Nat} :
+    fStep fp s = .fault (.badCallx v) s' ↔
+      s' = s ∧ ∃ reg,
+        fInsnAt fp s.pc = some (.callx reg)
+          ∧ fReg s reg = v
+          ∧ ¬ (programBase ≤ v
+              ∧ v < programBase + fp.imageLen)
+          ∧ ¬ v < fp.textLen := by
+  constructor
+  · intro h
+    have hs' : s' = s := (fStep_fault_state_eq h).1
+    refine ⟨hs', ?_⟩
+    cases hinsn : fInsnAt fp s.pc with
+    | none =>
+        unfold fStep at h
+        rw [hinsn] at h
+        cases h
+    | some insn =>
+        cases insn with
+        | callx reg =>
+            have hf := (fStep_callx_fault_iff
+              hinsn).mp h
+            cases hf.2 with
+            | inl hcase =>
+                injection hcase.2.2 with hv
+                exact ⟨reg, rfl, hv.symm,
+                  by rw [hv]; exact hcase.1,
+                  by rw [hv]; exact hcase.2.1⟩
+            | inr hcase => cases hcase.2.2
+        | unsupported op =>
+            unfold fStep at h
+            rw [hinsn] at h
+            cases h
+        | exit =>
+            cases hstack : s.stack with
+            | nil =>
+                unfold fStep at h
+                rw [hinsn, hstack] at h
+                cases h
+            | cons frame rest =>
+                unfold fStep at h
+                rw [hinsn, hstack] at h
+                cases h
+        | alu wide code dst src imm useReg =>
+            unfold fStep at h
+            rw [hinsn] at h
+            dsimp only at h
+            split at h
+            · cases h
+            · split at h <;> cases h
+        | jump code dst src imm off useReg =>
+            unfold fStep at h
+            rw [hinsn] at h
+            dsimp only at h
+            split at h <;> (try split at h) <;>
+              cases h
+        | load size dst src off =>
+            have hstep : fStep fp s
+                = fLoadStep s size dst
+                    ((fReg s src : Int)
+                      + off).toNat := by
+              unfold fStep; rw [hinsn]
+            rw [hstep] at h
+            unfold fLoadStep at h
+            split at h <;> cases h
+        | storeImm size dst off imm =>
+            have hstep : fStep fp s
+                = fStoreStep s size
+                    ((fReg s dst : Int)
+                      + off).toNat (u64 imm) := by
+              unfold fStep; rw [hinsn]
+            rw [hstep] at h
+            unfold fStoreStep at h
+            split at h
+            · cases h
+            · split at h <;> cases h
+        | storeReg size dst src off =>
+            have hstep : fStep fp s
+                = fStoreStep s size
+                    ((fReg s dst : Int)
+                      + off).toNat (fReg s src) := by
+              unfold fStep; rw [hinsn]
+            rw [hstep] at h
+            unfold fStoreStep at h
+            split at h
+            · cases h
+            · split at h <;> cases h
+        | lddw dst imm64 =>
+            unfold fStep at h
+            rw [hinsn] at h
+            cases h
+        | callImm imm =>
+            cases hsys : fSyscallAt fp.syscalls
+                s.pc with
+            | some sys =>
+                have hstep : fStep fp s
+                    = fSyscallStep s sys := by
+                  unfold fStep; rw [hinsn, hsys]
+                rw [hstep] at h
+                cases sys <;>
+                  unfold fSyscallStep at h <;>
+                  dsimp only at h <;>
+                  (try split at h) <;>
+                  (try split at h) <;> cases h
+            | none =>
+                cases hrel : relPc s.pc imm with
+                | none =>
+                    unfold fStep at h
+                    rw [hinsn] at h
+                    dsimp only at h
+                    rw [hsys, hrel] at h
+                    cases h
+                | some target =>
+                    have hstep : fStep fp s
+                        = fCallTo s target := by
+                      unfold fStep; rw [hinsn]
+                      simp [hsys, hrel]
+                    rw [hstep] at h
+                    have hf := fCallTo_fault_iff.mp h
+                    cases hf.2.1
+  · rintro ⟨hs', reg, hinsn, hv, h1, h2⟩
+    subst hs'
+    exact (fStep_callx_fault_iff hinsn).mpr
+      ⟨rfl, Or.inl ⟨by rwa [hv], by rwa [hv],
+        by rw [hv]⟩⟩
+
+/-- Image-window successor in a slice, exact:
+    for a value at or past the text start, the
+    image formula lands in `[base, base + N)`
+    iff the value lies in the slice's address
+    interval. The text-start side condition is
+    needed: below it the truncated subtraction
+    lands at pc 0 whatever the slice. -/
+theorem callx_image_pc_mem_slice_iff
+    {prog : Prog} {v base N : Nat}
+    (hstart : programBase + prog.textOffset ≤ v) :
+    (base ≤ (v - programBase - prog.textOffset) / 8
+      ∧ (v - programBase - prog.textOffset) / 8
+        < base + N)
+    ↔ programBase + prog.textOffset + 8 * base ≤ v
+        ∧ v < programBase + prog.textOffset
+            + 8 * (base + N) := by
+  omega
+
+/-- Small-window successor in a slice, exact:
+    `v / 8` lands in `[base, base + N)` iff `v`
+    lies in `[8 * base, 8 * (base + N))`. -/
+theorem callx_small_pc_mem_slice_iff
+    {v base N : Nat} :
+    (base ≤ v / 8 ∧ v / 8 < base + N)
+    ↔ 8 * base ≤ v ∧ v < 8 * (base + N) := by
+  omega
+
+/-- A running callx step lands in the slice
+    when the register value lies in one of the
+    slice's two address intervals and in the
+    corresponding window: the target-in-slice
+    fact derived from a register-value
+    condition, with no hypothesis on the
+    successor pc. -/
+theorem step_callx_pc_mem_slice_of_reg_mem
+    {prog : Prog} {s s' : State} {reg base N : Nat}
+    (hinsn : prog.insnAt s.pc = some (.callx reg))
+    (hstep : step prog s = .running s')
+    (hreg : (programBase + prog.textOffset
+              + 8 * base ≤ s.regs reg
+              ∧ s.regs reg < programBase
+                  + prog.textOffset
+                  + 8 * (base + N)
+              ∧ s.regs reg
+                  < programBase + prog.imageLen)
+            ∨ (8 * base ≤ s.regs reg
+                ∧ s.regs reg < 8 * (base + N)
+                ∧ s.regs reg < prog.textLen
+                ∧ ¬ (programBase ≤ s.regs reg
+                    ∧ s.regs reg < programBase
+                        + prog.imageLen))) :
+    base ≤ s'.pc ∧ s'.pc < base + N := by
+  have hrun := (step_callx_running_iff hinsn).mp
+    hstep
+  cases hrun.2.1 with
+  | inl hcase =>
+      rw [hcase.2.2]
+      cases hreg with
+      | inl hreg =>
+          exact (callx_image_pc_mem_slice_iff
+            (by omega)).mpr ⟨hreg.1, hreg.2.1⟩
+      | inr hreg =>
+          exact absurd ⟨hcase.1, hcase.2.1⟩
+            hreg.2.2.2
+  | inr hcase =>
+      rw [hcase.2.2]
+      cases hreg with
+      | inl hreg =>
+          exact absurd
+            ⟨by omega, hreg.2.2⟩ hcase.1
+      | inr hreg =>
+          exact callx_small_pc_mem_slice_iff.mpr
+            ⟨hreg.1, hreg.2.1⟩
+
+/-- The bounded callx-target hypothesis of
+    iteration 47 for the slice predicate,
+    derived from a register-value condition at
+    each callx step below the trace fuel: the
+    successor-pc membership is no longer
+    assumed, only that the register taken holds
+    an address in one of the slice's two
+    intervals (and its window). The condition
+    still quantifies over the states the trace
+    reaches; it is not a static check. -/
+theorem hcallx_of_reg_mem_slice
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hreg : ∀ (m : Nat), m < n → ∀ (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        (programBase + fp.textOffset + 8 * base
+            ≤ t.regs reg
+          ∧ t.regs reg < programBase
+              + fp.textOffset + 8 * (base + N)
+          ∧ t.regs reg
+              < programBase + fp.imageLen)
+        ∨ (8 * base ≤ t.regs reg
+            ∧ t.regs reg < 8 * (base + N)
+            ∧ t.regs reg < fp.textLen
+            ∧ ¬ (programBase ≤ t.regs reg
+                ∧ t.regs reg
+                  < programBase + fp.imageLen))) :
+    ∀ (m : Nat), m < n → ∀ (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        InTextSlice fp base N t'.pc := by
+  intro m hm t hrun reg t' hinsn hstep
+  have hmem := step_callx_pc_mem_slice_of_reg_mem
+    hinsn hstep (hreg m hm t hrun reg t' hinsn
+      hstep)
+  intro _
+  exact hmem
+
+/-- The composed serialized-entry statement
+    from entry plus static closure plus the
+    register condition: iteration 47's
+    `serEntry_composed_of_pcClosed` with its
+    successor-pc hypothesis replaced by the
+    register-value condition of
+    `hcallx_of_reg_mem_slice`. What remains
+    assumed is exactly the static closure of
+    the slice predicate and that condition on
+    the callx registers taken below the trace
+    fuel; neither is discharged here for a
+    proper slice of any particular program. -/
+theorem serEntry_composed_of_pcClosed_reg
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hentry : base ≤ entryPc ∧ entryPc < base + N)
+    (hclosed : PcClosed (absProg fp)
+      (InTextSlice fp base N)
+      (InTextSlice fp base N))
+    (hreg : ∀ (m : Nat), m < n → ∀ (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        (programBase + fp.textOffset + 8 * base
+            ≤ t.regs reg
+          ∧ t.regs reg < programBase
+              + fp.textOffset + 8 * (base + N)
+          ∧ t.regs reg
+              < programBase + fp.imageLen)
+        ∨ (8 * base ≤ t.regs reg
+            ∧ t.regs reg < 8 * (base + N)
+            ∧ t.regs reg < fp.textLen
+            ∧ ¬ (programBase ≤ t.regs reg
+                ∧ t.regs reg
+                  < programBase + fp.imageLen))) :
+    SerEntryComposed fp imageLen entryPc base N n
+      entries ix prog :=
+  serEntry_composed_of_pcClosed hbound hWF
+    hcount hix hprog hentry hclosed
+    (hcallx_of_reg_mem_slice hreg)
+
+/-- The callx register of an instruction, if it
+    is a callx. -/
+def insnCallxReg : Insn → Option Nat
+  | .callx reg => some reg
+  | _ => none
+
+/-- Every callx site of a fast program with its
+    register, in pc order: the concrete list
+    proof/sbpf_callx.py kernel-decides for the
+    pinned Memo text. -/
+def callxSites (fp : FProg) : List (Nat × Nat) :=
+  (List.range fp.slotCount).filterMap fun pc =>
+    (fInsnAt fp pc).bind fun insn =>
+      (insnCallxReg insn).map fun reg => (pc, reg)
+
+/-- Membership in `callxSites` is exact: a pair
+    is listed iff its pc is in the text and the
+    instruction there is a callx on that
+    register. -/
+theorem mem_callxSites_iff {fp : FProg}
+    {pc reg : Nat} :
+    (pc, reg) ∈ callxSites fp ↔
+      pc < fp.slotCount
+        ∧ fInsnAt fp pc = some (.callx reg) := by
+  unfold callxSites
+  simp only [List.mem_filterMap, List.mem_range]
+  constructor
+  · rintro ⟨q, hq, hsome⟩
+    cases hinsn : fInsnAt fp q with
+    | none => simp [hinsn] at hsome
+    | some insn =>
+        cases insn with
+        | callx r =>
+            simp [hinsn, insnCallxReg] at hsome
+            obtain ⟨rfl, rfl⟩ := hsome
+            exact ⟨hq, hinsn⟩
+        | alu a b c d e f =>
+            simp [hinsn, insnCallxReg] at hsome
+        | jump a b c d e f =>
+            simp [hinsn, insnCallxReg] at hsome
+        | load a b c d =>
+            simp [hinsn, insnCallxReg] at hsome
+        | storeImm a b c d =>
+            simp [hinsn, insnCallxReg] at hsome
+        | storeReg a b c d =>
+            simp [hinsn, insnCallxReg] at hsome
+        | lddw a b =>
+            simp [hinsn, insnCallxReg] at hsome
+        | callImm a =>
+            simp [hinsn, insnCallxReg] at hsome
+        | exit =>
+            simp [hinsn, insnCallxReg] at hsome
+        | unsupported a =>
+            simp [hinsn, insnCallxReg] at hsome
+  · rintro ⟨hpc, hinsn⟩
+    exact ⟨pc, hpc, by
+      simp [hinsn, insnCallxReg]⟩
+
+
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
 -- decide it; they pin the semantics to the interpreter's

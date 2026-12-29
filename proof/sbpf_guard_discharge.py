@@ -506,7 +506,8 @@ def prior_cases(receipts_dir=sc.RECEIPTS):
                  "memo-guard-fault-2026-12-28.json",
                  "memo-halted-char-2026-12-28.json",
                  "memo-intext-2026-12-28.json",
-                 "memo-composed-2026-12-28.json"})
+                 "memo-composed-2026-12-28.json",
+                 "memo-callx-2026-12-28.json"})
 
 
 def census_data(elf, cases):
