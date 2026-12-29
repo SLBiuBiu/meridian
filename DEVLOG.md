@@ -1481,3 +1481,25 @@ from Wormhole Core, off-curve PDA authority, no verified build
 record, IDL/security absent, behavior unchecked, verified
 fresh, not an audit.
 1029 tests.
+
+## 2026-12-29 iteration 51
+Validator: CPI approve/burn/close/set-authority out of a
+CPI-guard-locked Token-2022 account via extended checked-in helper,
+79 cases exact bytes refusals unchanged. Guard refusal code is per
+operation (burn Custom 43, close 44, approve 45, set-authority CPI
+46, direct owner rotation 47, transfer 42) and check order differs:
+burn/close refuse on guard ahead of threshold, approve/set-authority
+check authority first. Delegate CPI burn, close with rent to owner,
+and close authority clearing itself land under lock. Bridge: guard
+failing sites characterized exactly in Lean, first decode divergence
+is the lddw truncation, dichotomy composed with serialized entry,
+opcode condition no longer assumed, census 3358/7024 47.8% over 128
+executions jumps165/629 opcode 0xaf and 65/67 abort sites unvisited
+equivalence not proved. Receipt MPL Account Compression
+fifty-fourth, ID verified official mpl-account-compression
+declare_id, distinct from SPL Account Compression and Bubblegum,
+off-curve PDA authority, no verified build record, IDL/security
+absent, behavior unchecked, verified fresh, not an audit. SPL Token
+Swap candidate skipped: official ID address is an empty
+system-owned account on mainnet, not a deployed program.
+1044 tests.
