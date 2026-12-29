@@ -1426,3 +1426,25 @@ Validator: CPI-guard outgoing CPI multisig leg 34 cases exact bytes refusals unc
 ## 2026-12-28 iteration 47
 Validator: Pausable + TransferFee combo multisig leg 33 cases exact bytes refusals unchanged. Paused check precedes fee validation, paused plus wrong fee refused Custom 67 not 32, plain transfer while paused Custom 31. Fee administration harvest withdraw SetTransferFee lands while paused at threshold, fee set while paused stamped epoch+2 older fee still charges after resume. Bridge: single composed serialized-entry statement Lean, outcome class pc trace sol_log identical fast whole direct, slice dichotomy exact, guard decode and callx hypotheses shrunk, census 3358/7024 47.8% 116 executions jumps165/629 opcode 0xaf and 65/67 abort sites unvisited equivalence not proved. Receipt Metaplex Hydra fiftieth, ID verified official Metaplex official-links, off-curve PDA authority, no verified build record, IDL/security absent, behavior unchecked, verified fresh, not an audit.
 984 tests.
+
+## 2026-12-28 iteration 48
+Validator: MemoTransfer + DefaultAccountState combo multisig leg
+45 cases exact bytes refusals unchanged. Memo gate enables and
+disables on the still-frozen destination at threshold; transfer
+and MintTo into frozen gated account refused Custom 17 with and
+without memo, frozen wins over memo gate Custom 36. After thaw
+no-memo Custom 36, with-memo lands, MintTo and transfer out
+ungated. UpdateDefaultAccountState at threshold, late account
+starts initialized and takes its own gate. Bridge: callx and
+call steps exact in Lean both layers, badCallx fault identified
+conversely, successor hypothesis shrunk to a register-value
+condition over reached states, static closure still assumed and
+fails for proper Memo interval slices. Concrete Memo callx
+sites 37 kernel decided, 10 visited, 27 unvisited. Census
+3358/7024 47.8% 119 executions jumps165/629 opcode 0xaf and
+65/67 abort sites unvisited equivalence not proved. Receipt
+Metaplex Inscription fifty-first, ID verified official Metaplex
+official-links, off-curve PDA authority, no verified build
+record, IDL/security absent, behavior unchecked, verified
+fresh, not an audit.
+999 tests.
