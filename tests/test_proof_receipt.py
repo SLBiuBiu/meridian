@@ -2043,6 +2043,61 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_wormhole_token_bridge_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "wormhole-token-bridge-2026-12-29.json")
+        r = json.loads(path.read_text())
+        # ID verified directly in the official
+        # wormhole-foundation/wormhole-sdk-ts repo at
+        # e0b58162f2181e854a92d67d471ae4adb3cc6374:
+        # core/base/src/constants/contracts/
+        # tokenBridge.ts lists Mainnet Solana at this
+        # address. This is the Token Bridge program,
+        # distinct from Wormhole Core (receipt #25,
+        # worm2ZoG2kUd4vFXhvjh93UUH596ayRfgQ2MgjNMTth,
+        # listed separately in contracts/core.ts). This
+        # pins deployed bytes and authority only;
+        # behavior is unchecked and this is not an audit.
+        self.assertEqual(r["label"],
+                         "Wormhole Token Bridge")
+        self.assertEqual(
+            r["program_id"],
+            "wormDTUJ6AWPNvk59vGQbDvGJmqbDTdgWgAqcLBCgUb")
+        self.assertEqual(r["program"]["bytecode_len"],
+                         1198528)
+        self.assertEqual(r["elf"]["text_len"], 472504)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         377952237)
+        self.assertEqual(r["staleness_at_issue"]["status"],
+                         "fresh")
+        # Live upgrade authority is an off-curve PDA: no
+        # private key can sign for it; which program
+        # derives it, and any threshold, members or
+        # timelock behind it, are not read.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "DHyAcRbFpRWTkcsAsfwQpbABXvtjs6bQ1dq5ScNhRDoQ")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        # No verified-build record under the authority;
+        # absence is pinned, so one appearing stales this
+        # receipt. No rebuild is run, so source
+        # correspondence is unchecked.
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        self.assertEqual(
+            r["authority"]["verified_build"]["deployed_slot"],
+            377952237)
+        # Canonical IDL and security metadata both absent;
+        # absences pinned.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 
 if __name__ == "__main__":
     unittest.main()
