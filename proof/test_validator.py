@@ -1334,6 +1334,44 @@ exact modeled bytes after every case. A scheduled
 multiplier taking effect with time and other
 extensions are not exercised.
 
+Then the Token-2022 scaled-ui-amount schedule leg,
+the scaled-ui-amount leg's remainder: a scheduled
+multiplier actually taking effect with time, and
+subnormal multipliers. No time-travel cheatcode is
+needed or used -- the Clock sysvar's unix_timestamp
+tracks wall time on both backends, unlike the
+transfer-fee epoch -- so each schedule is set a few
+seconds ahead of the clock read at send time and the
+runner polls the sysvar past the boundary, recording
+the clock before every case and every wait. One
+2-of-3 multisig is the 226-byte mint's multiplier
+authority at 2.5. Scheduling and clearing refuse one
+member, a duplicate, a member plus a nonmember, the
+unsigned multisig beside one member, and a wrong
+authority (Custom 4), then land at threshold:
+conversions keep 2.5 while 3.3 is pending and answer
+at 3.3 after its timestamp with the stored
+multiplier field still 2.5 (nothing folds it until
+the next update), truncation included. Scheduling
+10.0 folds 3.3 into the stored field; scheduling
+5.0 while 10.0 is pending overwrites it, so 10.0
+never applies even after its timestamp and 5.0
+applies at its own. Subnormal, infinite, and
+negative-zero multipliers refuse Custom 66 at
+threshold; the smallest normal f64 lands and
+truncates conversions to "0", converting "1" back
+overflows InvalidArgument, a tiny 1e-6 multiplier
+truncates just under one scaled unit to "0", and a
+negative effective timestamp floors to 0 and applies
+at once. Clearing with 6.25 pending does not cancel
+it: conversions answer at 5.0 while pending and
+6.25 after its timestamp, updating afterwards is
+Custom 29 and rotating Custom 15, and a raw checked
+transfer moves the raw units named. Exact modeled
+bytes and lamports after every case, refusals
+unchanged. The exact boundary second and other
+extensions are not exercised.
+
 Then the lookup-table close/cap leg, against the same
 pinned Address Lookup Table bytes: a second table is
 extended in 30-address batches (the largest batch a
@@ -2268,6 +2306,7 @@ LEG_NAMES = (
     "token_2022_multisig_cpi_guard_ops",
     "token_2022_multisig_cpi_guard_revoke",
     "token_2022_multisig_scaled_ui_amount",
+    "token_2022_multisig_scaled_ui_amount_schedule",
     "address_lookup_table",
     "address_lookup_table_close_cap",
     "v0_lookup_table",
@@ -2388,6 +2427,8 @@ LEG_RESULT_VARS = {
         "multisig_cpi_guard_revoke",
     "token_2022_multisig_scaled_ui_amount":
         "multisig_scaled_ui_amount",
+    "token_2022_multisig_scaled_ui_amount_schedule":
+        "multisig_scaled_ui_amount_schedule",
     "address_lookup_table": "lookup_table",
     "address_lookup_table_close_cap":
         "lookup_table_close_cap",
@@ -30006,6 +30047,904 @@ def _multisig_scaled_ui_amount_leg(url, payer):
     return leg
 
 
+# --- pinned Token-2022 scaled-ui-amount schedule leg ---------------
+# The iteration-50 scaled-ui-amount leg's explicit
+# remainder: a scheduled multiplier actually taking
+# effect with time, and subnormal multipliers. Semantics
+# are the SPL Token-2022 source's (program v10.0.0,
+# extension/scaled_ui_amount processor and interface,
+# checked before encoding): conversions select
+# new_multiplier at or after
+# new_multiplier_effective_timestamp and multiplier
+# before it, reading the Clock sysvar's unix_timestamp;
+# nothing folds new_multiplier into multiplier when the
+# timestamp passes, so the stored multiplier field keeps
+# the pre-boundary value until the next UpdateMultiplier,
+# which first folds an elapsed new_multiplier into
+# multiplier, then stores the given value and timestamp
+# (a negative timestamp floors to 0 and applies at
+# once). Scheduling again while a schedule is pending
+# overwrites it in place -- there is no queue, and the
+# overwritten value never applies even after its
+# timestamp passes. Clearing the multiplier authority
+# (SetAuthority type 15) zeroes only the authority: a
+# pending schedule still takes effect afterwards, and
+# updating then is Custom 29 (NoAuthorityExists).
+# try_validate_multiplier requires a positive normal
+# f64, so zero, negative zero, NaN, infinity, and every
+# subnormal (smallest 5e-324 and largest alike) are
+# Custom 66 (InvalidScale), while the smallest normal
+# f64 (2.2250738585072014e-308) is accepted and
+# truncates every conversion here to "0"; converting
+# "1" back under it overflows to infinity and is
+# refused InvalidArgument. Neither backend needs a
+# time-travel cheatcode for this: the Clock sysvar's
+# unix_timestamp tracks wall time on Surfpool and on
+# Agave's test validator alike (unlike the transfer-fee
+# epoch, which no leg can advance), so each schedule is
+# set a few seconds ahead of the clock read at send
+# time and the runner polls the sysvar past the
+# boundary before the after-effective conversions,
+# recording the clock before every case and every wait.
+# One 2-of-3 multisig is the 226-byte mint's multiplier
+# authority at 2.5 beside plain mint and freeze
+# authorities; the holder's accounts stay plain
+# 165-byte accounts. Scheduling and clearing refuse one
+# member, a duplicate, a member plus a nonmember, and
+# the unsigned multisig beside one member
+# (MissingRequiredSignature) and a wrong authority
+# account (Custom 4), then land at threshold. Exact
+# modeled bytes and lamports after every case,
+# refusals unchanged, return data byte for byte. The
+# exact boundary second itself is not sampled: the wait
+# polls past it, and the at-or-after rule is the
+# source's. Other extensions are not exercised.
+SCALED_UI_SCHEDULE_MULTIPLIER = 3.3
+SCALED_UI_SCHEDULE_OVERWRITTEN_MULTIPLIER = 10.0
+SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER = 5.0
+SCALED_UI_SCHEDULE_CLEARED_MULTIPLIER = 6.25
+SCALED_UI_SCHEDULE_TINY_MULTIPLIER = 1e-6
+SCALED_UI_SCHEDULE_SMALLEST_NORMAL = \
+    2.2250738585072014e-308
+SCALED_UI_SCHEDULE_LARGEST_SUBNORMAL = \
+    2.225073858507201e-308
+SCALED_UI_SCHEDULE_SMALLEST_SUBNORMAL = 5e-324
+SCALED_UI_SCHEDULE_FIRST_DELAY = 15
+SCALED_UI_SCHEDULE_OVERWRITTEN_DELAY = 15
+SCALED_UI_SCHEDULE_OVERWRITE_DELAY = 24
+SCALED_UI_SCHEDULE_CLEARED_DELAY = 25
+SCALED_UI_SCHEDULE_FAR_TIMESTAMP = 4_102_444_800
+
+
+def clock_unix_timestamp(url):
+    """Clock sysvar unix_timestamp at processed
+    commitment. The sysvar is slot u64, epoch start
+    timestamp i64, epoch u64, leader schedule epoch
+    u64, unix timestamp i64."""
+    _lamports, data = _read_account(
+        url, chain.b58decode(CLOCK_SYSVAR))
+    return struct.unpack_from("<q", data, 32)[0]
+
+
+def _wait_clock_at_least(url, target, timeout=180):
+    """Poll the Clock sysvar until its unix_timestamp
+    reaches target; no cheatcode, the sysvar tracks
+    wall time on both backends. Returns the wait
+    record the leg reports."""
+    started = time.time()
+    before = clock_unix_timestamp(url)
+    polls = 0
+    current = before
+    while current < target:
+        if time.time() - started > timeout:
+            raise RuntimeError(
+                f"clock {current} still before {target} "
+                f"after {timeout}s")
+        time.sleep(0.25)
+        polls += 1
+        current = clock_unix_timestamp(url)
+    return {
+        "target_timestamp": target,
+        "clock_before_wait": before,
+        "clock_after_wait": current,
+        "waited_seconds": round(time.time() - started, 3),
+        "polls": polls,
+    }
+
+
+def multisig_scaled_ui_amount_schedule_cases(
+        addresses, clock):
+    """Generator of (label, instruction, expect_ok,
+    reason, signers, model, expected_return, wait_until)
+    rows. addresses carries member_a..c, mallory,
+    holder, mint_key, freeze_key, multisig, mint, src,
+    and dst. The multisig is already initialized 2-of-3
+    and is the mint's multiplier authority at 2.5;
+    mint_key and freeze_key are the plain mint and
+    freeze authorities and the holder owns the funded
+    source and the destination with a pre-existing
+    balance. clock is a callable returning the current
+    Clock unix_timestamp; it is called only when a
+    schedule case is built, which -- because this is a
+    generator the runner consumes as it executes -- is
+    just before that case is sent, so each effective
+    timestamp is a fixed delay ahead of the validator
+    clock at send time on either backend. wait_until
+    is the timestamp the runner must poll the clock
+    past before sending the row, or None. Model is the
+    exact state after the case: supply, source and
+    destination raw amounts, which role holds the
+    multiplier authority (None once cleared), and the
+    stored multiplier, new multiplier, and effective
+    timestamp fields -- stored, not effective: after a
+    boundary passes the stored multiplier still holds
+    the pre-boundary value until the next update folds
+    it. expected_return is the exact return-data bytes
+    a conversion answers, or None. Each refusal differs
+    from a succeeding instruction in one respect --
+    threshold, repetition, signer set, the unsigned
+    multisig listed as a signer account, a wrong or
+    cleared authority, or the multiplier shape."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig = addresses["multisig"]
+    mint = addresses["mint"]
+    src, dst = addresses["src"], addresses["dst"]
+    mallory = addresses["mallory"]
+    holder = addresses["holder"]
+    token_2022 = behavior.TOKEN_2022_PROGRAM_ID
+    model = {
+        "supply": SCALED_UI_SRC_AMOUNT
+        + SCALED_UI_DST_AMOUNT_BEFORE,
+        "src_amount": SCALED_UI_SRC_AMOUNT,
+        "dst_amount": SCALED_UI_DST_AMOUNT_BEFORE,
+        "multiplier_authority": "multisig",
+        "multiplier": SCALED_UI_INITIAL_MULTIPLIER,
+        "new_multiplier": SCALED_UI_INITIAL_MULTIPLIER,
+        "new_multiplier_effective_timestamp": 0}
+    far = SCALED_UI_SCHEDULE_FAR_TIMESTAMP
+
+    def add(label, instruction, expect_ok, reason,
+            signers, expected_return=None,
+            wait_until=None, **updates):
+        nonlocal model
+        model = {**model, **updates}
+        return (label, instruction, expect_ok, reason,
+                signers, model, expected_return,
+                wait_until)
+
+    def update(authority, signer_accounts, multiplier,
+               timestamp=0):
+        return update_scaled_ui_amount_instruction(
+            mint, authority, signer_accounts, multiplier,
+            timestamp)
+
+    def clear(authority, signer_accounts):
+        return multisig_set_authority_instruction(
+            mint, authority, signer_accounts, 15, None,
+            token_2022)
+
+    def amount_to_ui(amount):
+        return amount_to_ui_amount_instruction(
+            mint, amount, token_2022)
+
+    def ui_to_amount(text):
+        return ui_amount_to_amount_instruction(
+            mint, text, token_2022)
+
+    def u64(value):
+        return struct.pack("<Q", value)
+
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    unsigned = ("the unsigned multisig account listed "
+                "beside one member is not its own member "
+                "and does not count toward the threshold")
+    wrong = ("the authority account is not the mint's "
+             "multiplier authority")
+    cleared = ("the multiplier authority was cleared; no "
+               "account can update or rotate it again, "
+               "but a pending schedule still takes "
+               "effect")
+    invalid = ("the multiplier is not a positive normal "
+               "f64")
+    # Conversions at the initial multiplier.
+    yield add("amount-to-ui-amount-initial",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT),
+              True, None, (), b"2.5")
+    yield add("ui-amount-to-amount-initial",
+              ui_to_amount("2.5"),
+              True, None, (), u64(SCALED_UI_SRC_AMOUNT - 1))
+    # Scheduling takes the threshold and the authority
+    # account; each refusal names the far-future
+    # schedule the threshold case then sets nearer.
+    yield add("schedule-one-member",
+              update(multisig, [(a, True)],
+                     SCALED_UI_SCHEDULE_MULTIPLIER, far),
+              False, threshold, ("member_a",))
+    yield add("schedule-duplicate-member",
+              update(multisig, [(a, True), (a, True)],
+                     SCALED_UI_SCHEDULE_MULTIPLIER, far),
+              False, duplicate, ("member_a",))
+    yield add("schedule-member-and-nonmember",
+              update(multisig,
+                     [(a, True), (mallory, True)],
+                     SCALED_UI_SCHEDULE_MULTIPLIER, far),
+              False, nonmember, ("member_a", "mallory"))
+    yield add("schedule-unsigned-beside-one-member",
+              update(multisig,
+                     [(multisig, False), (a, True)],
+                     SCALED_UI_SCHEDULE_MULTIPLIER, far),
+              False, unsigned, ("member_a",))
+    yield add("schedule-wrong-authority",
+              update(holder, [(a, True), (b, True)],
+                     SCALED_UI_SCHEDULE_MULTIPLIER, far),
+              False, wrong, ("member_a", "member_b"))
+    # The schedule lands at threshold a few seconds
+    # ahead of the clock; conversions keep the current
+    # multiplier while it is pending, then answer at
+    # the scheduled one once the runner polls the clock
+    # past the boundary -- with the stored multiplier
+    # field still 2.5, because nothing folds it.
+    first_effective = clock() \
+        + SCALED_UI_SCHEDULE_FIRST_DELAY
+    yield add("schedule-two-members",
+              update(multisig, [(a, True), (b, True)],
+                     SCALED_UI_SCHEDULE_MULTIPLIER,
+                     first_effective),
+              True, None, ("member_a", "member_b"),
+              new_multiplier=
+              SCALED_UI_SCHEDULE_MULTIPLIER,
+              new_multiplier_effective_timestamp=
+              first_effective)
+    yield add("amount-to-ui-amount-pending",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT),
+              True, None, (), b"2.5")
+    yield add("ui-amount-to-amount-pending",
+              ui_to_amount("2.5"),
+              True, None, (), u64(SCALED_UI_SRC_AMOUNT - 1))
+    yield add("amount-to-ui-amount-after-effective",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT),
+              True, None, (), b"3.3",
+              wait_until=first_effective)
+    yield add(
+        "amount-to-ui-amount-truncated-after-effective",
+        amount_to_ui(899_997), True, None, (),
+        b"2.96999")
+    yield add("ui-amount-to-amount-after-effective",
+              ui_to_amount("2.96999"),
+              True, None, (), u64(899_996))
+    # Scheduling again after the first boundary folds
+    # 3.3 into the stored multiplier; scheduling a
+    # second time while that schedule is still pending
+    # overwrites it, so 10.0 never applies even after
+    # its timestamp passes and 5.0 applies at its own.
+    overwritten_effective = clock() \
+        + SCALED_UI_SCHEDULE_OVERWRITTEN_DELAY
+    yield add("schedule-overwritten-two-members",
+              update(multisig, [(b, True), (c, True)],
+                     SCALED_UI_SCHEDULE_OVERWRITTEN_MULTIPLIER,
+                     overwritten_effective),
+              True, None, ("member_b", "member_c"),
+              multiplier=SCALED_UI_SCHEDULE_MULTIPLIER,
+              new_multiplier=
+              SCALED_UI_SCHEDULE_OVERWRITTEN_MULTIPLIER,
+              new_multiplier_effective_timestamp=
+              overwritten_effective)
+    yield add("amount-to-ui-amount-overwritten-pending",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT),
+              True, None, (), b"3.3")
+    overwrite_effective = clock() \
+        + SCALED_UI_SCHEDULE_OVERWRITE_DELAY
+    yield add("schedule-overwrite-two-members",
+              update(multisig, [(a, True), (c, True)],
+                     SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER,
+                     overwrite_effective),
+              True, None, ("member_a", "member_c"),
+              new_multiplier=
+              SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER,
+              new_multiplier_effective_timestamp=
+              overwrite_effective)
+    yield add("amount-to-ui-amount-overwrite-pending",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT),
+              True, None, (), b"3.3")
+    yield add(
+        "amount-to-ui-amount-after-overwritten-timestamp",
+        amount_to_ui(SCALED_UI_SRC_AMOUNT),
+        True, None, (), b"3.3",
+        wait_until=overwritten_effective)
+    yield add("amount-to-ui-amount-after-overwrite-effective",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT),
+              True, None, (), b"5",
+              wait_until=overwrite_effective)
+    yield add("ui-amount-to-amount-after-overwrite-effective",
+              ui_to_amount("5"),
+              True, None, (), u64(SCALED_UI_SRC_AMOUNT - 1))
+    # Subnormal, infinite, and negative-zero
+    # multipliers refuse at threshold; the smallest
+    # normal f64 lands and truncates conversions to
+    # "0", and converting "1" back overflows.
+    yield add("update-smallest-subnormal-two-members",
+              update(multisig, [(a, True), (b, True)],
+                     SCALED_UI_SCHEDULE_SMALLEST_SUBNORMAL),
+              False, invalid, ("member_a", "member_b"))
+    yield add("update-largest-subnormal-two-members",
+              update(multisig, [(a, True), (c, True)],
+                     SCALED_UI_SCHEDULE_LARGEST_SUBNORMAL),
+              False, invalid, ("member_a", "member_c"))
+    yield add("update-infinite-two-members",
+              update(multisig, [(b, True), (c, True)],
+                     float("inf")),
+              False, invalid, ("member_b", "member_c"))
+    yield add("update-negative-zero-two-members",
+              update(multisig, [(a, True), (b, True)],
+                     -0.0),
+              False, invalid, ("member_a", "member_b"))
+    yield add("update-smallest-normal-two-members",
+              update(multisig, [(a, True), (b, True)],
+                     SCALED_UI_SCHEDULE_SMALLEST_NORMAL),
+              True, None, ("member_a", "member_b"),
+              multiplier=SCALED_UI_SCHEDULE_SMALLEST_NORMAL,
+              new_multiplier=
+              SCALED_UI_SCHEDULE_SMALLEST_NORMAL,
+              new_multiplier_effective_timestamp=0)
+    yield add("amount-to-ui-amount-smallest-normal",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT),
+              True, None, (), b"0")
+    yield add("ui-amount-to-amount-smallest-normal-zero",
+              ui_to_amount("0"),
+              True, None, (), u64(0))
+    yield add("ui-amount-to-amount-smallest-normal-overflow",
+              ui_to_amount("1"),
+              False,
+              "the raw amount overflows u64 at the "
+              "smallest normal multiplier",
+              ())
+    # A tiny practical multiplier truncates a raw
+    # balance just under one whole scaled unit to "0";
+    # a negative effective timestamp floors to 0 and
+    # applies at once, restoring 5.0.
+    yield add("update-tiny-two-members",
+              update(multisig, [(b, True), (c, True)],
+                     SCALED_UI_SCHEDULE_TINY_MULTIPLIER),
+              True, None, ("member_b", "member_c"),
+              multiplier=SCALED_UI_SCHEDULE_TINY_MULTIPLIER,
+              new_multiplier=
+              SCALED_UI_SCHEDULE_TINY_MULTIPLIER)
+    yield add("amount-to-ui-amount-tiny",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT),
+              True, None, (), b"0.000001")
+    yield add("amount-to-ui-amount-tiny-truncates-to-zero",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT - 1),
+              True, None, (), b"0")
+    yield add("ui-amount-to-amount-tiny",
+              ui_to_amount("0.000001"),
+              True, None, (), u64(SCALED_UI_SRC_AMOUNT))
+    yield add("update-negative-timestamp-two-members",
+              update(multisig, [(a, True), (c, True)],
+                     SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER,
+                     -1),
+              True, None, ("member_a", "member_c"),
+              multiplier=
+              SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER,
+              new_multiplier=
+              SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER,
+              new_multiplier_effective_timestamp=0)
+    yield add("amount-to-ui-amount-restored",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT),
+              True, None, (), b"5")
+    # Clearing with a schedule pending: the clear
+    # refuses the threshold shapes and a wrong
+    # authority, lands at threshold, and does not
+    # cancel the schedule -- conversions answer at 5.0
+    # while it is pending and at 6.25 after its
+    # timestamp, with no authority left to update.
+    cleared_effective = clock() \
+        + SCALED_UI_SCHEDULE_CLEARED_DELAY
+    yield add("schedule-before-clear-two-members",
+              update(multisig, [(a, True), (b, True)],
+                     SCALED_UI_SCHEDULE_CLEARED_MULTIPLIER,
+                     cleared_effective),
+              True, None, ("member_a", "member_b"),
+              new_multiplier=
+              SCALED_UI_SCHEDULE_CLEARED_MULTIPLIER,
+              new_multiplier_effective_timestamp=
+              cleared_effective)
+    yield add("clear-one-member",
+              clear(multisig, [(a, True)]),
+              False, threshold, ("member_a",))
+    yield add("clear-duplicate-member",
+              clear(multisig, [(a, True), (a, True)]),
+              False, duplicate, ("member_a",))
+    yield add("clear-member-and-nonmember",
+              clear(multisig,
+                    [(a, True), (mallory, True)]),
+              False, nonmember, ("member_a", "mallory"))
+    yield add("clear-unsigned-beside-one-member",
+              clear(multisig,
+                    [(multisig, False), (a, True)]),
+              False, unsigned, ("member_a",))
+    yield add("clear-wrong-authority",
+              clear(holder, [(a, True), (b, True)]),
+              False, wrong, ("member_a", "member_b"))
+    yield add("clear-two-members-with-pending",
+              clear(multisig, [(b, True), (c, True)]),
+              True, None, ("member_b", "member_c"),
+              multiplier_authority=None)
+    yield add("amount-to-ui-amount-cleared-pending",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT),
+              True, None, (), b"5")
+    yield add("amount-to-ui-amount-cleared-after-effective",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT),
+              True, None, (), b"6.25",
+              wait_until=cleared_effective)
+    yield add("ui-amount-to-amount-cleared-after-effective",
+              ui_to_amount("6.25"),
+              True, None, (), u64(SCALED_UI_SRC_AMOUNT))
+    yield add("update-after-clear-two-members",
+              update(multisig, [(a, True), (b, True)],
+                     9.0),
+              False, cleared, ("member_a", "member_b"))
+    yield add("rotate-after-clear-two-members",
+              multisig_set_authority_instruction(
+                  mint, multisig,
+                  [(a, True), (c, True)], 15, holder,
+                  token_2022),
+              False, cleared, ("member_a", "member_c"))
+    # Raw movement is unscaled at the effective 6.25.
+    yield add("transfer-checked-after-effective",
+              multisig_transfer_instruction(
+                  src, mint, dst, holder,
+                  [(holder, True)],
+                  SCALED_UI_TRANSFER_AMOUNT, token_2022),
+              True, None, ("holder",),
+              src_amount=SCALED_UI_SRC_AMOUNT
+              - SCALED_UI_TRANSFER_AMOUNT,
+              dst_amount=SCALED_UI_DST_AMOUNT_BEFORE
+              + SCALED_UI_TRANSFER_AMOUNT)
+    yield add("amount-to-ui-amount-final",
+              amount_to_ui(SCALED_UI_SRC_AMOUNT
+                           - SCALED_UI_TRANSFER_AMOUNT),
+              True, None, (), b"5.624981")
+
+
+def _multisig_scaled_ui_amount_schedule_leg(url, payer):
+    """Scaled-ui-amount schedule multisig leg on the
+    validator.
+
+    Setup creates a 355-byte 2-of-3 multisig, a
+    226-byte mint whose ScaledUiAmount extension names
+    the multisig as multiplier authority at 2.5
+    (initialized before InitializeMint2, which names
+    plain mint and freeze authorities), and plain
+    165-byte source and destination accounts owned by
+    a separate holder; the mint key mints the modeled
+    balances in setup. The
+    multisig_scaled_ui_amount_schedule_cases generator
+    then runs as signed transactions with the validator
+    payer as fee payer only, each schedule set a fixed
+    delay ahead of the Clock sysvar read at send time
+    and the runner polling the sysvar past each
+    effective timestamp before the after-effective
+    conversions; bytes and lamports of the multisig,
+    the mint, the source, and the destination are read
+    back after every case and compared to the exact
+    modeled state, refusals included, the return data
+    parsed from getTransaction is compared byte for
+    byte, and the clock before every case and every
+    wait is recorded. The exact boundary second and
+    other extensions are not exercised."""
+    token_key = chain.b58decode(
+        behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            "meridian-multisig-scaled-ui-amount-"
+            f"schedule-{name}".encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    mint_key = throwaway("mint-key")
+    freeze_key = throwaway("freeze-key")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint", "src", "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers,
+                            instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": SCALED_UI_MINT_LEN,
+              "src": SCALED_UI_ACCOUNT_LEN,
+              "dst": SCALED_UI_ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True),
+             (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-scaled-ui-amount", [payer], [
+        initialize_scaled_ui_amount_instruction(
+            mint, multisig,
+            SCALED_UI_INITIAL_MULTIPLIER)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, mint_key.pubkey,
+            freeze_key.pubkey,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account in (("initialize-src", src),
+                          ("initialize-dst", dst)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, holder.pubkey,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, dest, amount in (
+            ("mint-src-amount", src,
+             SCALED_UI_SRC_AMOUNT),
+            ("mint-dst-amount", dst,
+             SCALED_UI_DST_AMOUNT_BEFORE)):
+        send_step(step, [payer, mint_key], [
+            multisig_mint_instruction(
+                mint, dest, mint_key.pubkey, [], amount,
+                behavior.TOKEN_2022_PROGRAM_ID,
+                authority_signer=True)])
+
+    pubkeys = {"multisig": multisig,
+               "mint_key": mint_key.pubkey,
+               "freeze_key": freeze_key.pubkey}
+
+    def account_bytes(amount):
+        return behavior.encode_account({
+            "initialized": True, "mint": mint,
+            "owner": holder.pubkey, "amount": amount,
+            "delegate": None, "state": 1,
+            "is_native": None, "delegated_amount": 0,
+            "close_authority": None})
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M,
+                                       members),
+            "mint": scaled_ui_amount_mint_bytes(
+                model, pubkeys),
+            "src": account_bytes(model["src_amount"]),
+            "dst": account_bytes(model["dst_amount"]),
+        }
+
+    def modeled_lamports(model):
+        return {role: rents[role] for role in spaces}
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "mallory": mallory.pubkey,
+        "holder": holder.pubkey,
+        "mint_key": mint_key.pubkey,
+        "freeze_key": freeze_key.pubkey,
+        **{role: kp.pubkey for role, kp in
+           member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder, "mint_key": mint_key,
+                  "freeze_key": freeze_key}
+    clock_at_start = clock_unix_timestamp(url)
+    cases = multisig_scaled_ui_amount_schedule_cases(
+        addresses, lambda: clock_unix_timestamp(url))
+    first = next(cases)
+    # The first case is a conversion, so the pre-state
+    # is its model exactly.
+    pre_model = first[5]
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    waits = []
+    final_model = pre_model
+    def case_rows():
+        yield first
+        yield from cases
+
+    for label, instruction, expect_ok, reason, signers, \
+            model, expected_return, wait_until in \
+            case_rows():
+        if wait_until is not None:
+            wait = _wait_clock_at_least(url, wait_until)
+            wait["label"] = label
+            waits.append(wait)
+        clock_before = clock_unix_timestamp(url)
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role]
+                       for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        evidence = _tx_evidence(url, sig)
+        observed = observed_return_data(evidence)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "error_code": instruction_error_code(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "expected_return_hex": (
+                expected_return.hex()
+                if expected_return is not None else None),
+            "return_data_hex": (
+                observed.hex()
+                if observed is not None else None),
+            "return_match": observed == expected_return,
+            "clock_before_send": clock_before,
+            "wait_until": wait_until,
+            "model": model,
+            "evidence": evidence,
+        })
+        previous = after
+        final_model = model
+    final = previous
+    decoded = scaled_ui_amount_mint_decode(
+        final["mint"][1]) or {}
+    by_label = {r["label"]: r for r in rows}
+    effective = {
+        "first": by_label["schedule-two-members"]
+            ["model"]["new_multiplier_effective_timestamp"],
+        "overwritten":
+            by_label["schedule-overwritten-two-members"]
+            ["model"]["new_multiplier_effective_timestamp"],
+        "overwrite":
+            by_label["schedule-overwrite-two-members"]
+            ["model"]["new_multiplier_effective_timestamp"],
+        "cleared":
+            by_label["schedule-before-clear-two-members"]
+            ["model"]["new_multiplier_effective_timestamp"],
+    }
+    pending = {
+        "amount-to-ui-amount-pending": effective["first"],
+        "ui-amount-to-amount-pending":
+            effective["first"],
+        "amount-to-ui-amount-overwritten-pending":
+            effective["overwritten"],
+        "amount-to-ui-amount-overwrite-pending":
+            effective["overwrite"],
+        "amount-to-ui-amount-after-overwritten-timestamp":
+            effective["overwrite"],
+        "amount-to-ui-amount-cleared-pending":
+            effective["cleared"],
+    }
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at "
+                "its canonical id, as in the token "
+                "legs; one 2-of-3 multisig is the "
+                "226-byte mint's multiplier authority "
+                "(ScaledUiAmount type 25, initialized "
+                "before InitializeMint2 at 2.5) with "
+                "plain mint and freeze authorities and "
+                "plain 165-byte holder accounts. Each "
+                "schedule is set a few seconds ahead "
+                "of the Clock sysvar read at send time "
+                "and the runner polls the sysvar past "
+                "the boundary -- no time-travel "
+                "cheatcode, the sysvar tracks wall "
+                "time on both backends. Scheduling "
+                "refuses one member, a duplicate, a "
+                "member plus a nonmember, and the "
+                "unsigned multisig beside one member, "
+                "and a wrong authority (Custom 4), "
+                "then lands at threshold: conversions "
+                "keep 2.5 while 3.3 is pending and "
+                "answer at 3.3 after its timestamp "
+                "with the stored multiplier field "
+                "still 2.5, truncation included. "
+                "Scheduling 10.0 folds 3.3 into the "
+                "stored field, scheduling 5.0 while "
+                "10.0 is pending overwrites it, 10.0 "
+                "never applies after its timestamp, "
+                "and 5.0 applies at its own. "
+                "Subnormal, infinite, and "
+                "negative-zero multipliers refuse "
+                "Custom 66 at threshold; the smallest "
+                "normal f64 lands, truncates "
+                "conversions to \"0\", and converting "
+                "\"1\" back overflows "
+                "InvalidArgument; a tiny 1e-6 "
+                "multiplier truncates just under one "
+                "scaled unit to \"0\", and a negative "
+                "effective timestamp floors to 0 and "
+                "applies at once. Clearing with 6.25 "
+                "pending refuses the threshold shapes "
+                "and a wrong authority, lands at "
+                "threshold, and does not cancel the "
+                "schedule: conversions answer at 5.0 "
+                "while pending and 6.25 after its "
+                "timestamp, updating afterwards is "
+                "Custom 29 and rotating Custom 15, "
+                "and a raw checked transfer moves "
+                "the raw units named. The fee payer "
+                "is a separate key and signs no case "
+                "as a member. The exact boundary "
+                "second and other extensions are not "
+                "exercised; not an audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "mint_len": SCALED_UI_MINT_LEN,
+        "account_len": SCALED_UI_ACCOUNT_LEN,
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "src_owner": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "holder_account": chain.b58encode(holder.pubkey),
+        "mint_authority_account":
+            chain.b58encode(mint_key.pubkey),
+        "freeze_authority_account":
+            chain.b58encode(freeze_key.pubkey),
+        "multiplier_authority_before":
+            chain.b58encode(multisig),
+        "multiplier_authority_after": None,
+        "multiplier_authority_decoded": (
+            chain.b58encode(
+                decoded["multiplier_authority"])
+            if decoded.get("multiplier_authority")
+            else None),
+        "initial_multiplier":
+            SCALED_UI_INITIAL_MULTIPLIER,
+        "scheduled_multiplier":
+            SCALED_UI_SCHEDULE_MULTIPLIER,
+        "overwritten_multiplier":
+            SCALED_UI_SCHEDULE_OVERWRITTEN_MULTIPLIER,
+        "overwrite_multiplier":
+            SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER,
+        "cleared_multiplier":
+            SCALED_UI_SCHEDULE_CLEARED_MULTIPLIER,
+        "tiny_multiplier":
+            SCALED_UI_SCHEDULE_TINY_MULTIPLIER,
+        "smallest_normal_multiplier":
+            SCALED_UI_SCHEDULE_SMALLEST_NORMAL,
+        "largest_subnormal_multiplier":
+            SCALED_UI_SCHEDULE_LARGEST_SUBNORMAL,
+        "smallest_subnormal_multiplier":
+            SCALED_UI_SCHEDULE_SMALLEST_SUBNORMAL,
+        "first_delay_seconds":
+            SCALED_UI_SCHEDULE_FIRST_DELAY,
+        "overwritten_delay_seconds":
+            SCALED_UI_SCHEDULE_OVERWRITTEN_DELAY,
+        "overwrite_delay_seconds":
+            SCALED_UI_SCHEDULE_OVERWRITE_DELAY,
+        "cleared_delay_seconds":
+            SCALED_UI_SCHEDULE_CLEARED_DELAY,
+        "first_effective_timestamp": effective["first"],
+        "overwritten_effective_timestamp":
+            effective["overwritten"],
+        "overwrite_effective_timestamp":
+            effective["overwrite"],
+        "cleared_effective_timestamp":
+            effective["cleared"],
+        "clock_at_start": clock_at_start,
+        "clock_at_end": clock_unix_timestamp(url),
+        "waits": waits,
+        "multiplier_after": final_model["multiplier"],
+        "multiplier_decoded": decoded.get("multiplier"),
+        "new_multiplier_after":
+            final_model["new_multiplier"],
+        "new_multiplier_decoded":
+            decoded.get("new_multiplier"),
+        "effective_timestamp_after": final_model[
+            "new_multiplier_effective_timestamp"],
+        "effective_timestamp_decoded": decoded.get(
+            "new_multiplier_effective_timestamp"),
+        "invalid_scale_error_code":
+            SCALED_UI_INVALID_SCALE_CODE,
+        "no_authority_error_code":
+            SCALED_UI_NO_AUTHORITY_CODE,
+        "authority_not_supported_error_code":
+            SCALED_UI_AUTHORITY_NOT_SUPPORTED_CODE,
+        "transfer_amount": SCALED_UI_TRANSFER_AMOUNT,
+        "src_amount_before": SCALED_UI_SRC_AMOUNT,
+        "dst_amount_before": SCALED_UI_DST_AMOUNT_BEFORE,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "mint_tail_hex": final["mint"][1][165:].hex(),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(
+            final["mint"][1]),
+        "src_decoded": behavior.decode_account(
+            final["src"][1]),
+        "dst_decoded": behavior.decode_account(
+            final["dst"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"]
+                and r["return_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values())
+        and len(waits) == 4
+        and all(w["clock_before_wait"]
+                < w["target_timestamp"]
+                <= w["clock_after_wait"] for w in waits)
+        and all(by_label[label]["clock_before_send"]
+                < target
+                for label, target in pending.items())
+        and all(r["clock_before_send"] >= r["wait_until"]
+                for r in rows
+                if r["wait_until"] is not None)
+        and effective["overwritten"]
+            < effective["overwrite"]
+        and final_model["multiplier_authority"] is None
+        and final_model["multiplier"]
+            == SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER
+        and final_model["new_multiplier"]
+            == SCALED_UI_SCHEDULE_CLEARED_MULTIPLIER
+        and final_model["supply"]
+            == final_model["src_amount"]
+            + final_model["dst_amount"])
+    return leg
+
+
 # --- pinned Token-2022 memo-transfer destination leg --------------
 # The memo/CPI-guard leg left one destination shape
 # unexercised: its RecoverNested destination ATA is 170
@@ -35857,6 +36796,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                         url, payer)
                 multisig_scaled_ui_amount["preload"] = \
                     preload
+            if "token_2022_multisig_scaled_ui_amount_schedule" \
+                    in selected:
+                multisig_scaled_ui_amount_schedule = \
+                    _multisig_scaled_ui_amount_schedule_leg(
+                        url, payer)
+                multisig_scaled_ui_amount_schedule[
+                    "preload"] = preload
             if "address_lookup_table" in selected:
                 lookup_table = _lookup_table_leg(url, payer)
                 lookup_table["preload"] = preload
@@ -42163,6 +43109,301 @@ def _multisig_scaled_ui_amount_leg_ok(leg):
             '0000000000000000', None, None, None, None, None,
             None])
 
+
+def _multisig_scaled_ui_amount_schedule_leg_ok(leg):
+    """Main-gate shape for the scaled-ui-amount
+    schedule multisig leg. Pure. One 2-of-3 multisig
+    is the 226-byte mint's multiplier authority
+    (ScaledUiAmount type 25) at 2.5 beside plain mint
+    and freeze authorities, the holder owns plain
+    165-byte accounts, and each schedule is set a
+    fixed delay ahead of the Clock sysvar read at send
+    time, the runner polling the sysvar past each
+    boundary. Scheduling and clearing refuse the
+    threshold shapes and a wrong authority (Custom
+    4), then land at threshold: conversions keep 2.5
+    while 3.3 is pending and answer at 3.3 after its
+    timestamp with the stored multiplier still 2.5,
+    scheduling 10.0 folds 3.3 into the stored field,
+    scheduling 5.0 while 10.0 is pending overwrites
+    it so 10.0 never applies, and 5.0 applies at its
+    own timestamp. Subnormal, infinite, and
+    negative-zero multipliers refuse Custom 66; the
+    smallest normal f64 lands and truncates
+    conversions to "0", converting "1" back
+    overflows InvalidArgument, a tiny 1e-6 multiplier
+    truncates just under one scaled unit to "0", and
+    a negative timestamp floors to 0 and applies at
+    once. Clearing with 6.25 pending does not cancel
+    it: conversions answer at 5.0 while pending and
+    6.25 after its timestamp, updating afterwards is
+    Custom 29, rotating Custom 15, and a raw checked
+    transfer moves the raw units named."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    waits = leg.get("waits") or []
+    missing = "MissingRequiredSignature"
+    final_model = (cases[-1].get("model") or {}) if cases \
+        else {}
+    by_label = {c.get("label"): c for c in cases}
+    effective = {
+        "first": leg.get("first_effective_timestamp"),
+        "overwritten":
+            leg.get("overwritten_effective_timestamp"),
+        "overwrite":
+            leg.get("overwrite_effective_timestamp"),
+        "cleared":
+            leg.get("cleared_effective_timestamp"),
+    }
+    pending = {
+        "amount-to-ui-amount-pending": effective["first"],
+        "ui-amount-to-amount-pending":
+            effective["first"],
+        "amount-to-ui-amount-overwritten-pending":
+            effective["overwritten"],
+        "amount-to-ui-amount-overwrite-pending":
+            effective["overwrite"],
+        "amount-to-ui-amount-after-overwritten-timestamp":
+            effective["overwrite"],
+        "amount-to-ui-amount-cleared-pending":
+            effective["cleared"],
+    }
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len") == SCALED_UI_MINT_LEN
+        and leg.get("account_len")
+            == SCALED_UI_ACCOUNT_LEN
+        and leg.get("src_owner") == leg.get("holder_account")
+        and leg.get("dst_owner") == leg.get("holder_account")
+        and leg.get("holder_account") not in members
+        and leg.get("mint_authority_account")
+            not in members
+        and leg.get("freeze_authority_account")
+            not in members
+        and leg.get("multiplier_authority_before")
+            == leg.get("multisig_account")
+        and leg.get("multiplier_authority_after") is None
+        and leg.get("multiplier_authority_decoded") is None
+        and leg.get("initial_multiplier")
+            == SCALED_UI_INITIAL_MULTIPLIER
+        and leg.get("scheduled_multiplier")
+            == SCALED_UI_SCHEDULE_MULTIPLIER
+        and leg.get("overwritten_multiplier")
+            == SCALED_UI_SCHEDULE_OVERWRITTEN_MULTIPLIER
+        and leg.get("overwrite_multiplier")
+            == SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER
+        and leg.get("cleared_multiplier")
+            == SCALED_UI_SCHEDULE_CLEARED_MULTIPLIER
+        and leg.get("tiny_multiplier")
+            == SCALED_UI_SCHEDULE_TINY_MULTIPLIER
+        and leg.get("smallest_normal_multiplier")
+            == SCALED_UI_SCHEDULE_SMALLEST_NORMAL
+        and leg.get("largest_subnormal_multiplier")
+            == SCALED_UI_SCHEDULE_LARGEST_SUBNORMAL
+        and leg.get("smallest_subnormal_multiplier")
+            == SCALED_UI_SCHEDULE_SMALLEST_SUBNORMAL
+        and leg.get("first_delay_seconds")
+            == SCALED_UI_SCHEDULE_FIRST_DELAY
+        and leg.get("overwritten_delay_seconds")
+            == SCALED_UI_SCHEDULE_OVERWRITTEN_DELAY
+        and leg.get("overwrite_delay_seconds")
+            == SCALED_UI_SCHEDULE_OVERWRITE_DELAY
+        and leg.get("cleared_delay_seconds")
+            == SCALED_UI_SCHEDULE_CLEARED_DELAY
+        and leg.get("clock_at_start")
+            < effective["first"]
+            < effective["overwritten"]
+            < effective["overwrite"]
+            < effective["cleared"]
+            <= leg.get("clock_at_end")
+        and [w.get("label") for w in waits] == [
+            "amount-to-ui-amount-after-effective",
+            "amount-to-ui-amount-after-overwritten-timestamp",
+            "amount-to-ui-amount-after-overwrite-effective",
+            "amount-to-ui-amount-cleared-after-effective"]
+        and [w.get("target_timestamp") for w in waits]
+            == [effective["first"],
+                effective["overwritten"],
+                effective["overwrite"],
+                effective["cleared"]]
+        and all(w.get("clock_before_wait")
+                < w.get("target_timestamp")
+                <= w.get("clock_after_wait")
+                for w in waits)
+        and all((by_label.get(label) or {}).get(
+                "clock_before_send") is not None
+                and by_label[label]["clock_before_send"]
+                < target
+                for label, target in pending.items())
+        and all(c.get("clock_before_send") is not None
+                and c["clock_before_send"]
+                >= c["wait_until"]
+                for c in cases
+                if c.get("wait_until") is not None)
+        and leg.get("multiplier_after")
+            == SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER
+        and leg.get("multiplier_decoded")
+            == SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER
+        and leg.get("new_multiplier_after")
+            == SCALED_UI_SCHEDULE_CLEARED_MULTIPLIER
+        and leg.get("new_multiplier_decoded")
+            == SCALED_UI_SCHEDULE_CLEARED_MULTIPLIER
+        and leg.get("effective_timestamp_after")
+            == effective["cleared"]
+        and leg.get("effective_timestamp_decoded")
+            == effective["cleared"]
+        and leg.get("invalid_scale_error_code")
+            == SCALED_UI_INVALID_SCALE_CODE
+        and leg.get("no_authority_error_code")
+            == SCALED_UI_NO_AUTHORITY_CODE
+        and leg.get("authority_not_supported_error_code")
+            == SCALED_UI_AUTHORITY_NOT_SUPPORTED_CODE
+        and leg.get("transfer_amount")
+            == SCALED_UI_TRANSFER_AMOUNT
+        and leg.get("src_amount_before")
+            == SCALED_UI_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == SCALED_UI_DST_AMOUNT_BEFORE
+        and leg.get("supply_after") == 1000007
+        and leg.get("src_amount_after") == 899997
+        and leg.get("dst_amount_after") == 100010
+        and leg.get("mint_tail_hex")
+            == "0119003800" + "00" * 32 + struct.pack(
+                "<dqd",
+                SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER,
+                effective["cleared"],
+                SCALED_UI_SCHEDULE_CLEARED_MULTIPLIER).hex()
+        and final_model.get("multiplier_authority") is None
+        and final_model.get("multiplier")
+            == SCALED_UI_SCHEDULE_OVERWRITE_MULTIPLIER
+        and final_model.get("new_multiplier")
+            == SCALED_UI_SCHEDULE_CLEARED_MULTIPLIER
+        and all(c.get("state_match")
+                and c.get("lamports_match")
+                and c.get("return_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and [c.get("label") for c in cases] == [
+            'amount-to-ui-amount-initial',
+            'ui-amount-to-amount-initial',
+            'schedule-one-member',
+            'schedule-duplicate-member',
+            'schedule-member-and-nonmember',
+            'schedule-unsigned-beside-one-member',
+            'schedule-wrong-authority',
+            'schedule-two-members',
+            'amount-to-ui-amount-pending',
+            'ui-amount-to-amount-pending',
+            'amount-to-ui-amount-after-effective',
+            'amount-to-ui-amount-truncated-after-effective',
+            'ui-amount-to-amount-after-effective',
+            'schedule-overwritten-two-members',
+            'amount-to-ui-amount-overwritten-pending',
+            'schedule-overwrite-two-members',
+            'amount-to-ui-amount-overwrite-pending',
+            'amount-to-ui-amount-after-overwritten-timestamp',
+            'amount-to-ui-amount-after-overwrite-effective',
+            'ui-amount-to-amount-after-overwrite-effective',
+            'update-smallest-subnormal-two-members',
+            'update-largest-subnormal-two-members',
+            'update-infinite-two-members',
+            'update-negative-zero-two-members',
+            'update-smallest-normal-two-members',
+            'amount-to-ui-amount-smallest-normal',
+            'ui-amount-to-amount-smallest-normal-zero',
+            'ui-amount-to-amount-smallest-normal-overflow',
+            'update-tiny-two-members',
+            'amount-to-ui-amount-tiny',
+            'amount-to-ui-amount-tiny-truncates-to-zero',
+            'ui-amount-to-amount-tiny',
+            'update-negative-timestamp-two-members',
+            'amount-to-ui-amount-restored',
+            'schedule-before-clear-two-members',
+            'clear-one-member', 'clear-duplicate-member',
+            'clear-member-and-nonmember',
+            'clear-unsigned-beside-one-member',
+            'clear-wrong-authority',
+            'clear-two-members-with-pending',
+            'amount-to-ui-amount-cleared-pending',
+            'amount-to-ui-amount-cleared-after-effective',
+            'ui-amount-to-amount-cleared-after-effective',
+            'update-after-clear-two-members',
+            'rotate-after-clear-two-members',
+            'transfer-checked-after-effective',
+            'amount-to-ui-amount-final']
+        and [c.get("actual_ok") for c in cases] == [
+            True, True, False, False, False, False, False,
+            True, True,
+            True, True, True, True, True, True, True, True,
+            True, True, True, False, False, False, False,
+            True, True, True, False, True, True, True, True,
+            True, True, True, False, False, False, False,
+            False, True, True, True, True, False, False,
+            True, True]
+        and [c.get("error_kind") for c in cases] == [
+            None, None, missing,
+            missing,
+            missing,
+            missing, 'Custom', None,
+            None, None, None, None, None, None, None, None,
+            None, None, None, None, 'Custom', 'Custom',
+            'Custom', 'Custom', None, None, None,
+            'InvalidArgument', None, None, None, None, None,
+            None, None, missing,
+            missing,
+            missing,
+            missing, 'Custom', None,
+            None, None, None, 'Custom', 'Custom', None,
+            None]
+        and [c.get("error_code") for c in cases] == [
+            None, None, None, None, None, None, 4, None,
+            None, None,
+            None, None, None, None, None, None, None, None,
+            None, None, 66, 66, 66, 66, None, None, None,
+            None, None, None, None, None, None, None, None,
+            None, None, None, None, 4, None, None, None,
+            None, 29, 15, None, None]
+        and [c.get("signers") for c in cases] == [
+            [], [], ['member_a'], ['member_a'],
+            ['member_a',
+            'mallory'], ['member_a'], ['member_a',
+            'member_b'], ['member_a', 'member_b'], [], [],
+            [], [], [], ['member_b', 'member_c'], [],
+            ['member_a', 'member_c'], [], [], [], [],
+            ['member_a', 'member_b'], ['member_a',
+            'member_c'], ['member_b', 'member_c'],
+            ['member_a', 'member_b'], ['member_a',
+            'member_b'], [], [], [], ['member_b',
+            'member_c'], [], [], [], ['member_a',
+            'member_c'], [], ['member_a', 'member_b'],
+            ['member_a'], ['member_a'], ['member_a',
+            'mallory'], ['member_a'], ['member_a',
+            'member_b'], ['member_b', 'member_c'], [], [],
+            [], ['member_a', 'member_b'], ['member_a',
+            'member_c'], ['holder'], []]
+        and [c.get("return_data_hex") for c in cases]
+            == [
+            '322e35', '3f420f0000000000', None, None,
+            None, None, None,
+            None, '322e35', '3f420f0000000000', '332e33',
+            '322e3936393939', '9cbb0d0000000000', None,
+            '332e33', None, '332e33', '332e33', '35',
+            '3f420f0000000000', None, None, None, None,
+            None, '30', '0000000000000000', None, None,
+            '302e303030303031', '30', '40420f0000000000',
+            None, '35', None, None, None, None, None, None,
+            None, '35', '362e3235', '40420f0000000000',
+            None, None, None, '352e363234393831'])
+
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -44693,6 +45934,11 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_scaled_ui_amount") or {}),
+        "token_2022_multisig_scaled_ui_amount_schedule":
+            lambda: _multisig_scaled_ui_amount_schedule_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_scaled_ui_amount_schedule") or {}),
         "address_lookup_table": lambda: _lookup_table_leg_ok(
             out.get("address_lookup_table") or {}),
         "address_lookup_table_close_cap": lambda:

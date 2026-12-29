@@ -31,6 +31,7 @@ ship, it just runs in parallel shards.
 import argparse
 import json
 import pathlib
+import struct
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -8669,6 +8670,244 @@ def check_token_2022_multisig_scaled_ui_amount(out):
     ), su
 
 
+def check_token_2022_multisig_scaled_ui_amount_schedule(out):
+    su = out[
+        "token_2022_multisig_scaled_ui_amount_schedule"]
+    assert (
+        su["preload"] == "agave genesis --bpf-program"
+    ), su
+    assert su["all_agree"] and su["pre_state_match"], su
+    assert (
+        su["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    ), su
+    assert (
+        su["multisig_len"] == 355 and
+        len(set(su["members"])) == 3
+    ), su
+    assert (
+        su["mint_len"] == 226 and su["account_len"] == 165
+    ), su
+    assert (
+        su["multiplier_authority_before"] ==
+        su["multisig_account"] and
+        su["multiplier_authority_after"] is None and
+        su["multiplier_authority_decoded"] is None
+    ), su
+    assert (
+        su["initial_multiplier"] == 2.5 and
+        su["scheduled_multiplier"] == 3.3 and
+        su["overwritten_multiplier"] == 10.0 and
+        su["overwrite_multiplier"] == 5.0 and
+        su["cleared_multiplier"] == 6.25 and
+        su["tiny_multiplier"] == 1e-06 and
+        su["smallest_normal_multiplier"] ==
+        2.2250738585072014e-308 and
+        su["largest_subnormal_multiplier"] ==
+        2.225073858507201e-308 and
+        su["smallest_subnormal_multiplier"] == 5e-324 and
+        su["first_delay_seconds"] == 15 and
+        su["overwritten_delay_seconds"] == 15 and
+        su["overwrite_delay_seconds"] == 24 and
+        su["cleared_delay_seconds"] == 25 and
+        su["multiplier_after"] == 5.0 and
+        su["multiplier_decoded"] == 5.0 and
+        su["new_multiplier_after"] == 6.25 and
+        su["new_multiplier_decoded"] == 6.25 and
+        su["effective_timestamp_after"] ==
+        su["cleared_effective_timestamp"] and
+        su["effective_timestamp_decoded"] ==
+        su["cleared_effective_timestamp"]
+    ), su
+    assert (
+        su["clock_at_start"] <
+        su["first_effective_timestamp"] <
+        su["overwritten_effective_timestamp"] <
+        su["overwrite_effective_timestamp"] <
+        su["cleared_effective_timestamp"] <=
+        su["clock_at_end"]
+    ), su
+    assert (
+        [w["label"] for w in su["waits"]] == [
+            "amount-to-ui-amount-after-effective",
+            "amount-to-ui-amount-after-overwritten-timestamp",
+            "amount-to-ui-amount-after-overwrite-effective",
+            "amount-to-ui-amount-cleared-after-effective"]
+        and [w["target_timestamp"] for w in su["waits"]] == [
+            su["first_effective_timestamp"],
+            su["overwritten_effective_timestamp"],
+            su["overwrite_effective_timestamp"],
+            su["cleared_effective_timestamp"]]
+        and all(
+            w["clock_before_wait"] < w["target_timestamp"]
+            <= w["clock_after_wait"] for w in su["waits"])
+    ), su
+    by_label = {c["label"]: c for c in su["cases"]}
+    assert all(
+        by_label[label]["clock_before_send"] < target
+        for label, target in {
+            "amount-to-ui-amount-pending":
+                su["first_effective_timestamp"],
+            "ui-amount-to-amount-pending":
+                su["first_effective_timestamp"],
+            "amount-to-ui-amount-overwritten-pending":
+                su["overwritten_effective_timestamp"],
+            "amount-to-ui-amount-overwrite-pending":
+                su["overwrite_effective_timestamp"],
+            "amount-to-ui-amount-after-overwritten-timestamp":
+                su["overwrite_effective_timestamp"],
+            "amount-to-ui-amount-cleared-pending":
+                su["cleared_effective_timestamp"],
+        }.items()
+    ), su
+    assert all(
+        c["clock_before_send"] >= c["wait_until"]
+        for c in su["cases"] if c["wait_until"] is not None
+    ), su
+    assert (
+        su["invalid_scale_error_code"] == 66 and
+        su["no_authority_error_code"] == 29 and
+        su["authority_not_supported_error_code"] == 15
+    ), su
+    assert (
+        su["supply_after"] == 1000007 and
+        su["src_amount_after"] == 899997 and
+        su["dst_amount_after"] == 100010
+    ), su
+    assert (
+        su["mint_tail_hex"] ==
+        "0119003800" + "00" * 32 + struct.pack(
+            "<dqd", 5.0,
+            su["cleared_effective_timestamp"], 6.25).hex()
+    ), su
+    assert (
+        [c["label"] for c in su["cases"]] == [
+        'amount-to-ui-amount-initial',
+        'ui-amount-to-amount-initial',
+        'schedule-one-member', 'schedule-duplicate-member',
+        'schedule-member-and-nonmember',
+        'schedule-unsigned-beside-one-member',
+        'schedule-wrong-authority', 'schedule-two-members',
+        'amount-to-ui-amount-pending',
+        'ui-amount-to-amount-pending',
+        'amount-to-ui-amount-after-effective',
+        'amount-to-ui-amount-truncated-after-effective',
+        'ui-amount-to-amount-after-effective',
+        'schedule-overwritten-two-members',
+        'amount-to-ui-amount-overwritten-pending',
+        'schedule-overwrite-two-members',
+        'amount-to-ui-amount-overwrite-pending',
+        'amount-to-ui-amount-after-overwritten-timestamp',
+        'amount-to-ui-amount-after-overwrite-effective',
+        'ui-amount-to-amount-after-overwrite-effective',
+        'update-smallest-subnormal-two-members',
+        'update-largest-subnormal-two-members',
+        'update-infinite-two-members',
+        'update-negative-zero-two-members',
+        'update-smallest-normal-two-members',
+        'amount-to-ui-amount-smallest-normal',
+        'ui-amount-to-amount-smallest-normal-zero',
+        'ui-amount-to-amount-smallest-normal-overflow',
+        'update-tiny-two-members',
+        'amount-to-ui-amount-tiny',
+        'amount-to-ui-amount-tiny-truncates-to-zero',
+        'ui-amount-to-amount-tiny',
+        'update-negative-timestamp-two-members',
+        'amount-to-ui-amount-restored',
+        'schedule-before-clear-two-members',
+        'clear-one-member', 'clear-duplicate-member',
+        'clear-member-and-nonmember',
+        'clear-unsigned-beside-one-member',
+        'clear-wrong-authority',
+        'clear-two-members-with-pending',
+        'amount-to-ui-amount-cleared-pending',
+        'amount-to-ui-amount-cleared-after-effective',
+        'ui-amount-to-amount-cleared-after-effective',
+        'update-after-clear-two-members',
+        'rotate-after-clear-two-members',
+        'transfer-checked-after-effective',
+        'amount-to-ui-amount-final']
+    ), su
+    assert (
+        [c["actual_ok"] for c in su["cases"]] == [
+        True, True, False, False, False, False, False,
+        True, True,
+        True, True, True, True, True, True, True, True,
+        True, True, True, False, False, False, False, True,
+        True, True, False, True, True, True, True, True,
+        True, True, False, False, False, False, False, True,
+        True, True, True, False, False, True, True]
+    ), su
+    assert (
+        [c["error_kind"] for c in su["cases"]] == [
+        None, None, 'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature', 'Custom', None, None,
+        None, None, None, None, None, None, None, None,
+        None, None, None, 'Custom', 'Custom', 'Custom',
+        'Custom', None, None, None, 'InvalidArgument', None,
+        None, None, None, None, None, None,
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature', 'Custom', None, None,
+        None, None, 'Custom', 'Custom', None, None]
+    ), su
+    assert (
+        [c["error_code"] for c in su["cases"]] == [
+        None, None, None, None, None, None, 4, None,
+        None, None,
+        None, None, None, None, None, None, None, None,
+        None, None, 66, 66, 66, 66, None, None, None, None,
+        None, None, None, None, None, None, None, None,
+        None, None, None, 4, None, None, None, None, 29, 15,
+        None, None]
+    ), su
+    assert (
+        [c["signers"] for c in su["cases"]] == [
+        [], [], ['member_a'], ['member_a'],
+        ['member_a',
+        'mallory'], ['member_a'], ['member_a', 'member_b'],
+        ['member_a', 'member_b'], [], [], [], [], [],
+        ['member_b', 'member_c'], [], ['member_a',
+        'member_c'], [], [], [], [], ['member_a',
+        'member_b'], ['member_a', 'member_c'], ['member_b',
+        'member_c'], ['member_a', 'member_b'], ['member_a',
+        'member_b'], [], [], [], ['member_b', 'member_c'],
+        [], [], [], ['member_a', 'member_c'], [],
+        ['member_a', 'member_b'], ['member_a'],
+        ['member_a'], ['member_a', 'mallory'], ['member_a'],
+        ['member_a', 'member_b'], ['member_b', 'member_c'],
+        [], [], [], ['member_a', 'member_b'], ['member_a',
+        'member_c'], ['holder'], []]
+    ), su
+    assert (
+        [c["return_data_hex"] for c in su["cases"]]
+        == [
+        '322e35', '3f420f0000000000', None, None,
+        None, None, None,
+        None, '322e35', '3f420f0000000000', '332e33',
+        '322e3936393939', '9cbb0d0000000000', None,
+        '332e33', None, '332e33', '332e33', '35',
+        '3f420f0000000000', None, None, None, None, None,
+        '30', '0000000000000000', None, None,
+        '302e303030303031', '30', '40420f0000000000', None,
+        '35', None, None, None, None, None, None, None,
+        '35', '362e3235', '40420f0000000000', None, None,
+        None, '352e363234393831']
+    ), su
+    assert all(
+        c["state_match"] and c["lamports_match"] and
+        c["return_match"]
+        for c in su["cases"]
+    ), su
+    assert all(
+        c["unchanged"] for c in su["cases"]
+        if not c["actual_ok"]
+    ), su
+
+
 SECTION_CHECKS = {
     "lifecycle": check_lifecycle,
     "memo": check_memo,
@@ -8755,6 +8994,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_cpi_guard_revoke,
     "token_2022_multisig_scaled_ui_amount":
         check_token_2022_multisig_scaled_ui_amount,
+    "token_2022_multisig_scaled_ui_amount_schedule":
+        check_token_2022_multisig_scaled_ui_amount_schedule,
     "address_lookup_table": check_address_lookup_table,
     "address_lookup_table_close_cap": check_address_lookup_table_close_cap,
     "v0_lookup_table": check_v0_lookup_table,
