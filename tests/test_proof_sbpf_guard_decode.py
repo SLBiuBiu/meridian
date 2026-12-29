@@ -23,6 +23,7 @@ and tamper mutant when a Lean toolchain is
 present and MERIDIAN_KERNEL_TESTS=1.
 """
 import hashlib
+import itertools
 import json
 import os
 import sys
