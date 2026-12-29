@@ -20889,6 +20889,465 @@ theorem mem_guardFailTruncations_iff
         ⟨hpc, hop, hhigh⟩, rfl⟩
 
 
+
+/- The bridge results composed into one exact
+   statement of the distance to equivalence.
+   Iterations 43-45 characterized fault, guard
+   fault and halted exactly; 47 composed the
+   serialized-entry statement (outcome class, pc
+   trace and sol_log_ sequence identical across
+   fast, whole-program and direct entry, slice
+   dichotomy); 48 characterized callx exactly
+   and shrank its hypothesis to a register
+   condition; 49 characterized the guard decode
+   (opcode condition, 204 failing lddw sites on
+   the pinned Memo text); 50 bounded the callx
+   register condition to listed sites; 51 made
+   a failing guard site a first decode
+   divergence and composed it as a dichotomy,
+   so the opcode condition is a branch, not an
+   assumption. This section states all of that
+   in one place (`BridgeDistance`,
+   `serEntry_bridge_distance`) and shrinks the
+   remaining hypothesis honestly: the in-text
+   bound (`SerEntryInTextBound`) is no longer
+   a hypothesis of the composed theorem. For a
+   proper slice exactly one of three named
+   things is asserted, and the branches are not
+   claimed disjoint: the composed
+   correspondence holds for the slice; or the
+   guard slot is a failing lddw the trace
+   reaches in the text and the first decode
+   divergence is exactly its truncation; or
+   the in-text bound fails, witnessed by a
+   traced in-text pc outside [base, base + N]
+   with its first hitting fuel
+   (`not_serEntryInTextBound_iff` is that
+   failure stated exactly). The whole-text
+   slice instance is unconditional, guard
+   fault included as the exact divergence
+   step. The static route is stated inside the
+   same proposition as an implication whose
+   antecedents are named exactly: entry in
+   [base, base + N), static closure
+   `PcClosed` of the slice predicate, the
+   decidable callx register check at reached
+   steps from listed sites, and no reached
+   callx step outside the list. Nothing here
+   discharges those antecedents for a proper
+   slice of the pinned Memo ELF: static closure
+   fails for every proper interval slice
+   containing the entry pc (iteration 46,
+   recomputed in the receipt), the callx
+   register check is discharged only over the
+   decided executions' observed edges (10 of 37
+   callx sites visited, 27 unvisited, and
+   unvisited is not unreachable), opcode 0xaf
+   at 2985 / 2992 and 65 of 67 abort sites stay
+   unvisited, and no theorem here states which
+   pcs a trace reaches on inputs not run. The
+   only hypotheses of
+   `serEntry_bridge_distance` are the
+   destination bound and the serialized-entry
+   well-formedness of iteration 47. This is
+   the model against itself; it does not prove
+   the model matches the ELF, the interpreter
+   or Agave on any input, and whole-program
+   equivalence is not proved.
+   proof/sbpf_bridge_distance.py kernel-decides
+   the census over one hundred thirty-one
+   executions and the concrete remainder counts
+   (37 callx sites split 10 visited / 27
+   unvisited, 204 failing guard sites). -/
+
+/-- The in-text bound, named: every in-text pc
+    of the serialized-entry trace at fuel `n`
+    lies in [base, base + N], guard pc
+    included. This is the one trace hypothesis
+    the proper-slice statement rested on; in
+    `BridgeDistance` it appears only as the
+    third branch's failure, not as an
+    assumption. -/
+def SerEntryInTextBound (fp : FProg)
+    (imageLen entryPc base N n : Nat)
+    (entries : List SerEntry) (ix prog : List Nat) :
+    Prop :=
+  ∀ pc,
+    pc ∈ traceFuel (absProg fp) n
+        (serAbsEntry imageLen entryPc entries ix
+          prog) →
+    pc < fp.slotCount →
+    base ≤ pc ∧ pc ≤ base + N
+
+/-- Failure of the in-text bound, exactly: some
+    traced in-text pc lies outside
+    [base, base + N]. No weaker or stronger
+    remainder is hidden in the negation. -/
+theorem not_serEntryInTextBound_iff {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat} :
+    ¬ SerEntryInTextBound fp imageLen entryPc
+        base N n entries ix prog
+      ↔ ∃ pc,
+          pc ∈ traceFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+            ∧ pc < fp.slotCount
+            ∧ ¬ (base ≤ pc ∧ pc ≤ base + N) := by
+  constructor
+  · intro h
+    by_cases hex : ∃ pc,
+        pc ∈ traceFuel (absProg fp) n
+            (serAbsEntry imageLen entryPc entries
+              ix prog)
+          ∧ pc < fp.slotCount
+          ∧ ¬ (base ≤ pc ∧ pc ≤ base + N)
+    · exact hex
+    · exfalso
+      apply h
+      intro pc hpc htext
+      by_cases hout : base ≤ pc ∧ pc ≤ base + N
+      · exact hout
+      · exact absurd ⟨pc, hpc, htext, hout⟩ hex
+  · rintro ⟨pc, hpc, htext, hout⟩ hbound
+    exact hout (hbound pc hpc htext)
+
+/-- The full current distance to equivalence in
+    one proposition, for one serialized entry,
+    one fuel and one slice [base, base + N]:
+    (1) the whole-text slice composed statement
+    outright, which carries the deserialize
+    round trip, the running / halted / fault
+    trichotomy, outcome class, pc trace and
+    sol_log_ sequence identical across fast,
+    whole-program and direct entry, the slice
+    dichotomy, and the running, halted, fault
+    and guard characterizations exact;
+    (2) for the given slice, one of three named
+    branches: the composed correspondence
+    holds for the slice, or the guard slot is
+    a failing lddw reached in the text and the
+    first decode divergence is exactly its
+    truncation (agreement at every earlier
+    traced pc, trajectory agreement up to the
+    first hitting fuel and not one step later,
+    full against truncated immediate, successor
+    states differing in exactly the destination
+    register; final outcomes are not claimed to
+    differ), or the in-text bound fails at a
+    named traced in-text pc outside the slice
+    interval with its first hitting fuel;
+    (3) the guard fault as exact divergence:
+    agreement on the whole running prefix, the
+    whole-text slice stepping its decoded guard
+    slot instead of faulting, outcomes unequal;
+    (4) the static route as an implication with
+    its antecedents named exactly: entry,
+    static closure, the callx register check at
+    listed sites, no reached callx step outside
+    the list. No hypothesis is inside the
+    definition beyond those antecedents. -/
+def BridgeDistance (fp : FProg)
+    (imageLen entryPc base N n : Nat)
+    (entries : List SerEntry) (ix prog : List Nat) :
+    Prop :=
+  SerEntryComposed fp imageLen entryPc 0
+      fp.slotCount n entries ix prog
+    ∧ (SerEntryComposed fp imageLen entryPc
+          base N n entries ix prog
+        ∨ (base + N ∈ traceFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+            ∧ base + N < fp.slotCount
+            ∧ byteAt
+                (pagedSlot fp.textPages
+                  fp.slotsPerPage (base + N)) 0
+                = 0x18
+            ∧ u64 (slotImm
+                (pagedSlot fp.textPages
+                  fp.slotsPerPage (base + N + 1)))
+                % 2 ^ 32 ≠ 0
+            ∧ ∃ m t dst low high,
+                m < n
+                ∧ runFuel (absProg fp) m
+                    (serAbsEntry imageLen entryPc
+                      entries ix prog)
+                    = .running t
+                ∧ t.pc = base + N
+                ∧ base + N ∉ traceFuel (absProg fp) m
+                    (serAbsEntry imageLen entryPc
+                      entries ix prog)
+                ∧ low < 2 ^ 32 ∧ 0 < high
+                ∧ high < 2 ^ 32
+                ∧ (∀ pc ∈ traceFuel (absProg fp) m
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog),
+                    ProgAgreeAt (absProg fp)
+                      (progOfSlice base
+                        (fpSliceSlots fp base (N + 1))
+                        fp.syscalls fp.textOffset
+                        fp.imageLen fp.textLen) pc)
+                ∧ AgreeUpTo (absProg fp)
+                    (progOfSlice base
+                      (fpSliceSlots fp base (N + 1))
+                      fp.syscalls fp.textOffset
+                      fp.imageLen fp.textLen) m
+                    (serAbsEntry imageLen entryPc
+                      entries ix prog)
+                ∧ ¬ AgreeUpTo (absProg fp)
+                    (progOfSlice base
+                      (fpSliceSlots fp base (N + 1))
+                      fp.syscalls fp.textOffset
+                      fp.imageLen fp.textLen) (m + 1)
+                    (serAbsEntry imageLen entryPc
+                      entries ix prog)
+                ∧ runFuel
+                    (progOfSlice base
+                      (fpSliceSlots fp base (N + 1))
+                      fp.syscalls fp.textOffset
+                      fp.imageLen fp.textLen) m
+                    (serAbsEntry imageLen entryPc
+                      entries ix prog)
+                    = .running t
+                ∧ traceFuel
+                    (progOfSlice base
+                      (fpSliceSlots fp base (N + 1))
+                      fp.syscalls fp.textOffset
+                      fp.imageLen fp.textLen) m
+                    (serAbsEntry imageLen entryPc
+                      entries ix prog)
+                    = traceFuel (absProg fp) m
+                        (serAbsEntry imageLen entryPc
+                          entries ix prog)
+                ∧ ¬ ProgAgreeAt (absProg fp)
+                    (progOfSlice base
+                      (fpSliceSlots fp base (N + 1))
+                      fp.syscalls fp.textOffset
+                      fp.imageLen fp.textLen)
+                    (base + N)
+                ∧ (absProg fp).insnAt (base + N)
+                    = some (.lddw dst
+                        (high * 2 ^ 32 + low))
+                ∧ fInsnAt fp (base + N)
+                    = some (.lddw dst
+                        (high * 2 ^ 32 + low))
+                ∧ (progOfSlice base
+                      (fpSliceSlots fp base (N + 1))
+                      fp.syscalls fp.textOffset
+                      fp.imageLen fp.textLen).insnAt
+                      (base + N)
+                    = some (.lddw dst low)
+                ∧ low ≠ high * 2 ^ 32 + low
+                ∧ (∃ sw ss : State,
+                    step (absProg fp) t
+                        = .running sw
+                    ∧ step
+                        (progOfSlice base
+                          (fpSliceSlots fp base
+                            (N + 1))
+                          fp.syscalls fp.textOffset
+                          fp.imageLen fp.textLen) t
+                        = .running ss
+                    ∧ sw.pc = base + N + 2
+                    ∧ ss.pc = base + N + 2
+                    ∧ sw.regs dst
+                        = high * 2 ^ 32 + low
+                    ∧ ss.regs dst = low
+                    ∧ sw.regs dst ≠ ss.regs dst
+                    ∧ (∀ i, i ≠ dst →
+                        sw.regs i = ss.regs i)
+                    ∧ sw.stack = ss.stack
+                    ∧ sw.mem = ss.mem
+                    ∧ sw.regions = ss.regions
+                    ∧ sw.logs = ss.logs
+                    ∧ sw.returnData
+                        = ss.returnData))
+        ∨ (∃ pc,
+            pc ∈ traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc
+                  entries ix prog)
+              ∧ pc < fp.slotCount
+              ∧ ¬ (base ≤ pc ∧ pc ≤ base + N)
+              ∧ ∃ m t, m < n
+                  ∧ runFuel (absProg fp) m
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog)
+                      = .running t
+                  ∧ t.pc = pc
+                  ∧ pc ∉ traceFuel (absProg fp) m
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog)))
+    ∧ (∀ s', runFuel (absProg fp) n
+            (serAbsEntry imageLen entryPc entries
+              ix prog)
+            = .fault (.pcOutOfText fp.slotCount) s' →
+        ∃ m t, m < n
+          ∧ runFuel (absProg fp) m
+              (serAbsEntry imageLen entryPc entries
+                ix prog) = .running t
+          ∧ t.pc = fp.slotCount
+          ∧ s' = t
+          ∧ fp.slotCount ∉ traceFuel (absProg fp) m
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+          ∧ traceFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+              = traceFuel (absProg fp) m
+                  (serAbsEntry imageLen entryPc
+                    entries ix prog)
+                ++ [fp.slotCount]
+          ∧ runFuel
+              (progOfSlice 0
+                (fpSliceSlots fp 0
+                  (fp.slotCount + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen) m
+              (serAbsEntry imageLen entryPc entries
+                ix prog) = .running t
+          ∧ traceFuel
+              (progOfSlice 0
+                (fpSliceSlots fp 0
+                  (fp.slotCount + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen) m
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+              = traceFuel (absProg fp) m
+                  (serAbsEntry imageLen entryPc
+                    entries ix prog)
+          ∧ runFuel
+              (progOfSlice 0
+                (fpSliceSlots fp 0
+                  (fp.slotCount + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen) n
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+              ≠ .fault (.pcOutOfText fp.slotCount) s'
+          ∧ runFuel
+              (progOfSlice 0
+                (fpSliceSlots fp 0
+                  (fp.slotCount + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen) n
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+              ≠ runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc
+                    entries ix prog))
+    ∧ (∀ sites : List Nat,
+        base ≤ entryPc ∧ entryPc < base + N →
+        PcClosed (absProg fp)
+            (InTextSlice fp base N)
+            (InTextSlice fp base N) →
+        (∀ (m : Nat), m < n → ∀ (t : State),
+          runFuel (absProg fp) m
+              (serAbsEntry imageLen entryPc entries
+                ix prog) = .running t →
+          ∀ (reg : Nat) (t' : State),
+            (absProg fp).insnAt t.pc
+                = some (.callx reg) →
+            step (absProg fp) t = .running t' →
+            t.pc ∈ sites →
+            callxRegInSlice fp base N (t.regs reg)
+              = true) →
+        (∀ (m : Nat), m < n → ∀ (t : State),
+          runFuel (absProg fp) m
+              (serAbsEntry imageLen entryPc entries
+                ix prog) = .running t →
+          ∀ (reg : Nat) (t' : State),
+            (absProg fp).insnAt t.pc
+                = some (.callx reg) →
+            step (absProg fp) t = .running t' →
+            t.pc ∉ sites → False) →
+        SerEntryComposed fp imageLen entryPc
+          base N n entries ix prog)
+
+/-- The composed bridge statement. The only
+    hypotheses are the destination bound and
+    the serialized-entry well-formedness: the
+    in-text bound, the guard opcode condition,
+    static closure and the callx register check
+    are not assumed. The in-text bound's
+    failure is the third branch, the guard
+    opcode condition's failure is the second
+    branch characterized as a first decode
+    divergence, and closure plus the register
+    check appear only as named antecedents of
+    the static-route implication. Whether any
+    antecedent holds for a proper slice of a
+    given program, and whether the model
+    matches the ELF or Agave, is not claimed. -/
+theorem serEntry_bridge_distance {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32) :
+    BridgeDistance fp imageLen entryPc base N n
+      entries ix prog := by
+  refine ⟨serEntry_composed_wholeSlice hbound
+      hWF hcount hix hprog, ?_, ?_, ?_⟩
+  · by_cases hin : SerEntryInTextBound fp
+        imageLen entryPc base N n entries ix prog
+    · rcases serEntry_guard_dichotomy hbound hWF
+          hcount hix hprog hin with
+        ⟨-, hcomposed⟩ |
+        ⟨-, hmem, htext, hop, hhigh, hex⟩
+      · exact Or.inl hcomposed
+      · obtain ⟨m, t, dst, low, high, hm, hrun,
+          htpc, hnotmem, -, -, -, hlowlt,
+          hhighpos, hhighlt, hagreePc, hagreeUpTo,
+          hnotAgree, hrunSlice, htraceSlice, -,
+          -, -, hnotagreePc, hwholeInsn,
+          hfastInsn, hsliceInsn, hlowne, hsucc⟩ :=
+          hex
+        exact Or.inr (Or.inl ⟨hmem, htext, hop,
+          hhigh, m, t, dst, low, high, hm, hrun,
+          htpc, hnotmem, hlowlt, hhighpos,
+          hhighlt, hagreePc, hagreeUpTo, hnotAgree,
+          hrunSlice, htraceSlice, hnotagreePc,
+          hwholeInsn, hfastInsn, hsliceInsn,
+          hlowne, hsucc⟩)
+    · obtain ⟨pc, hpc, htext, hout⟩ :=
+        not_serEntryInTextBound_iff.mp hin
+      obtain ⟨m, t, hm, hrun, htpc, hnotmem⟩ :=
+        traceFuel_first_mem n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) pc hpc
+      exact Or.inr (Or.inr ⟨pc, hpc, htext, hout,
+        m, t, hm, hrun, htpc, hnotmem⟩)
+  · intro s' hguard
+    obtain ⟨m, t, hm, hrun, htpc, hs', hnotmem,
+      htrace, hsliceRun, hsliceTrace, -, -, -,
+      hsliceNe, hwholeNe⟩ :=
+      wholeSlice_guard_divergence hguard
+    exact ⟨m, t, hm, hrun, htpc, hs', hnotmem,
+      htrace, hsliceRun, hsliceTrace, hsliceNe,
+      hwholeNe⟩
+  · intro sites hentry hclosed hcheck hnoOutside
+    exact serEntry_composed_of_pcClosed_callxRegInSlice_sites
+      hbound hWF hcount hix hprog hentry hclosed
+      hcheck hnoOutside
+
+/-- The whole-text component of the distance
+    statement, projected: the composed
+    correspondence for the whole-text slice
+    needs no trace, closure, opcode or register
+    hypothesis at all. -/
+theorem bridgeDistance_wholeSlice {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (h : BridgeDistance fp imageLen entryPc base N
+      n entries ix prog) :
+    SerEntryComposed fp imageLen entryPc 0
+      fp.slotCount n entries ix prog :=
+  h.1
+
+
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
 -- decide it; they pin the semantics to the interpreter's
