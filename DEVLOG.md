@@ -1530,3 +1530,24 @@ fresh, not an audit. Outreach 0 stars 2 forks starter issues
 unclaimed, awesome PRs open, Up For Grabs merged, quantum-escrow
 no reply, georgijecerovic45 fork clean HEAD c701f11.
 1059 tests.
+
+## 2026-12-29 iteration 53
+Validator: Revoke through CPI out of a CPI-guard-locked account,
+32 cases exact bytes refusals unchanged. Revoke has no guard
+refusal code: owner and delegate CPI revoke land under the lock at
+threshold, after disable, and after re-lock, while CPI approve
+still refuses Custom 45, so granting a delegate through CPI is
+blocked and clearing one is not. Bridge: failing guard outcome
+boundary exact in Lean, slice faults pcOutOfText at guard pc + 2
+with truncated immediate, whole and fast outcomes differ at every
+stated fuel, one named condition SerEntrySliceGuardCondition
+remains, census 3358/7024 47.8% over 134 executions jumps165/629
+opcode 0xaf and 65/67 abort sites unvisited equivalence not
+proved. Receipt Metaplex Candy Guard fifty-sixth, ID verified
+official Metaplex official-links, legacy deprecated labelled,
+distinct from Core Candy Guard and Candy Machine v3, off-curve
+PDA authority, no verified build record, IDL/security absent,
+behavior unchecked, verified fresh, not an audit. Outreach 0
+stars 2 forks starter issues unclaimed, awesome PRs open, Up For
+Grabs merged, GitHub API rate-limited partial sweep.
+1074 tests.
