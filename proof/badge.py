@@ -130,6 +130,9 @@ RECEIPTS = {
     "metaplex-gumdrop":
         "proof/receipts/"
         "metaplex-gumdrop-2026-12-28.json",
+    "metaplex-mpl-hybrid":
+        "proof/receipts/"
+        "metaplex-mpl-hybrid-2026-12-28.json",
 }
 
 COLORS = {
