@@ -16034,6 +16034,1008 @@ theorem serEntry_outcome_trichotomy_guard
 
 
 
+/- In-text bound reduced to entry plus static
+   successor closure, and weakened at the guard
+   slot. Iterations 44/45 left, for a proper
+   slice [base, base + N), exactly one assumed
+   trace property: every in-text pc of the trace
+   lies in the slice. That is a dynamic property
+   of one input at one fuel. This section
+   replaces it with a static property of the
+   program and the slice alone. A running step's
+   successor pc is classified exactly
+   (`step_running_pc_cases`): pc + 1, pc + 2 for
+   lddw, a jump target, a call target, a callx
+   target computed from a register, or the return
+   pc of the top frame; the stack is unchanged,
+   pushed with return pc pc + 1, or popped.
+   Every successor except callx and the frame
+   return is therefore determined by the
+   instruction at the pc, and the frame return
+   is the pc + 1 of an earlier call. So a pc set
+   P that contains the entry pc, contains every
+   static successor of its members (fallthrough,
+   lddw + 2, jump and call targets, and the
+   return pc + 1 of a call), and contains no
+   callx pc, contains every pc of every trace
+   from that entry at every fuel, whatever the
+   registers and memory do (`PcClosed`,
+   `step_running_invariant`,
+   `traceFuel_mem_of_pcClosed`): the call stack
+   invariant (every frame return pc in P) is
+   preserved because a push stores pc + 1, which
+   closure covers, and a pop returns to a frame
+   the invariant already covers. Callx is the
+   one genuinely dynamic successor, so closure
+   excludes it outright rather than assuming a
+   register value. Specialized to the slice
+   predicate (in-text pcs lie in [base, base+N)),
+   the in-text bound follows from entry in the
+   slice plus static closure of that predicate
+   (`inText_bound_of_pcClosed`), and the proper
+   slice dichotomy follows with no trace
+   hypothesis at all
+   (`serEntry_fpSlice_dichotomy_of_pcClosed`).
+   What remains assumed is exactly that static
+   closure: a finite, input-independent check
+   over the slice pcs (every jump/call target
+   from an in-slice in-text pc lands in the
+   slice or out of the text, no fallthrough or
+   lddw step crosses the top edge in-text, no
+   callx in the slice). It is not claimed for
+   any particular proper slice of any particular
+   program: the decided Memo traces leave the
+   512-slot entrypoint slice at step 4, so that
+   slice is not closed, and no theorem here
+   shows a proper closed slice exists for Memo.
+   Separately, the in-text bound itself is
+   weakened at the guard slot: allowing the
+   guard pc base + N in the trace, under the
+   decode condition of `fpSlice_agreeAt_guard`,
+   still gives the full dichotomy
+   (`serEntry_fpSlice_dichotomy_of_inText_bound_guard`),
+   so the bound in its weakest form is
+   [base, base + N] with that one decode fact.
+   Whole-program equivalence is not proved,
+   unvisited does not mean unreachable, and this
+   is the model against itself, not against the
+   ELF or Agave. proof/sbpf_intext.py
+   kernel-decides the census over one hundred
+   thirteen executions. -/
+
+/-- A running load step advances to pc + 1 with
+    the stack unchanged. -/
+theorem loadStep_running_pc_stack {s : State}
+    {size dst addr : Nat} {s' : State}
+    (h : loadStep s size dst addr = .running s') :
+    s'.pc = s.pc + 1 ∧ s'.stack = s.stack := by
+  unfold loadStep at h
+  split at h
+  · injection h with h'
+    subst h'
+    exact ⟨rfl, rfl⟩
+  · cases h
+
+/-- A running store step advances to pc + 1 with
+    the stack unchanged. -/
+theorem storeStep_running_pc_stack {s : State}
+    {size addr value : Nat} {s' : State}
+    (h : storeStep s size addr value = .running s') :
+    s'.pc = s.pc + 1 ∧ s'.stack = s.stack := by
+  unfold storeStep at h
+  split at h
+  · injection h with h'
+    subst h'
+    exact ⟨rfl, rfl⟩
+  · split at h <;> cases h
+
+/-- A running syscall step advances to pc + 1
+    with the stack unchanged, for every syscall:
+    the `next` wrapper is the only running exit. -/
+theorem syscallStep_running_pc_stack {s : State}
+    {sys : Syscall} {s' : State}
+    (h : syscallStep s sys = .running s') :
+    s'.pc = s.pc + 1 ∧ s'.stack = s.stack := by
+  cases sys <;> unfold syscallStep at h <;>
+    dsimp only at h <;>
+    (try split at h) <;> (try split at h) <;>
+    cases h <;> exact ⟨rfl, rfl⟩
+
+/-- A running call push lands at the target with
+    one frame pushed whose return pc is pc + 1. -/
+theorem callTo_running_pc_stack {s : State}
+    {target : Nat} {s' : State}
+    (h : callTo s target = .running s') :
+    s'.pc = target
+      ∧ ∃ frame, s'.stack = frame :: s.stack
+          ∧ frame.retPc = s.pc + 1 := by
+  unfold callTo at h
+  split at h
+  · cases h
+  · injection h with h'
+    subst h'
+    exact ⟨rfl, _, rfl, rfl⟩
+
+/-- Successor-pc classification, exact: a running
+    step's successor pc is pc + 1, pc + 2 (lddw),
+    a jump target, a call-immediate target (no
+    syscall at the pc), a callx target computed
+    from the named register by one of the two
+    address formulas, or the return pc of the top
+    frame at an exit; and its stack is unchanged,
+    pushed with return pc pc + 1, or popped to
+    the frame's rest. Every successor except
+    callx and the frame return is determined by
+    the instruction at the pc alone. -/
+theorem step_running_pc_cases {prog : Prog}
+    {s s' : State}
+    (h : step prog s = .running s') :
+    (s'.pc = s.pc + 1 ∨ s'.pc = s.pc + 2
+      ∨ (∃ code dst src imm off useReg target,
+          prog.insnAt s.pc
+            = some (.jump code dst src imm off
+                useReg)
+            ∧ relPc s.pc off = some target
+            ∧ s'.pc = target)
+      ∨ (∃ imm target,
+          prog.insnAt s.pc = some (.callImm imm)
+            ∧ prog.syscallAt s.pc = none
+            ∧ relPc s.pc imm = some target
+            ∧ s'.pc = target)
+      ∨ (∃ reg, prog.insnAt s.pc = some (.callx reg)
+            ∧ (s'.pc = (s.regs reg - programBase
+                  - prog.textOffset) / 8
+                ∨ s'.pc = s.regs reg / 8))
+      ∨ (∃ frame rest,
+          prog.insnAt s.pc = some .exit
+            ∧ s.stack = frame :: rest
+            ∧ s'.pc = frame.retPc))
+    ∧ (s'.stack = s.stack
+        ∨ (∃ frame, s'.stack = frame :: s.stack
+            ∧ frame.retPc = s.pc + 1)
+        ∨ (∃ frame rest, s.stack = frame :: rest
+            ∧ s'.stack = rest)) := by
+  cases hinsn : prog.insnAt s.pc with
+  | none =>
+      unfold step at h
+      rw [hinsn] at h
+      cases h
+  | some insn =>
+      cases insn with
+      | unsupported op =>
+          unfold step at h
+          rw [hinsn] at h
+          cases h
+      | exit =>
+          cases hstack : s.stack with
+          | nil =>
+              unfold step at h
+              rw [hinsn, hstack] at h
+              cases h
+          | cons frame rest =>
+              unfold step at h
+              rw [hinsn, hstack] at h
+              injection h with h'
+              subst h'
+              exact ⟨Or.inr (Or.inr (Or.inr (Or.inr
+                  (Or.inr ⟨frame, rest, rfl,
+                    rfl, rfl⟩)))),
+                Or.inr (Or.inr ⟨frame, rest, rfl,
+                  rfl⟩)⟩
+      | alu wide code dst src imm useReg =>
+          unfold step at h
+          rw [hinsn] at h
+          dsimp only at h
+          split at h
+          · injection h with h'
+            subst h'
+            exact ⟨Or.inl rfl, Or.inl rfl⟩
+          · split at h
+            · cases h
+            · injection h with h'
+              subst h'
+              exact ⟨Or.inl rfl, Or.inl rfl⟩
+      | jump code dst src imm off useReg =>
+          unfold step at h
+          rw [hinsn] at h
+          dsimp only at h
+          split at h
+          · cases h
+          · injection h with h'
+            subst h'
+            exact ⟨Or.inl rfl, Or.inl rfl⟩
+          · split at h
+            · cases h
+            · rename_i target hrel
+              injection h with h'
+              subst h'
+              exact ⟨Or.inr (Or.inr (Or.inl
+                  ⟨code, dst, src, imm, off, useReg,
+                    target, rfl, hrel, rfl⟩)),
+                Or.inl rfl⟩
+      | load size dst src off =>
+          have hstep : step prog s = loadStep s size
+              dst ((s.regs src : Int) + off).toNat := by
+            unfold step; rw [hinsn]
+          rw [hstep] at h
+          obtain ⟨hpc, hstack⟩ :=
+            loadStep_running_pc_stack h
+          exact ⟨Or.inl hpc, Or.inl hstack⟩
+      | storeImm size dst off imm =>
+          have hstep : step prog s = storeStep s size
+              ((s.regs dst : Int) + off).toNat
+              (u64 imm) := by
+            unfold step; rw [hinsn]
+          rw [hstep] at h
+          obtain ⟨hpc, hstack⟩ :=
+            storeStep_running_pc_stack h
+          exact ⟨Or.inl hpc, Or.inl hstack⟩
+      | storeReg size dst src off =>
+          have hstep : step prog s = storeStep s size
+              ((s.regs dst : Int) + off).toNat
+              (s.regs src) := by
+            unfold step; rw [hinsn]
+          rw [hstep] at h
+          obtain ⟨hpc, hstack⟩ :=
+            storeStep_running_pc_stack h
+          exact ⟨Or.inl hpc, Or.inl hstack⟩
+      | lddw dst imm64 =>
+          unfold step at h
+          rw [hinsn] at h
+          injection h with h'
+          subst h'
+          exact ⟨Or.inr (Or.inl rfl), Or.inl rfl⟩
+      | callImm imm =>
+          cases hsys : prog.syscallAt s.pc with
+          | some sys =>
+              have hstep : step prog s
+                  = syscallStep s sys := by
+                unfold step; rw [hinsn, hsys]
+              rw [hstep] at h
+              obtain ⟨hpc, hstack⟩ :=
+                syscallStep_running_pc_stack h
+              exact ⟨Or.inl hpc, Or.inl hstack⟩
+          | none =>
+              cases hrel : relPc s.pc imm with
+              | none =>
+                  unfold step at h
+                  rw [hinsn] at h
+                  dsimp only at h
+                  rw [hsys, hrel] at h
+                  cases h
+              | some target =>
+                  have hstep : step prog s
+                      = callTo s target := by
+                    unfold step; rw [hinsn]
+                    simp [hsys, hrel]
+                  rw [hstep] at h
+                  obtain ⟨hpc, frame, hstack, hret⟩ :=
+                    callTo_running_pc_stack h
+                  exact ⟨Or.inr (Or.inr (Or.inr
+                      (Or.inl ⟨imm, target, rfl,
+                        rfl, hrel, hpc⟩))),
+                    Or.inr (Or.inl ⟨frame, hstack,
+                      hret⟩)⟩
+      | callx reg =>
+          by_cases h1 : programBase ≤ s.regs reg
+              ∧ s.regs reg
+                < programBase + prog.imageLen
+          · have hstep : step prog s = callTo s
+                ((s.regs reg - programBase
+                  - prog.textOffset) / 8) := by
+              unfold step; rw [hinsn]; simp [h1]
+            rw [hstep] at h
+            obtain ⟨hpc, frame, hstack, hret⟩ :=
+              callTo_running_pc_stack h
+            exact ⟨Or.inr (Or.inr (Or.inr (Or.inr
+                (Or.inl ⟨reg, rfl, Or.inl hpc⟩)))),
+              Or.inr (Or.inl ⟨frame, hstack, hret⟩)⟩
+          · by_cases h2 : s.regs reg < prog.textLen
+            · have hstep : step prog s
+                  = callTo s (s.regs reg / 8) := by
+                unfold step; rw [hinsn]; simp [h1, h2]
+              rw [hstep] at h
+              obtain ⟨hpc, frame, hstack, hret⟩ :=
+                callTo_running_pc_stack h
+              exact ⟨Or.inr (Or.inr (Or.inr (Or.inr
+                  (Or.inl ⟨reg, rfl,
+                    Or.inr hpc⟩)))),
+                Or.inr (Or.inl ⟨frame, hstack,
+                  hret⟩)⟩
+            · unfold step at h
+              rw [hinsn] at h
+              dsimp only at h
+              simp [h1, h2] at h
+
+/-- Static successor closure of a pc set: every
+    static successor of a member pc is a member.
+    Fallthrough pc + 1 for jump, call and the
+    pc + 1 instructions, pc + 2 for lddw, jump
+    and call targets, the call return pc + 1
+    (the fallthrough clause of a call), no
+    successor needed at an exit (the return pc
+    is covered by the stack invariant), and at a
+    callx the return pc + 1 plus every allowed
+    callx target in `T`: the callx target itself
+    is register-computed, so no static clause
+    can cover it, and `T` is exactly where the
+    remaining dynamic assumption lives (every
+    callx step actually taken lands in `T`).
+    With `T` the slice predicate itself that
+    assumption is only that callx successors
+    satisfy the bound. A pc with no instruction
+    faults in place and needs no clause. The
+    closure itself is a property of the program
+    and the sets alone: no input, fuel, register
+    or memory value occurs in it. -/
+def PcClosed (prog : Prog) (P T : Nat → Prop) :
+    Prop :=
+  ∀ pc, P pc → ∀ insn, prog.insnAt pc = some insn →
+    match insn with
+    | .jump _ _ _ _ off _ =>
+        P (pc + 1)
+          ∧ ∀ target, relPc pc off = some target →
+              P target
+    | .callImm imm =>
+        P (pc + 1)
+          ∧ (prog.syscallAt pc = none →
+              ∀ target, relPc pc imm = some target →
+                P target)
+    | .lddw _ _ => P (pc + 2)
+    | .callx _ =>
+        P (pc + 1)
+          ∧ ∀ target, T target → P target
+    | .exit => True
+    | _ => P (pc + 1)
+
+/-- The closure invariant is preserved by a
+    running step: if the pc and every frame
+    return pc are in a statically closed set,
+    the successor pc and every successor frame
+    return pc are too. The push case stores
+    pc + 1, covered by the call clause; the pop
+    case returns to the top frame, covered by
+    the stack invariant; the callx case is the
+    one dynamic input, that this callx step
+    lands in the allowed target set `T`. -/
+theorem step_running_invariant {prog : Prog}
+    {P T : Nat → Prop} (hclosed : PcClosed prog P T)
+    {s s' : State} (hpc : P s.pc)
+    (hstack : ∀ frame ∈ s.stack, P frame.retPc)
+    (hstep : step prog s = .running s')
+    (hcallx : ∀ reg,
+      prog.insnAt s.pc = some (.callx reg) →
+      T s'.pc) :
+    P s'.pc ∧ ∀ frame ∈ s'.stack, P frame.retPc := by
+  cases hinsn : prog.insnAt s.pc with
+  | none =>
+      unfold step at hstep
+      rw [hinsn] at hstep
+      cases hstep
+  | some insn =>
+      have hclause := hclosed s.pc hpc insn hinsn
+      cases insn with
+      | unsupported op =>
+          unfold step at hstep
+          rw [hinsn] at hstep
+          cases hstep
+      | exit =>
+          cases hstackEq : s.stack with
+          | nil =>
+              unfold step at hstep
+              rw [hinsn, hstackEq] at hstep
+              cases hstep
+          | cons frame rest =>
+              unfold step at hstep
+              rw [hinsn, hstackEq] at hstep
+              injection hstep with h'
+              subst h'
+              refine ⟨hstack frame ?_, fun f hf =>
+                hstack f ?_⟩
+              · rw [hstackEq]
+                exact List.mem_cons_self
+              · rw [hstackEq]
+                exact List.mem_cons_of_mem _ hf
+      | alu wide code dst src imm useReg =>
+          unfold step at hstep
+          rw [hinsn] at hstep
+          dsimp only at hstep
+          split at hstep
+          · injection hstep with h'
+            subst h'
+            exact ⟨hclause, fun f hf => hstack f hf⟩
+          · split at hstep
+            · cases hstep
+            · injection hstep with h'
+              subst h'
+              exact ⟨hclause, fun f hf => hstack f hf⟩
+      | jump code dst src imm off useReg =>
+          unfold step at hstep
+          rw [hinsn] at hstep
+          dsimp only at hstep
+          split at hstep
+          · cases hstep
+          · injection hstep with h'
+            subst h'
+            exact ⟨hclause.1, fun f hf => hstack f hf⟩
+          · split at hstep
+            · cases hstep
+            · rename_i target hrel
+              injection hstep with h'
+              subst h'
+              exact ⟨hclause.2 target hrel,
+                fun f hf => hstack f hf⟩
+      | load size dst src off =>
+          have hstepEq : step prog s = loadStep s
+              size dst ((s.regs src : Int) + off).toNat := by
+            unfold step; rw [hinsn]
+          rw [hstepEq] at hstep
+          obtain ⟨hpc', hstack'⟩ :=
+            loadStep_running_pc_stack hstep
+          exact ⟨hpc' ▸ hclause,
+            hstack' ▸ hstack⟩
+      | storeImm size dst off imm =>
+          have hstepEq : step prog s = storeStep s
+              size ((s.regs dst : Int) + off).toNat
+              (u64 imm) := by
+            unfold step; rw [hinsn]
+          rw [hstepEq] at hstep
+          obtain ⟨hpc', hstack'⟩ :=
+            storeStep_running_pc_stack hstep
+          exact ⟨hpc' ▸ hclause,
+            hstack' ▸ hstack⟩
+      | storeReg size dst src off =>
+          have hstepEq : step prog s = storeStep s
+              size ((s.regs dst : Int) + off).toNat
+              (s.regs src) := by
+            unfold step; rw [hinsn]
+          rw [hstepEq] at hstep
+          obtain ⟨hpc', hstack'⟩ :=
+            storeStep_running_pc_stack hstep
+          exact ⟨hpc' ▸ hclause,
+            hstack' ▸ hstack⟩
+      | lddw dst imm64 =>
+          unfold step at hstep
+          rw [hinsn] at hstep
+          injection hstep with h'
+          subst h'
+          exact ⟨hclause, fun f hf => hstack f hf⟩
+      | callImm imm =>
+          cases hsys : prog.syscallAt s.pc with
+          | some sys =>
+              have hstepEq : step prog s
+                  = syscallStep s sys := by
+                unfold step; rw [hinsn, hsys]
+              rw [hstepEq] at hstep
+              obtain ⟨hpc', hstack'⟩ :=
+                syscallStep_running_pc_stack hstep
+              exact ⟨hpc' ▸ hclause.1,
+                hstack' ▸ hstack⟩
+          | none =>
+              cases hrel : relPc s.pc imm with
+              | none =>
+                  unfold step at hstep
+                  rw [hinsn] at hstep
+                  dsimp only at hstep
+                  rw [hsys, hrel] at hstep
+                  cases hstep
+              | some target =>
+                  have hstepEq : step prog s
+                      = callTo s target := by
+                    unfold step; rw [hinsn]
+                    simp [hsys, hrel]
+                  rw [hstepEq] at hstep
+                  obtain ⟨hpc', frame, hstack', hret⟩ :=
+                    callTo_running_pc_stack hstep
+                  refine ⟨hpc' ▸ hclause.2 hsys target
+                      hrel, fun f hf => ?_⟩
+                  rw [hstack'] at hf
+                  cases hf with
+                  | head => rw [hret]; exact hclause.1
+                  | tail _ hf => exact hstack f hf
+      | callx reg =>
+          have htarget : T s'.pc := hcallx reg hinsn
+          by_cases h1 : programBase ≤ s.regs reg
+              ∧ s.regs reg
+                < programBase + prog.imageLen
+          · have hstepEq : step prog s = callTo s
+                ((s.regs reg - programBase
+                  - prog.textOffset) / 8) := by
+              unfold step; rw [hinsn]; simp [h1]
+            rw [hstepEq] at hstep
+            obtain ⟨-, frame, hstack', hret⟩ :=
+              callTo_running_pc_stack hstep
+            refine ⟨hclause.2 s'.pc htarget,
+              fun f hf => ?_⟩
+            rw [hstack'] at hf
+            cases hf with
+            | head => rw [hret]; exact hclause.1
+            | tail _ hf => exact hstack f hf
+          · by_cases h2 : s.regs reg < prog.textLen
+            · have hstepEq : step prog s
+                  = callTo s (s.regs reg / 8) := by
+                unfold step; rw [hinsn]; simp [h1, h2]
+              rw [hstepEq] at hstep
+              obtain ⟨-, frame, hstack', hret⟩ :=
+                callTo_running_pc_stack hstep
+              refine ⟨hclause.2 s'.pc htarget,
+                fun f hf => ?_⟩
+              rw [hstack'] at hf
+              cases hf with
+              | head => rw [hret]; exact hclause.1
+              | tail _ hf => exact hstack f hf
+            · unfold step at hstep
+              rw [hinsn] at hstep
+              dsimp only at hstep
+              simp [h1, h2] at hstep
+
+/-- Every pc of every trace from a member entry
+    state of a statically closed set is a member,
+    at every fuel: the trace is a connected
+    successor chain (`step_running_pc_cases`)
+    and the invariant (`step_running_invariant`)
+    carries membership along it. No hypothesis
+    on registers, memory, input or outcome. -/
+theorem traceFuel_mem_of_pcClosed {prog : Prog}
+    {P T : Nat → Prop}
+    (hclosed : PcClosed prog P T) :
+    ∀ (n : Nat) (s : State), P s.pc →
+      (∀ frame ∈ s.stack, P frame.retPc) →
+      (∀ (m : Nat) (t : State),
+        runFuel prog m s = .running t →
+        ∀ (reg : Nat) (t' : State),
+          prog.insnAt t.pc = some (.callx reg) →
+          step prog t = .running t' → T t'.pc) →
+      ∀ pc ∈ traceFuel prog n s, P pc := by
+  intro n
+  induction n with
+  | zero =>
+      intro s _ _ _ pc hpc
+      simp [traceFuel] at hpc
+  | succ n ih =>
+      intro s hpc0 hstack hcallx pc hpc
+      rw [traceFuel_succ] at hpc
+      cases hstep : step prog s with
+      | running s' =>
+          rw [hstep] at hpc
+          cases hpc with
+          | head => exact hpc0
+          | tail _ hmem =>
+              obtain ⟨hpc', hstack'⟩ :=
+                step_running_invariant hclosed hpc0
+                  hstack hstep
+                  (fun reg hinsn => hcallx 0 s rfl reg
+                    s' hinsn hstep)
+              refine ih s' hpc' hstack' ?_ pc hmem
+              intro m t hrun reg t' hinsn hstep'
+              refine hcallx (m + 1) t ?_ reg t'
+                hinsn hstep'
+              simp only [runFuel, hstep]
+              exact hrun
+      | halted r s' =>
+          rw [hstep] at hpc
+          simp only [List.mem_cons, List.not_mem_nil,
+            or_false] at hpc
+          rw [hpc]
+          exact hpc0
+      | fault f s' =>
+          rw [hstep] at hpc
+          simp only [List.mem_cons, List.not_mem_nil,
+            or_false] at hpc
+          rw [hpc]
+          exact hpc0
+
+/-- The invariant at a running fuel boundary:
+    a running outcome state of a closed-set
+    entry is again a member with member return
+    pcs, so closure composes across fuel splits
+    and checkpoint chains. -/
+theorem runFuel_running_invariant {prog : Prog}
+    {P T : Nat → Prop}
+    (hclosed : PcClosed prog P T) :
+    ∀ (n : Nat) (s s' : State), P s.pc →
+      (∀ frame ∈ s.stack, P frame.retPc) →
+      (∀ (m : Nat) (t : State),
+        runFuel prog m s = .running t →
+        ∀ (reg : Nat) (t' : State),
+          prog.insnAt t.pc = some (.callx reg) →
+          step prog t = .running t' → T t'.pc) →
+      runFuel prog n s = .running s' →
+      P s'.pc ∧ ∀ frame ∈ s'.stack, P frame.retPc := by
+  intro n
+  induction n with
+  | zero =>
+      intro s s' hpc0 hstack _ hrun
+      simp only [runFuel, Outcome.running.injEq]
+        at hrun
+      subst hrun
+      exact ⟨hpc0, hstack⟩
+  | succ n ih =>
+      intro s s' hpc0 hstack hcallx hrun
+      cases hstep : step prog s with
+      | running t =>
+          have hrun' : runFuel prog n t
+              = .running s' := by
+            have h := hrun
+            simp only [runFuel, hstep] at h
+            exact h
+          obtain ⟨hpc', hstack'⟩ :=
+            step_running_invariant hclosed hpc0
+              hstack hstep
+              (fun reg hinsn => hcallx 0 s rfl reg
+                t hinsn hstep)
+          refine ih t s' hpc' hstack' ?_ hrun'
+          intro m u hrunU reg u' hinsn hstep'
+          refine hcallx (m + 1) u ?_ reg u'
+            hinsn hstep'
+          simp only [runFuel, hstep]
+          exact hrunU
+      | halted r t =>
+          simp only [runFuel, hstep] at hrun
+          cases hrun
+      | fault f t =>
+          simp only [runFuel, hstep] at hrun
+          cases hrun
+
+/-- The slice predicate whose closure discharges
+    the in-text bound: in-text pcs lie in
+    [base, base + N); out-of-text pcs are
+    unrestricted, as the guard characterization
+    already handles them. -/
+def InTextSlice (fp : FProg) (base N pc : Nat) :
+    Prop :=
+  pc < fp.slotCount → base ≤ pc ∧ pc < base + N
+
+/-- The in-text bound from entry plus static
+    closure: if the entry pc lies in
+    [base, base + N) and the slice predicate is
+    statically closed for the whole program,
+    then every in-text pc of the serialized-entry
+    trace, at every fuel and for every input,
+    lies in the slice. The dynamic trace
+    hypothesis of
+    `serEntry_fpSlice_outcome_trace_of_inText_bound`
+    is replaced by a finite static check over
+    the slice pcs; whether that check passes
+    for a given proper slice is not claimed. -/
+theorem inText_bound_of_pcClosed {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {T : Nat → Prop}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hentry : base ≤ entryPc ∧ entryPc < base + N)
+    (hclosed : PcClosed (absProg fp)
+      (InTextSlice fp base N) T)
+    (hcallx : ∀ (m : Nat) (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        T t'.pc) :
+    ∀ pc, pc ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) →
+      pc < fp.slotCount →
+      base ≤ pc ∧ pc < base + N := by
+  intro pc hpc htext
+  have hmem := traceFuel_mem_of_pcClosed hclosed n
+    (serAbsEntry imageLen entryPc entries ix prog)
+    (fun _ => hentry) (fun frame hf => by
+      simp [serAbsEntry, initState] at hf)
+    hcallx pc hpc
+  exact hmem htext
+
+/-- Proper-slice dichotomy from entry plus
+    static closure: entry in the slice, static
+    closure of the slice predicate, and callx
+    steps landing in `T` give the full dichotomy
+    of `serEntry_fpSlice_dichotomy_of_inText_bound`
+    at every fuel. What remains assumed is
+    exactly the static closure and the
+    callx-target condition (and the
+    serialized-entry well-formedness and
+    destination bound); no theorem here shows
+    closure holds for a particular proper slice
+    of a particular program, and for the pinned
+    Memo ELF it fails for every proper interval
+    slice containing the entry pc. -/
+theorem serEntry_fpSlice_dichotomy_of_pcClosed
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {T : Nat → Prop}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hentry : base ≤ entryPc ∧ entryPc < base + N)
+    (hclosed : PcClosed (absProg fp)
+      (InTextSlice fp base N) T)
+    (hcallx : ∀ (m : Nat) (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        T t'.pc) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ (((¬ ∃ pc s', fp.slotCount ≤ pc
+              ∧ base ≤ pc ∧ pc ≤ base + N
+              ∧ runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                = .fault (.pcOutOfText pc) s')
+            ∧ runFuel
+                (progOfSlice base
+                  (fpSliceSlots fp base (N + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+              = runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+            ∧ traceFuel
+                (progOfSlice base
+                  (fpSliceSlots fp base (N + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+              = traceFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+            ∧ (runFastTraceFuel fp n
+                  (serFastEntry imageLen entryPc entries
+                    ix prog)).2
+                = traceFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog)
+            ∧ fOutcomeLogs
+                  (runFastTraceFuel fp n
+                    (serFastEntry imageLen entryPc
+                      entries ix prog)).1
+                = outcomeLogs
+                    (runFuel (absProg fp) n
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog)))
+          ∨ (∃ pc s', fp.slotCount ≤ pc
+              ∧ base ≤ pc ∧ pc ≤ base + N
+              ∧ runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                = .fault (.pcOutOfText pc) s'
+              ∧ s'.pc = pc
+              ∧ (traceFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog)).getLast?
+                  = some pc
+              ∧ runFuel
+                  (progOfSlice base
+                    (fpSliceSlots fp base (N + 1))
+                    fp.syscalls fp.textOffset
+                    fp.imageLen fp.textLen) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                ≠ .fault (.pcOutOfText pc) s'
+              ∧ runFuel
+                  (progOfSlice base
+                    (fpSliceSlots fp base (N + 1))
+                    fp.syscalls fp.textOffset
+                    fp.imageLen fp.textLen) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                ≠ runFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog))) :=
+  serEntry_fpSlice_dichotomy_of_inText_bound
+    hbound hWF hcount hix hprog
+    (inText_bound_of_pcClosed hentry hclosed
+      hcallx)
+
+/-- The in-text bound weakened at the guard
+    slot: in-text trace pcs may lie in
+    [base, base + N], the guard pc base + N
+    included, provided the guard slot decodes
+    the same with and without the following
+    slot's immediate (the condition of
+    `fpSlice_agreeAt_guard`). The dichotomy is
+    otherwise unchanged. This is the weakest
+    form of the bound the agreement
+    characterization (`fpSlice_agreeAt_iff`)
+    allows: one pc past the slice, exactly when
+    its decode does not read past the slice. -/
+theorem serEntry_fpSlice_dichotomy_of_inText_bound_guard
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hin : ∀ pc,
+      pc ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) →
+      pc < fp.slotCount →
+      base ≤ pc ∧ pc ≤ base + N)
+    (hguardDecode :
+      decodeSlot
+          (pagedSlot fp.textPages fp.slotsPerPage
+            (base + N)) []
+        = decodeSlot
+            (pagedSlot fp.textPages fp.slotsPerPage
+              (base + N))
+            (pagedSlot fp.textPages fp.slotsPerPage
+              (base + N + 1))) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ (((¬ ∃ pc s', fp.slotCount ≤ pc
+              ∧ base ≤ pc ∧ pc ≤ base + N
+              ∧ runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                = .fault (.pcOutOfText pc) s')
+            ∧ runFuel
+                (progOfSlice base
+                  (fpSliceSlots fp base (N + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+              = runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+            ∧ traceFuel
+                (progOfSlice base
+                  (fpSliceSlots fp base (N + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+              = traceFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+            ∧ (runFastTraceFuel fp n
+                  (serFastEntry imageLen entryPc entries
+                    ix prog)).2
+                = traceFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog)
+            ∧ fOutcomeLogs
+                  (runFastTraceFuel fp n
+                    (serFastEntry imageLen entryPc
+                      entries ix prog)).1
+                = outcomeLogs
+                    (runFuel (absProg fp) n
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog)))
+          ∨ (∃ pc s', fp.slotCount ≤ pc
+              ∧ base ≤ pc ∧ pc ≤ base + N
+              ∧ runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                = .fault (.pcOutOfText pc) s'
+              ∧ s'.pc = pc
+              ∧ (traceFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog)).getLast?
+                  = some pc
+              ∧ runFuel
+                  (progOfSlice base
+                    (fpSliceSlots fp base (N + 1))
+                    fp.syscalls fp.textOffset
+                    fp.imageLen fp.textLen) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                ≠ .fault (.pcOutOfText pc) s'
+              ∧ runFuel
+                  (progOfSlice base
+                    (fpSliceSlots fp base (N + 1))
+                    fp.syscalls fp.textOffset
+                    fp.imageLen fp.textLen) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                ≠ runFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog))) := by
+  by_cases hne : ∃ pc s', fp.slotCount ≤ pc
+      ∧ base ≤ pc ∧ pc ≤ base + N
+      ∧ runFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog)
+        = .fault (.pcOutOfText pc) s'
+  · obtain ⟨pc, s', htext, hbase, hle, hrun⟩ := hne
+    obtain ⟨hdeser, -⟩ :=
+      serEntry_execution_absSim (imageLen := imageLen)
+        (entryPc := entryPc) hbound hWF hcount
+        hix hprog
+    obtain ⟨hpc, -, -⟩ :=
+      runFuel_pcOutOfText_spec n _ s' pc hrun
+    have hlast : (traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog)).getLast? = some pc := by
+      have h := traceFuel_getLast?_of_ne_running n
+        (serAbsEntry imageLen entryPc entries ix prog)
+        (by rw [hrun]; simp [outcomeClass])
+      rw [hrun] at h
+      simpa [outcomeStatePc, hpc] using h
+    have hsliceNe : runFuel
+          (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog)
+        ≠ .fault (.pcOutOfText pc) s' :=
+      fpSlice_runFuel_ne_pcOutOfText_of_mem_range
+        hbase (by omega)
+    exact ⟨hdeser, Or.inr ⟨pc, s', htext, hbase,
+      hle, hrun, hpc, hlast, hsliceNe,
+      fun heq => hsliceNe (by rw [heq, hrun])⟩⟩
+  · have hagree : AgreeUpTo (absProg fp)
+        (progOfSlice base (fpSliceSlots fp base (N + 1))
+          fp.syscalls fp.textOffset fp.imageLen
+          fp.textLen) n
+        (serAbsEntry imageLen entryPc entries ix
+          prog) := by
+      apply agreeUpTo_of_trace_mem
+      intro pc hpc
+      by_cases htext : pc < fp.slotCount
+      · obtain ⟨hbase, hle⟩ := hin pc hpc htext
+        by_cases hlt : pc < base + N
+        · exact fpSlice_agreeAt hbase (by omega)
+            htext
+        · have hpcEq : pc = base + N := by omega
+          subst hpcEq
+          exact fpSlice_agreeAt_guard hbase (by omega)
+            htext hguardDecode
+      · by_cases hout : pc < base ∨ base + N + 1 ≤ pc
+        · exact fpSlice_agreeAt_out_of_text
+            (by omega)
+            (by rcases hout with h | h
+                · exact Or.inl h
+                · exact Or.inr (by omega))
+        · exfalso
+          have hnone : (absProg fp).insnAt pc = none := by
+            simp [absProg, fInsnAt, htext]
+          obtain ⟨s', hrun⟩ :=
+            runFuel_pcOutOfText_iff.mpr ⟨hpc, hnone⟩
+          exact hne ⟨pc, s', by omega, by omega,
+            by omega, hrun⟩
+    obtain ⟨hdeser, -, -, hfastTrace, htraceEq,
+      hlogs, hlogs2⟩ :=
+      serEntry_slice_outcome_trace_of_agreeUpTo
+        hbound hWF hcount hix hprog hagree
+    have houtcome : runFuel
+          (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog)
+        = runFuel (absProg fp) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog) :=
+      (runFuel_congr_of_agreeUpTo
+        (p := absProg fp)
+        (q := progOfSlice base
+          (fpSliceSlots fp base (N + 1))
+          fp.syscalls fp.textOffset fp.imageLen
+          fp.textLen) rfl rfl rfl n _ hagree).symm
+    refine ⟨hdeser, Or.inl ⟨hne, houtcome,
+      htraceEq, ?_, ?_⟩⟩
+    · rw [hfastTrace, htraceEq]
+    · exact hlogs.trans hlogs2
+
+
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
 -- decide it; they pin the semantics to the interpreter's

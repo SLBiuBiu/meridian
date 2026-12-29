@@ -552,7 +552,8 @@ def prior_cases(receipts_dir=sc.RECEIPTS):
     its decided chunks."""
     return sc.prior_cases(receipts_dir,
                           exclude={OWN_RECEIPT,
-                                   "memo-halted-char-2026-12-28.json"})
+                                   "memo-halted-char-2026-12-28.json",
+                                   "memo-intext-2026-12-28.json"})
 
 
 def census_data(elf, cases):
