@@ -2165,5 +2165,67 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertIsNone(r.get("behavior"))
         self.assertTrue(r["not_an_audit"])
 
+    def test_metaplex_candy_machine_v3_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "metaplex-candy-machine-v3-2026-12-29.json")
+        r = json.loads(path.read_text())
+        # ID verified directly on the official Metaplex
+        # official-links page (metaplex.com/docs/
+        # official-links) at issuance: its table maps
+        # "Candy Machine v3" to this address. The official
+        # Candy Machine docs overview states Candy
+        # Machine is deprecated and no longer actively
+        # maintained, and that the documentation refers
+        # to Candy Machine V3, which mints Token
+        # Metadata NFTs: this is the legacy program,
+        # distinct from Metaplex Core Candy Machine
+        # (receipt #35,
+        # CMACYFENjoBMHzapRXyo1JZkVS6EtaDDzkjMrmQLvr4J)
+        # and from Metaplex Core Candy Guard (receipt
+        # #39,
+        # CMAGAKJ67e9hRZgfC5SFTbZH8MgEmtqazKXjmkaJjWTJ).
+        # This pins deployed bytes and authority only;
+        # behavior is unchecked and this is not an audit.
+        self.assertEqual(
+            r["label"],
+            "Metaplex Candy Machine v3 (legacy, deprecated)")
+        self.assertEqual(
+            r["program_id"],
+            "CndyV3LdqHUfDLmE5naZjVN8rBZz4tqhdefbAnjHG3JR")
+        self.assertEqual(r["program"]["bytecode_len"],
+                         878192)
+        self.assertEqual(r["elf"]["text_len"], 730224)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         237719400)
+        self.assertEqual(r["staleness_at_issue"]["status"],
+                         "fresh")
+        # Live upgrade authority is an off-curve PDA: no
+        # private key can sign for it; which program
+        # derives it, and any threshold, members or
+        # timelock behind it, are not read.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "bfQVv6niKVgEURYqQ1beJmiEQQN7MrvLRvk3mZGFubb")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        # No verified-build record under the authority;
+        # absence is pinned, so one appearing stales this
+        # receipt. No rebuild is run, so source
+        # correspondence is unchecked.
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        self.assertEqual(
+            r["authority"]["verified_build"]["deployed_slot"],
+            237719400)
+        # Canonical IDL and security metadata both absent;
+        # absences pinned.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 if __name__ == "__main__":
     unittest.main()
