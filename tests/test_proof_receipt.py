@@ -2099,5 +2099,71 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertTrue(r["not_an_audit"])
 
 
+    def test_mpl_account_compression_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "mpl-account-compression-2026-12-29.json")
+        r = json.loads(path.read_text())
+        # ID verified directly in the official
+        # metaplex-foundation/mpl-account-compression
+        # repo at 606dc0662fcf69a7e4536949cbef7ce803015bf9:
+        # programs/account-compression/src/lib.rs
+        # declare_id! names this address, and Anchor.toml
+        # maps mpl_account_compression to it. The README
+        # states this is a modified fork of the Solana
+        # Labs account-compression program, deployed
+        # separately: this is MPL Account Compression,
+        # distinct from SPL Account Compression
+        # (receipt #44,
+        # cmtDvXumGCrqC1Age74AVPhSRVXJMd8PJS91L8KbNCK)
+        # and from Metaplex Bubblegum (receipt #30,
+        # BGUMAp9Gq7iTEuizy4pqaxsTyUCBK68MDfK752saRPUY),
+        # which uses a compression program rather than
+        # being one. Primary candidate SPL Token Swap
+        # was not issued: its declare_id in the archived
+        # solana-labs/solana-program-library token-swap
+        # source is not a deployed mainnet program
+        # (empty system-owned account). This pins
+        # deployed bytes and authority only; behavior
+        # is unchecked and this is not an audit.
+        self.assertEqual(r["label"],
+                         "MPL Account Compression")
+        self.assertEqual(
+            r["program_id"],
+            "mcmt6YrQEMKw8Mw43FmpRLmf7BqRnFMKmAcbxE3xkAW")
+        self.assertEqual(r["program"]["bytecode_len"],
+                         2179480)
+        self.assertEqual(r["elf"]["text_len"], 2056376)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         339792668)
+        self.assertEqual(r["staleness_at_issue"]["status"],
+                         "fresh")
+        # Live upgrade authority is an off-curve PDA: no
+        # private key can sign for it; which program
+        # derives it, and any threshold, members or
+        # timelock behind it, are not read.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "bfQVv6niKVgEURYqQ1beJmiEQQN7MrvLRvk3mZGFubb")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        # No verified-build record under the authority;
+        # absence is pinned, so one appearing stales this
+        # receipt. No rebuild is run, so source
+        # correspondence is unchecked.
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        self.assertEqual(
+            r["authority"]["verified_build"]["deployed_slot"],
+            339792668)
+        # Canonical IDL and security metadata both absent;
+        # absences pinned.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
 if __name__ == "__main__":
     unittest.main()
