@@ -110,7 +110,6 @@ re-derived in tests, not one Lean theorem over
 122 traces.
 """
 import hashlib
-import itertools
 import json
 import sys
 from pathlib import Path

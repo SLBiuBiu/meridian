@@ -23,7 +23,6 @@ and tamper mutant when a Lean toolchain is
 present and MERIDIAN_KERNEL_TESTS=1.
 """
 import hashlib
-import itertools
 import json
 import os
 import sys
@@ -37,12 +36,12 @@ import memo_bridge as mb  # noqa: E402
 import proofseat  # noqa: E402
 import sbpf  # noqa: E402
 import sbpf_callx as callx_mod  # noqa: E402
-import sbpf_guard_decode as cx  # noqa: E402
 import sbpf_census_abort as ca  # noqa: E402
 import sbpf_census_push as cp  # noqa: E402
 import sbpf_composed as cm  # noqa: E402
 import sbpf_entrypoint_slice as es  # noqa: E402
 import sbpf_fault_char as fc  # noqa: E402
+import sbpf_guard_decode as cx  # noqa: E402
 import sbpf_guard_discharge as gd  # noqa: E402
 import sbpf_guard_fault as gf  # noqa: E402
 import sbpf_halted_char as hc  # noqa: E402
