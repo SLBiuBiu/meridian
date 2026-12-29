@@ -56,7 +56,6 @@ import sbpf_guard_discharge as gdis  # noqa: E402
 import sbpf_guard_divergence as dv  # noqa: E402
 import sbpf_guard_fault as gf  # noqa: E402
 import sbpf_guard_outcome as go  # noqa: E402
-import sbpf_static_antecedent as sa  # noqa: E402
 import sbpf_halted_char as hc  # noqa: E402
 import sbpf_intext as it  # noqa: E402
 import sbpf_outcome_class as oc  # noqa: E402
@@ -70,6 +69,7 @@ import sbpf_site_census as sc  # noqa: E402
 import sbpf_slice  # noqa: E402
 import sbpf_slice_guard as sg  # noqa: E402
 import sbpf_slice_p as sp  # noqa: E402
+import sbpf_static_antecedent as sa  # noqa: E402
 import sbpf_trace_log as tl  # noqa: E402
 import sbpf_whole_text as wt  # noqa: E402
 
