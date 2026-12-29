@@ -19884,6 +19884,1011 @@ theorem callxSites_visited_add_unvisited
   exact aux (callxSites fp)
 
 
+/- Guard-decode failing sites characterized
+   exactly: first decode divergence.
+   Iteration 49 characterized when the guard
+   decode equality holds (opcode condition,
+   `guardDecodeOk`, 204 failing Memo sites);
+   iteration 50 bounded the callx register
+   condition. Neither said what happens at a
+   failing guard site when a trace actually
+   reaches it. This section does. At a failing
+   guard slot the slice decodes an lddw with
+   the truncated immediate (empty successor,
+   high half lost) and the whole program (and
+   the fast layer) decodes the full immediate,
+   exactly (`decodeSlot_lddw`,
+   `decodeSlot_lddw_empty`,
+   `fpSlice_guard_insnAt`,
+   `fpSlice_guard_failing_decode`); the two
+   successor states differ in exactly the
+   destination register, both landing at
+   guard pc + 2 (`step_fpSlice_guard_failing`).
+   Under the in-text bound, a trace reaching a
+   failing guard pc agrees with the slice at
+   every earlier traced pc and first diverges
+   at that pc: trajectory agreement holds up
+   to the first hitting fuel and fails one
+   step later, traces and logs agree up to and
+   including the guard pc itself
+   (`fpSlice_first_divergence_of_guard_failing`,
+   via `traceFuel_first_mem`). Composed with
+   iteration 47's statement this is a
+   dichotomy (`serEntry_guard_dichotomy`):
+   either the guard opcode condition holds
+   whenever the guard pc is traced in the
+   text and the composed outcome / trace /
+   log correspondence holds, or the guard
+   slot is a failing lddw reached by the
+   trace and the first decode divergence is
+   exactly that truncation. The right branch
+   does not claim the final outcomes, traces
+   or logs must differ: the truncated value
+   may be overwritten or unused and the
+   executions may reconverge; the claim is
+   where and how the decodes first differ.
+   What remains assumed is the in-text bound
+   itself, as before; for a proper Memo slice
+   it still rests on the decided traces, and
+   no theorem here states which guard pcs a
+   trace reaches on inputs not run. This is
+   the model against itself; it does not
+   prove the model matches the ELF, the
+   interpreter or Agave on any input,
+   unvisited does not mean unreachable, and
+   whole-program equivalence is not proved.
+   proof/sbpf_guard_divergence.py
+   kernel-decides the census over one hundred
+   twenty-eight executions and the concrete
+   truncation list of the 204 failing sites. -/
+
+/-- An lddw slot decodes with the full 64-bit
+    immediate: the following slot's immediate
+    contributes the high half, the slot's own
+    immediate the low half. -/
+theorem decodeSlot_lddw {slot next : List Nat}
+    (hop : byteAt slot 0 = 0x18) :
+    decodeSlot slot next
+      = .lddw (byteAt slot 1 % 16)
+          ((u64 (slotImm next) % 2 ^ 32) * 2 ^ 32
+            + u64 (slotImm slot) % 2 ^ 32) := by
+  simp [decodeSlot, decode, hop]
+
+/-- An lddw slot at the end of a slice decodes
+    with the truncated immediate: the empty
+    successor has immediate 0, so the high
+    half is lost and only the low half
+    remains. -/
+theorem decodeSlot_lddw_empty {slot : List Nat}
+    (hop : byteAt slot 0 = 0x18) :
+    decodeSlot slot []
+      = .lddw (byteAt slot 1 % 16)
+          (u64 (slotImm slot) % 2 ^ 32) := by
+  rw [decodeSlot_lddw hop, slotImm_nil]
+  simp [u64]
+
+/-- The guard check fails exactly at failing
+    lddw sites: opcode 0x18 with a nonzero
+    following-immediate high half. -/
+theorem guardDecodeOk_eq_false_iff {fp : FProg}
+    {pc : Nat} :
+    guardDecodeOk fp pc = false
+      ↔ byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage pc) 0 = 0x18
+          ∧ u64 (slotImm
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (pc + 1)))
+              % 2 ^ 32 ≠ 0 := by
+  constructor
+  · intro hfail
+    have hnot : ¬ (byteAt
+          (pagedSlot fp.textPages
+            fp.slotsPerPage pc) 0 ≠ 0x18
+        ∨ u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (pc + 1)))
+            % 2 ^ 32 = 0) := by
+      intro h
+      rw [guardDecodeOk_iff.mpr h] at hfail
+      simp at hfail
+    constructor
+    · by_cases h : byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage pc) 0 = 0x18
+      · exact h
+      · exact absurd (Or.inl h) hnot
+    · exact fun h => hnot (Or.inr h)
+  · rintro ⟨hop, hne⟩
+    by_cases hok : guardDecodeOk fp pc = true
+    · rcases guardDecodeOk_iff.mp hok with h | h
+      · exact absurd hop h
+      · exact absurd h hne
+    · simp [hok]
+
+/-- The guard pc decode in both layers: the
+    whole program and the fast layer decode
+    the guard slot with its real successor,
+    the slice decodes it with an empty
+    successor, and the syscall lookup is the
+    same in both. No hypothesis on the slot
+    bytes beyond the guard pc being in the
+    text. -/
+theorem fpSlice_guard_insnAt {fp : FProg}
+    {base N : Nat}
+    (htext : base + N < fp.slotCount) :
+    (absProg fp).insnAt (base + N)
+        = some (decodeSlot
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N))
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N + 1)))
+      ∧ fInsnAt fp (base + N)
+        = some (decodeSlot
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N))
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N + 1)))
+      ∧ (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen).insnAt (base + N)
+        = some (decodeSlot
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)) [])
+      ∧ (absProg fp).syscallAt (base + N)
+        = (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen).syscallAt (base + N) := by
+  have hslot1 := fpSliceSlots_get
+    (fp := fp) (base := base) (len := N + 1)
+    (i := N) (by omega)
+  have hnext :
+      (fpSliceSlots fp base (N + 1))[N + 1]?
+        = none :=
+    List.getElem?_eq_none_iff.mpr (by
+      rw [fpSliceSlots_length]; omega)
+  refine ⟨by simp [absProg, fInsnAt, htext],
+    by simp [fInsnAt, htext], ?_,
+    by simp [absProg, progOfSlice,
+      lookup_eq_fSyscallAt]⟩
+  have hsub : base + N - base = N := by omega
+  simp [progOfSlice, hslot1, hnext, hsub]
+
+/-- At a failing guard slot the decodes differ
+    by exactly the lost high half: the whole
+    program and the fast layer present the
+    lddw with the full immediate
+    `low + high * 2 ^ 32`, the slice presents
+    the same lddw truncated to `low`, with
+    `low < 2 ^ 32`, `0 < high < 2 ^ 32`, so
+    the immediates are unequal and the two
+    programs do not agree at the guard pc.
+    The syscall lookup still agrees: the
+    divergence is the decode alone. -/
+theorem fpSlice_guard_failing_decode
+    {fp : FProg} {base N : Nat}
+    (htext : base + N < fp.slotCount)
+    (hop : byteAt
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N)) 0 = 0x18)
+    (hhigh : u64 (slotImm
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N + 1))) % 2 ^ 32 ≠ 0) :
+    (absProg fp).insnAt (base + N)
+        = some (.lddw
+            (byteAt
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (base + N)) 1 % 16)
+            ((u64 (slotImm
+                (pagedSlot fp.textPages
+                  fp.slotsPerPage (base + N + 1)))
+                % 2 ^ 32) * 2 ^ 32
+              + u64 (slotImm
+                  (pagedSlot fp.textPages
+                    fp.slotsPerPage (base + N)))
+                  % 2 ^ 32))
+      ∧ fInsnAt fp (base + N)
+        = some (.lddw
+            (byteAt
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (base + N)) 1 % 16)
+            ((u64 (slotImm
+                (pagedSlot fp.textPages
+                  fp.slotsPerPage (base + N + 1)))
+                % 2 ^ 32) * 2 ^ 32
+              + u64 (slotImm
+                  (pagedSlot fp.textPages
+                    fp.slotsPerPage (base + N)))
+                  % 2 ^ 32))
+      ∧ (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen).insnAt (base + N)
+        = some (.lddw
+            (byteAt
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (base + N)) 1 % 16)
+            (u64 (slotImm
+                (pagedSlot fp.textPages
+                  fp.slotsPerPage (base + N)))
+                % 2 ^ 32))
+      ∧ u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)))
+            % 2 ^ 32
+          ≠ (u64 (slotImm
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (base + N + 1)))
+              % 2 ^ 32) * 2 ^ 32
+            + u64 (slotImm
+                (pagedSlot fp.textPages
+                  fp.slotsPerPage (base + N)))
+                % 2 ^ 32
+      ∧ ¬ ProgAgreeAt (absProg fp)
+          (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) (base + N)
+      ∧ (absProg fp).syscallAt (base + N)
+        = (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen).syscallAt (base + N) := by
+  obtain ⟨hwhole, hfast, hslice, hsys⟩ :=
+    fpSlice_guard_insnAt htext
+  rw [decodeSlot_lddw hop] at hwhole hfast
+  rw [decodeSlot_lddw_empty hop] at hslice
+  have hlow : u64 (slotImm
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N))) % 2 ^ 32 < 2 ^ 32 :=
+    Nat.mod_lt _ (by decide)
+  have hhighlt : u64 (slotImm
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N + 1))) % 2 ^ 32 < 2 ^ 32 :=
+    Nat.mod_lt _ (by decide)
+  have hne : u64 (slotImm
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N))) % 2 ^ 32
+      ≠ (u64 (slotImm
+          (pagedSlot fp.textPages
+            fp.slotsPerPage (base + N + 1)))
+          % 2 ^ 32) * 2 ^ 32
+        + u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)))
+            % 2 ^ 32 := by
+    intro heq
+    apply hhigh
+    omega
+  refine ⟨hwhole, hfast, hslice, hne, ?_, hsys⟩
+  intro hagree
+  have hinsn := hagree.1
+  rw [hwhole, hslice] at hinsn
+  simp only [Option.some.injEq,
+    Insn.lddw.injEq] at hinsn
+  exact hne hinsn.2.symm
+
+/-- The step at a failing guard slot, exact in
+    both programs: both steps run to guard
+    pc + 2, the whole program writing the full
+    immediate into the destination register,
+    the slice writing the truncated immediate,
+    and no other register, stack, memory,
+    region, log or return-data field differs.
+    The successor states differ in exactly
+    that one register; what later steps do
+    with the two values is not claimed. -/
+theorem step_fpSlice_guard_failing
+    {fp : FProg} {base N : Nat} {s : State}
+    (hsPc : s.pc = base + N)
+    (htext : base + N < fp.slotCount)
+    (hop : byteAt
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N)) 0 = 0x18)
+    (hhigh : u64 (slotImm
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N + 1))) % 2 ^ 32 ≠ 0) :
+    ∃ sw ss : State,
+      step (absProg fp) s = .running sw
+      ∧ step (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) s = .running ss
+      ∧ sw.pc = base + N + 2
+      ∧ ss.pc = base + N + 2
+      ∧ sw.regs (byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)) 1 % 16)
+          = (u64 (slotImm
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (base + N + 1)))
+              % 2 ^ 32) * 2 ^ 32
+            + u64 (slotImm
+                (pagedSlot fp.textPages
+                  fp.slotsPerPage (base + N)))
+                % 2 ^ 32
+      ∧ ss.regs (byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)) 1 % 16)
+          = u64 (slotImm
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (base + N)))
+              % 2 ^ 32
+      ∧ sw.regs (byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)) 1 % 16)
+          ≠ ss.regs (byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)) 1 % 16)
+      ∧ (∀ i, i ≠ byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)) 1 % 16 →
+          sw.regs i = ss.regs i)
+      ∧ sw.stack = ss.stack
+      ∧ sw.mem = ss.mem
+      ∧ sw.regions = ss.regions
+      ∧ sw.logs = ss.logs
+      ∧ sw.returnData = ss.returnData := by
+  obtain ⟨hwhole, -, hslice, hne, -, -⟩ :=
+    fpSlice_guard_failing_decode htext hop hhigh
+  have hlow : u64 (slotImm
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N))) % 2 ^ 32 < 2 ^ 32 :=
+    Nat.mod_lt _ (by decide)
+  have hhighlt : u64 (slotImm
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N + 1))) % 2 ^ 32 < 2 ^ 32 :=
+    Nat.mod_lt _ (by decide)
+  have hfullLt : (u64 (slotImm
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N + 1))) % 2 ^ 32) * 2 ^ 32
+      + u64 (slotImm
+          (pagedSlot fp.textPages
+            fp.slotsPerPage (base + N)))
+          % 2 ^ 32 < 2 ^ 64 := by omega
+  have hlowLt : u64 (slotImm
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N))) % 2 ^ 32 < 2 ^ 64 := by
+    omega
+  refine ⟨{ setReg s
+        (byteAt (pagedSlot fp.textPages
+          fp.slotsPerPage (base + N)) 1 % 16)
+        ((u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N + 1)))
+            % 2 ^ 32) * 2 ^ 32
+          + u64 (slotImm
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (base + N)))
+              % 2 ^ 32)
+      with pc := base + N + 2 },
+    { setReg s
+        (byteAt (pagedSlot fp.textPages
+          fp.slotsPerPage (base + N)) 1 % 16)
+        (u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)))
+            % 2 ^ 32)
+      with pc := base + N + 2 },
+    ?_, ?_, rfl, rfl, ?_, ?_, ?_, ?_,
+    rfl, rfl, rfl, rfl, rfl⟩
+  · unfold step
+    rw [hsPc, hwhole]
+    simp [Nat.mod_eq_of_lt hfullLt]
+  · unfold step
+    rw [hsPc, hslice]
+    simp [Nat.mod_eq_of_lt hlowLt]
+  · simp [setReg]
+  · simp [setReg]
+  · simp [setReg]
+    exact Nat.mul_ne_zero hhigh (by decide)
+  · intro i hi
+    simp [setReg, hi]
+
+/-- First hitting time of a traced pc: some
+    fuel below the trace fuel ends still
+    running in a state at that pc, and the pc
+    does not occur in the trace up to that
+    fuel. -/
+theorem traceFuel_first_mem {prog : Prog} :
+    ∀ (n : Nat) (s : State) (g : Nat),
+      g ∈ traceFuel prog n s →
+      ∃ m t, m < n
+        ∧ runFuel prog m s = .running t
+        ∧ t.pc = g
+        ∧ g ∉ traceFuel prog m s := by
+  intro n
+  induction n with
+  | zero =>
+      intro s g hmem
+      simp [traceFuel] at hmem
+  | succ n ih =>
+      intro s g hmem
+      by_cases hpc : s.pc = g
+      · exact ⟨0, s, by omega, rfl, hpc, by
+          simp [traceFuel]⟩
+      · rw [traceFuel_succ] at hmem
+        cases hstep : step prog s with
+        | running s' =>
+            rw [hstep] at hmem
+            rcases List.mem_cons.mp hmem with
+              heq | htail
+            · exact absurd heq.symm hpc
+            · obtain ⟨m, t, hm, hrun, htpc,
+                hnotmem⟩ := ih s' g htail
+              refine ⟨m + 1, t, by omega, ?_,
+                htpc, ?_⟩
+              · show (match step prog s with
+                    | .running u =>
+                        runFuel prog m u
+                    | o => o) = .running t
+                rw [hstep]; exact hrun
+              · rw [traceFuel_succ, hstep]
+                simp [show g ≠ s.pc from fun h => hpc h.symm,
+                  hnotmem]
+        | halted r s' =>
+            rw [hstep] at hmem
+            rcases List.mem_cons.mp hmem with
+              heq | htail
+            · exact absurd heq.symm hpc
+            · cases htail
+        | fault f s' =>
+            rw [hstep] at hmem
+            rcases List.mem_cons.mp hmem with
+              heq | htail
+            · exact absurd heq.symm hpc
+            · cases htail
+
+/-- First decode divergence at a failing guard
+    slot, under the in-text bound: if the
+    whole-program trace reaches the guard pc
+    `base + N` inside the text and that slot
+    is a failing lddw, then at the first
+    hitting fuel `m` the slice and whole
+    executions are in the identical state `t`
+    at the guard pc, they agreed at every
+    earlier traced pc, trajectory agreement
+    holds up to `m` and fails at `m + 1`, the
+    traces agree up to and including the guard
+    pc, the logs agree up to `m`, and the
+    decodes at the guard pc are exactly the
+    full and truncated lddw immediates, with
+    successor states differing in exactly the
+    destination register. No claim is made
+    about outcomes, traces or logs after that
+    step: they may still coincide. -/
+theorem fpSlice_first_divergence_of_guard_failing
+    {fp : FProg} {base N n : Nat} {s : State}
+    (hin : ∀ pc,
+      pc ∈ traceFuel (absProg fp) n s →
+      pc < fp.slotCount →
+      base ≤ pc ∧ pc ≤ base + N)
+    (hmem : base + N ∈ traceFuel (absProg fp) n s)
+    (htext : base + N < fp.slotCount)
+    (hop : byteAt
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N)) 0 = 0x18)
+    (hhigh : u64 (slotImm
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N + 1))) % 2 ^ 32 ≠ 0) :
+    ∃ m t dst low high,
+      m < n
+      ∧ runFuel (absProg fp) m s = .running t
+      ∧ t.pc = base + N
+      ∧ base + N ∉ traceFuel (absProg fp) m s
+      ∧ dst = byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)) 1 % 16
+      ∧ low = u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)))
+            % 2 ^ 32
+      ∧ high = u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N + 1)))
+            % 2 ^ 32
+      ∧ low < 2 ^ 32 ∧ 0 < high ∧ high < 2 ^ 32
+      ∧ (∀ pc ∈ traceFuel (absProg fp) m s,
+          ProgAgreeAt (absProg fp)
+            (progOfSlice base
+              (fpSliceSlots fp base (N + 1))
+              fp.syscalls fp.textOffset fp.imageLen
+              fp.textLen) pc)
+      ∧ AgreeUpTo (absProg fp)
+          (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) m s
+      ∧ ¬ AgreeUpTo (absProg fp)
+          (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) (m + 1) s
+      ∧ runFuel (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) m s = .running t
+      ∧ traceFuel (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) m s
+          = traceFuel (absProg fp) m s
+      ∧ traceFuel (absProg fp) (m + 1) s
+          = traceFuel (absProg fp) m s
+            ++ [base + N]
+      ∧ traceFuel (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) (m + 1) s
+          = traceFuel (absProg fp) m s
+            ++ [base + N]
+      ∧ outcomeLogs (runFuel (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) m s)
+          = outcomeLogs
+              (runFuel (absProg fp) m s)
+      ∧ ¬ ProgAgreeAt (absProg fp)
+          (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) (base + N)
+      ∧ (absProg fp).insnAt (base + N)
+          = some (.lddw dst (high * 2 ^ 32 + low))
+      ∧ fInsnAt fp (base + N)
+          = some (.lddw dst (high * 2 ^ 32 + low))
+      ∧ (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen).insnAt (base + N)
+          = some (.lddw dst low)
+      ∧ low ≠ high * 2 ^ 32 + low
+      ∧ (∃ sw ss : State,
+          step (absProg fp) t = .running sw
+          ∧ step (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen) t
+              = .running ss
+          ∧ sw.pc = base + N + 2
+          ∧ ss.pc = base + N + 2
+          ∧ sw.regs dst = high * 2 ^ 32 + low
+          ∧ ss.regs dst = low
+          ∧ sw.regs dst ≠ ss.regs dst
+          ∧ (∀ i, i ≠ dst → sw.regs i = ss.regs i)
+          ∧ sw.stack = ss.stack
+          ∧ sw.mem = ss.mem
+          ∧ sw.regions = ss.regions
+          ∧ sw.logs = ss.logs
+          ∧ sw.returnData = ss.returnData) := by
+  obtain ⟨m, t, hm, hrun, htpc, hnotmem⟩ :=
+    traceFuel_first_mem n s (base + N) hmem
+  obtain ⟨hwhole, hfast, hslice, hne,
+      hnotagree, -⟩ :=
+    fpSlice_guard_failing_decode htext hop hhigh
+  have hlow : u64 (slotImm
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N))) % 2 ^ 32 < 2 ^ 32 :=
+    Nat.mod_lt _ (by decide)
+  have hhighlt : u64 (slotImm
+        (pagedSlot fp.textPages fp.slotsPerPage
+          (base + N + 1))) % 2 ^ 32 < 2 ^ 32 :=
+    Nat.mod_lt _ (by decide)
+  have hagreePc : ∀ pc ∈ traceFuel (absProg fp)
+        m s,
+      ProgAgreeAt (absProg fp)
+        (progOfSlice base
+          (fpSliceSlots fp base (N + 1))
+          fp.syscalls fp.textOffset fp.imageLen
+          fp.textLen) pc := by
+    intro pc hpc
+    by_cases htextPc : pc < fp.slotCount
+    · obtain ⟨suffix, hsuffix⟩ :=
+        traceFuel_prefix_of_le (by omega : m ≤ n) s
+      have hpcN : pc ∈ traceFuel (absProg fp) n s := by
+        rw [hsuffix]
+        exact List.mem_append_left suffix hpc
+      obtain ⟨hbase, hle⟩ := hin pc hpcN htextPc
+      have hpcNe : pc ≠ base + N :=
+        fun heq => hnotmem (heq ▸ hpc)
+      exact fpSlice_agreeAt hbase (by omega)
+        htextPc
+    · exfalso
+      have hnone : (absProg fp).insnAt pc = none := by
+        simp [absProg, fInsnAt, htextPc]
+      obtain ⟨s', hfault, -⟩ :=
+        mem_traceFuel_none_fault m s pc hpc hnone
+      rw [hrun] at hfault
+      simp at hfault
+  have hagreeUpTo : AgreeUpTo (absProg fp)
+      (progOfSlice base
+        (fpSliceSlots fp base (N + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) m s :=
+    agreeUpTo_of_trace_mem m s hagreePc
+  have htraceWhole1 : traceFuel (absProg fp)
+        (m + 1) s
+      = traceFuel (absProg fp) m s
+        ++ [base + N] := by
+    have h := traceFuel_append_running
+      (absProg fp) m 1 s t hrun
+    rw [show m + 1 = m + 1 from rfl] at h
+    rw [h]
+    congr 1
+    rw [traceFuel_succ]
+    cases hstep : step (absProg fp) t <;>
+      simp [traceFuel, htpc]
+  have hrunSlice : runFuel (progOfSlice base
+        (fpSliceSlots fp base (N + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) m s = .running t := by
+    have h := runFuel_congr_of_agreeUpTo
+      (p := absProg fp)
+      (q := progOfSlice base
+        (fpSliceSlots fp base (N + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) rfl rfl rfl m s hagreeUpTo
+    rw [hrun] at h
+    exact h.symm
+  have htraceSlice : traceFuel (progOfSlice base
+        (fpSliceSlots fp base (N + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) m s
+      = traceFuel (absProg fp) m s :=
+    (traceFuel_congr_of_agreeUpTo
+      (p := absProg fp)
+      (q := progOfSlice base
+        (fpSliceSlots fp base (N + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) rfl rfl rfl m s
+      hagreeUpTo).symm
+  have htraceSlice1 : traceFuel (progOfSlice base
+        (fpSliceSlots fp base (N + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) (m + 1) s
+      = traceFuel (absProg fp) m s
+        ++ [base + N] := by
+    have h := traceFuel_append_running
+      (progOfSlice base
+        (fpSliceSlots fp base (N + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) m 1 s t hrunSlice
+    rw [h, htraceSlice]
+    congr 1
+    rw [traceFuel_succ]
+    cases hstep : step (progOfSlice base
+        (fpSliceSlots fp base (N + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) t <;> simp [traceFuel, htpc]
+  have hnotAgreeUpTo : ¬ AgreeUpTo (absProg fp)
+      (progOfSlice base
+        (fpSliceSlots fp base (N + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) (m + 1) s := by
+    intro h
+    have hmem1 : base + N
+        ∈ traceFuel (absProg fp) (m + 1) s := by
+      rw [htraceWhole1]
+      simp
+    exact hnotagree
+      ((agreeUpTo_iff_trace_mem (m + 1) s).mp h
+        (base + N) hmem1)
+  obtain ⟨sw, ss, hstepW, hstepS, hswPc, hssPc,
+      hswReg, hssReg, hregNe, hregsEq, hstack,
+      hmemEq, hregions, hlogs, hret⟩ :=
+    step_fpSlice_guard_failing htpc htext hop
+      hhigh
+  refine ⟨m, t,
+    byteAt (pagedSlot fp.textPages
+      fp.slotsPerPage (base + N)) 1 % 16,
+    u64 (slotImm (pagedSlot fp.textPages
+      fp.slotsPerPage (base + N))) % 2 ^ 32,
+    u64 (slotImm (pagedSlot fp.textPages
+      fp.slotsPerPage (base + N + 1))) % 2 ^ 32,
+    hm, hrun, htpc, hnotmem, rfl, rfl, rfl,
+    hlow, by omega, hhighlt, hagreePc,
+    hagreeUpTo, hnotAgreeUpTo, hrunSlice,
+    htraceSlice, htraceWhole1, htraceSlice1,
+    by rw [hrunSlice, hrun], hnotagree,
+    hwhole, hfast, hslice, hne,
+    ⟨sw, ss, hstepW, hstepS, hswPc, hssPc,
+      hswReg, hssReg, hregNe, hregsEq, hstack,
+      hmemEq, hregions, hlogs, hret⟩⟩
+
+/-- The guard dichotomy composed with
+    iteration 47's serialized-entry statement,
+    under the in-text bound: either the guard
+    opcode condition holds whenever the guard
+    pc is traced and in the text, and the
+    composed outcome / trace / log
+    correspondence (`SerEntryComposed`) holds,
+    or the guard slot is a failing lddw the
+    trace reaches in the text, the buffer
+    still deserializes to the serialized
+    triple, and the first decode divergence is
+    exactly the truncated-immediate lddw of
+    `fpSlice_first_divergence_of_guard_failing`.
+    The right branch does not claim the final
+    outcomes, traces or logs differ; the
+    truncated value may be overwritten or
+    unused. What remains assumed is the
+    in-text bound. -/
+theorem serEntry_guard_dichotomy {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hin : ∀ pc,
+      pc ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) →
+      pc < fp.slotCount →
+      base ≤ pc ∧ pc ≤ base + N) :
+    ((base + N ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) →
+        base + N < fp.slotCount →
+        byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)) 0 ≠ 0x18
+          ∨ u64 (slotImm
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (base + N + 1)))
+              % 2 ^ 32 = 0)
+      ∧ SerEntryComposed fp imageLen entryPc
+          base N n entries ix prog)
+    ∨ (deserializeInput
+          (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ base + N ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog)
+      ∧ base + N < fp.slotCount
+      ∧ byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)) 0 = 0x18
+      ∧ u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N + 1)))
+            % 2 ^ 32 ≠ 0
+      ∧ ∃ m t dst low high,
+          m < n
+          ∧ runFuel (absProg fp) m
+              (serAbsEntry imageLen entryPc entries
+                ix prog) = .running t
+          ∧ t.pc = base + N
+          ∧ base + N ∉ traceFuel (absProg fp) m
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+          ∧ dst = byteAt
+                (pagedSlot fp.textPages
+                  fp.slotsPerPage (base + N))
+                1 % 16
+          ∧ low = u64 (slotImm
+                (pagedSlot fp.textPages
+                  fp.slotsPerPage (base + N)))
+                % 2 ^ 32
+          ∧ high = u64 (slotImm
+                (pagedSlot fp.textPages
+                  fp.slotsPerPage (base + N + 1)))
+                % 2 ^ 32
+          ∧ low < 2 ^ 32 ∧ 0 < high
+          ∧ high < 2 ^ 32
+          ∧ (∀ pc ∈ traceFuel (absProg fp) m
+                (serAbsEntry imageLen entryPc
+                  entries ix prog),
+              ProgAgreeAt (absProg fp)
+                (progOfSlice base
+                  (fpSliceSlots fp base (N + 1))
+                  fp.syscalls fp.textOffset
+                  fp.imageLen fp.textLen) pc)
+          ∧ AgreeUpTo (absProg fp)
+              (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen) m
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+          ∧ ¬ AgreeUpTo (absProg fp)
+              (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen) (m + 1)
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+          ∧ runFuel (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen) m
+              (serAbsEntry imageLen entryPc entries
+                ix prog) = .running t
+          ∧ traceFuel (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen) m
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+              = traceFuel (absProg fp) m
+                  (serAbsEntry imageLen entryPc
+                    entries ix prog)
+          ∧ traceFuel (absProg fp) (m + 1)
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+              = traceFuel (absProg fp) m
+                  (serAbsEntry imageLen entryPc
+                    entries ix prog)
+                ++ [base + N]
+          ∧ traceFuel (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen) (m + 1)
+              (serAbsEntry imageLen entryPc entries
+                ix prog)
+              = traceFuel (absProg fp) m
+                  (serAbsEntry imageLen entryPc
+                    entries ix prog)
+                ++ [base + N]
+          ∧ outcomeLogs (runFuel (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen) m
+              (serAbsEntry imageLen entryPc entries
+                ix prog))
+              = outcomeLogs (runFuel (absProg fp) m
+                  (serAbsEntry imageLen entryPc
+                    entries ix prog))
+          ∧ ¬ ProgAgreeAt (absProg fp)
+              (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen) (base + N)
+          ∧ (absProg fp).insnAt (base + N)
+              = some (.lddw dst
+                  (high * 2 ^ 32 + low))
+          ∧ fInsnAt fp (base + N)
+              = some (.lddw dst
+                  (high * 2 ^ 32 + low))
+          ∧ (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset
+                fp.imageLen fp.textLen).insnAt
+                (base + N)
+              = some (.lddw dst low)
+          ∧ low ≠ high * 2 ^ 32 + low
+          ∧ (∃ sw ss : State,
+              step (absProg fp) t = .running sw
+              ∧ step (progOfSlice base
+                    (fpSliceSlots fp base (N + 1))
+                    fp.syscalls fp.textOffset
+                    fp.imageLen fp.textLen) t
+                  = .running ss
+              ∧ sw.pc = base + N + 2
+              ∧ ss.pc = base + N + 2
+              ∧ sw.regs dst = high * 2 ^ 32 + low
+              ∧ ss.regs dst = low
+              ∧ sw.regs dst ≠ ss.regs dst
+              ∧ (∀ i, i ≠ dst →
+                  sw.regs i = ss.regs i)
+              ∧ sw.stack = ss.stack
+              ∧ sw.mem = ss.mem
+              ∧ sw.regions = ss.regions
+              ∧ sw.logs = ss.logs
+              ∧ sw.returnData = ss.returnData)) := by
+  by_cases hfail :
+      base + N ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog)
+        ∧ base + N < fp.slotCount
+        ∧ byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)) 0 = 0x18
+        ∧ u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N + 1)))
+            % 2 ^ 32 ≠ 0
+  · obtain ⟨hmem, htext, hop, hhigh⟩ := hfail
+    obtain ⟨hdeser, -⟩ :=
+      serEntry_execution_absSim
+        (imageLen := imageLen)
+        (entryPc := entryPc) hbound hWF hcount
+        hix hprog
+    exact Or.inr ⟨hdeser, hmem, htext, hop, hhigh,
+      fpSlice_first_divergence_of_guard_failing
+        hin hmem htext hop hhigh⟩
+  · have hopcode : base + N
+          ∈ traceFuel (absProg fp) n
+            (serAbsEntry imageLen entryPc entries
+              ix prog) →
+        base + N < fp.slotCount →
+        byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)) 0 ≠ 0x18
+          ∨ u64 (slotImm
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (base + N + 1)))
+              % 2 ^ 32 = 0 := by
+      intro hmem htext
+      by_cases hop : byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (base + N)) 0 = 0x18
+      · right
+        by_cases hhigh : u64 (slotImm
+              (pagedSlot fp.textPages
+                fp.slotsPerPage (base + N + 1)))
+              % 2 ^ 32 = 0
+        · exact hhigh
+        · exact absurd ⟨hmem, htext, hop, hhigh⟩
+            hfail
+      · exact Or.inl hop
+    exact Or.inl ⟨hopcode,
+      serEntry_composed_of_inText_bound_guard_opcode
+        hbound hWF hcount hix hprog hin hopcode⟩
+
+/-- The truncation data at one pc: destination
+    register, low half and high half of the
+    lddw immediate a slice ending there would
+    truncate. -/
+def guardTruncation (fp : FProg) (pc : Nat) :
+    Nat × Nat × Nat :=
+  (byteAt (pagedSlot fp.textPages
+      fp.slotsPerPage pc) 1 % 16,
+    u64 (slotImm (pagedSlot fp.textPages
+      fp.slotsPerPage pc)) % 2 ^ 32,
+    u64 (slotImm (pagedSlot fp.textPages
+      fp.slotsPerPage (pc + 1))) % 2 ^ 32)
+
+/-- Every failing guard site with its
+    truncation data, in pc order: the concrete
+    list proof/sbpf_guard_divergence.py
+    kernel-decides for the pinned Memo text. -/
+def guardFailTruncations (fp : FProg) :
+    List (Nat × Nat × Nat × Nat) :=
+  (guardDecodeFailSites fp).map
+    (fun pc => (pc, guardTruncation fp pc))
+
+/-- Membership in `guardFailTruncations` is
+    exact: an entry is listed iff the pc is a
+    failing lddw site in the text and the
+    destination, low and high halves are the
+    slot's own. -/
+theorem mem_guardFailTruncations_iff
+    {fp : FProg} {pc dst low high : Nat} :
+    (pc, dst, low, high) ∈ guardFailTruncations fp
+      ↔ pc < fp.slotCount
+        ∧ byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage pc) 0 = 0x18
+        ∧ high ≠ 0
+        ∧ dst = byteAt
+            (pagedSlot fp.textPages
+              fp.slotsPerPage pc) 1 % 16
+        ∧ low = u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage pc)) % 2 ^ 32
+        ∧ high = u64 (slotImm
+            (pagedSlot fp.textPages
+              fp.slotsPerPage (pc + 1)))
+            % 2 ^ 32 := by
+  simp only [guardFailTruncations, List.mem_map]
+  constructor
+  · rintro ⟨q, hq, heq⟩
+    rw [mem_guardDecodeFailSites_iff] at hq
+    obtain ⟨hpc, hop, hhigh⟩ := hq
+    simp only [guardTruncation, Prod.mk.injEq]
+      at heq
+    obtain ⟨rfl, rfl, rfl, rfl⟩ := heq
+    exact ⟨hpc, hop, hhigh, rfl, rfl, rfl⟩
+  · rintro ⟨hpc, hop, hhigh, rfl, rfl, rfl⟩
+    exact ⟨pc,
+      mem_guardDecodeFailSites_iff.mpr
+        ⟨hpc, hop, hhigh⟩, rfl⟩
+
+
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
 -- decide it; they pin the semantics to the interpreter's
