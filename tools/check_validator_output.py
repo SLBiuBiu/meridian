@@ -6106,6 +6106,264 @@ def check_v0_lookup_table_deactivate_close(out):
     assert lookup["dst_amount_final"] == 350000, lookup
 
 
+def check_token_2022_multisig_pausable(out):
+    pa = out["token_2022_multisig_pausable"]
+    assert (
+        pa["preload"] == "agave genesis --bpf-program"
+    ), pa
+    assert pa["all_agree"] and pa["pre_state_match"], pa
+    assert (
+        pa["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    ), pa
+    assert (
+        pa["multisig_len"] == 355 and
+        len(set(pa["members"])) == 3
+    ), pa
+    assert (
+        pa["mint_len"] == 203 and pa["account_len"] == 170
+    ), pa
+    assert (
+        pa["pause_authority_before"] ==
+        pa["multisig_account"] and
+        pa["pause_authority_after"] is None and
+        pa["paused_after"] is True
+    ), pa
+    assert (
+        pa["mint_paused_error_code"] == 67 and
+        pa["mint_required_error_code"] == 31
+    ), pa
+    assert (
+        pa["supply_after"] == 583464 and
+        pa["src_amount_after"] == 359997 and
+        pa["dst_amount_after"] == 223467 and
+        pa["dst_state_after"] == 1
+    ), pa
+    assert (
+        pa["spare_closed"] and
+        pa["holder_lamports_delta"] ==
+        pa["spare_lamports_before_close"] > 0
+    ), pa
+    assert (
+        pa["mint_tail_hex"] ==
+        "011a002100" + "00" * 32 + "01" and
+        pa["src_tail_hex"] == "021b000000"
+    ), pa
+    assert (
+        [c["label"] for c in pa["cases"]] ==
+        ['transfer-plain-before-pause',
+         'transfer-checked-before-pause',
+         'pause-one-member',
+         'pause-duplicate-member',
+         'pause-member-and-nonmember',
+         'pause-unsigned-multisig-beside-one-member',
+         'pause-wrong-authority',
+         'pause-invalid-subdiscriminant',
+         'pause-two-members',
+         'pause-again-three-members',
+         'transfer-checked-while-paused',
+         'transfer-plain-while-paused',
+         'mint-to-while-paused',
+         'burn-while-paused',
+         'burn-checked-while-paused',
+         'approve-delegate-while-paused',
+         'delegate-transfer-while-paused',
+         'revoke-delegate-while-paused',
+         'freeze-dst-while-paused',
+         'thaw-dst-while-paused',
+         'close-spare-while-paused',
+         'resume-one-member',
+         'resume-wrong-authority',
+         'resume-two-members',
+         'resume-again-two-members',
+         'transfer-checked-after-resume',
+         'mint-to-after-resume',
+         'burn-after-resume',
+         'rotate-pause-authority-one-member',
+         'rotate-pause-authority-two-members',
+         'pause-by-former-multisig',
+         'pause-by-new-pause-key',
+         'clear-pause-authority-while-paused',
+         'resume-after-clear',
+         'rotate-pause-authority-after-clear',
+         'transfer-checked-after-clear-while-paused',
+         'mint-to-after-clear-while-paused',
+         'burn-after-clear-while-paused']
+    ), pa
+    assert (
+        [c["actual_ok"] for c in pa["cases"]] ==
+        [False,
+         True,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         True,
+         True,
+         False,
+         False,
+         False,
+         False,
+         False,
+         True,
+         False,
+         True,
+         True,
+         True,
+         True,
+         False,
+         False,
+         True,
+         True,
+         True,
+         True,
+         True,
+         False,
+         True,
+         False,
+         True,
+         True,
+         False,
+         False,
+         False,
+         False,
+         False]
+    ), pa
+    assert (
+        [c["error_kind"] for c in pa["cases"]] ==
+        ['Custom',
+         None,
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'Custom',
+         'Custom',
+         None,
+         None,
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         None,
+         'Custom',
+         None,
+         None,
+         None,
+         None,
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         None,
+         None,
+         None,
+         None,
+         'MissingRequiredSignature',
+         None,
+         'Custom',
+         None,
+         None,
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom']
+    ), pa
+    assert (
+        [c["error_code"] for c in pa["cases"]] ==
+        [31,
+         None,
+         None,
+         None,
+         None,
+         None,
+         4,
+         12,
+         None,
+         None,
+         67,
+         31,
+         67,
+         67,
+         67,
+         None,
+         67,
+         None,
+         None,
+         None,
+         None,
+         None,
+         4,
+         None,
+         None,
+         None,
+         None,
+         None,
+         None,
+         None,
+         4,
+         None,
+         None,
+         15,
+         15,
+         67,
+         67,
+         67]
+    ), pa
+    assert (
+        [c["signers"] for c in pa["cases"]] ==
+        [['holder'],
+         ['holder'],
+         ['member_a'],
+         ['member_a'],
+         ['member_a', 'mallory'],
+         ['member_a'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_b', 'member_c'],
+         ['holder'],
+         ['holder'],
+         ['mint_key'],
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['delegate'],
+         ['holder'],
+         ['freeze_key'],
+         ['freeze_key'],
+         ['holder'],
+         ['member_b'],
+         ['member_b', 'member_c'],
+         ['member_b', 'member_c'],
+         ['member_a', 'member_c'],
+         ['holder'],
+         ['mint_key'],
+         ['holder'],
+         ['member_a'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_c'],
+         ['new_pause_key'],
+         ['new_pause_key'],
+         ['new_pause_key'],
+         ['new_pause_key'],
+         ['holder'],
+         ['mint_key'],
+         ['holder']]
+    ), pa
+    assert all(
+        c["state_match"] and c["lamports_match"]
+        for c in pa["cases"]
+    ), pa
+    assert all(
+        c["unchanged"] for c in pa["cases"]
+        if not c["actual_ok"]
+    ), pa
+
+
 SECTION_CHECKS = {
     "lifecycle": check_lifecycle,
     "memo": check_memo,
@@ -6172,6 +6430,8 @@ SECTION_CHECKS = {
         check_token_multisig_clear_freeze_close,
     "token_2022_multisig_clear_freeze_close":
         check_token_2022_multisig_clear_freeze_close,
+    "token_2022_multisig_pausable":
+        check_token_2022_multisig_pausable,
     "address_lookup_table": check_address_lookup_table,
     "address_lookup_table_close_cap": check_address_lookup_table_close_cap,
     "v0_lookup_table": check_v0_lookup_table,

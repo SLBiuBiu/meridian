@@ -9359,6 +9359,316 @@ class TransactionShapeTest(unittest.TestCase):
             {**leg, "bytes_match": {"mint": False}},
             program_id))
 
+    def _multisig_pausable_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "mint_key",
+                 "freeze_key", "delegate", "new_pause_key",
+                 "multisig", "mint", "src", "dst", "spare")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=201)}
+
+    def test_multisig_pausable_shapes(self):
+        addresses = self._multisig_pausable_addresses()
+        cases = test_validator.multisig_pausable_cases(
+            addresses)
+        self.assertEqual(len(cases), 38)
+        self.assertEqual(
+            sum(ok for _l, _ix, ok, _r, _s, _m in cases),
+            16)
+        # Every instruction targets Token-2022.
+        self.assertTrue(all(
+            ix[0] == chain.b58decode(
+                behavior.TOKEN_2022_PROGRAM_ID)
+            for _l, ix, _ok, _r, _s, _m in cases))
+        # Refusals leave the model untouched.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        # The mint pauses at case 8, resumes at 23,
+        # pauses again under the rotated key at 31, and
+        # ends paused with the authority cleared at 32.
+        self.assertEqual(
+            [cases[i][5]["paused"]
+             for i in (0, 8, 22, 23, 30, 31, 37)],
+            [False, True, True, False, False, True, True])
+        self.assertEqual(
+            [cases[i][5]["pause_authority"]
+             for i in (0, 28, 29, 31, 32, 37)],
+            ["multisig", "multisig", "new_pause_key",
+             "new_pause_key", None, None])
+        final = cases[-1][5]
+        self.assertEqual(final["supply"], 583464)
+        self.assertEqual(final["src_amount"], 359997)
+        self.assertEqual(final["dst_amount"], 223467)
+        self.assertEqual(final["dst_state"], 1)
+        self.assertIsNone(final["delegate"])
+        self.assertEqual(final["delegated_amount"], 0)
+        self.assertTrue(final["spare_closed"])
+        # Pause is [44, 1], Resume [44, 2], the unknown
+        # sub-discriminant [44, 3], and rotating or
+        # clearing the pause authority is SetAuthority
+        # type 16.
+        for index in (2, 8, 9, 30, 31):
+            self.assertEqual(cases[index][1][2],
+                             bytes([44, 1]))
+        for index in (21, 23, 24, 33):
+            self.assertEqual(cases[index][1][2],
+                             bytes([44, 2]))
+        self.assertEqual(cases[7][1][2], bytes([44, 3]))
+        self.assertEqual(
+            cases[29][1][2],
+            bytes([6, 16, 1]) + addresses["new_pause_key"])
+        self.assertEqual(cases[32][1][2], bytes([6, 16, 0]))
+        self.assertEqual(
+            cases[34][1][2],
+            bytes([6, 16, 1]) + addresses["multisig"])
+        # The unsigned-multisig pause lists the
+        # multisig account itself unsigned among the
+        # signer accounts, beside one member.
+        self.assertEqual(
+            cases[5][1][1],
+            [(addresses["mint"], False, True),
+             (addresses["multisig"], False, False),
+             (addresses["multisig"], False, False),
+             (addresses["member_a"], True, False)])
+        # The new pause key pauses and clears signing
+        # as the authority with no signer accounts.
+        for index in (31, 32):
+            self.assertEqual(
+                cases[index][1][1][1],
+                (addresses["new_pause_key"], True, False))
+            self.assertEqual(len(cases[index][1][1]), 2)
+
+    def test_multisig_pausable_layout(self):
+        addresses = self._multisig_pausable_addresses()
+        pubkeys = {
+            role: addresses[role] for role in (
+                "multisig", "mint", "holder", "mint_key",
+                "freeze_key", "delegate", "new_pause_key")}
+        cases = test_validator.multisig_pausable_cases(
+            addresses)
+        # Mint before the pause (case 0), paused under
+        # the multisig (8), rotated and paused under
+        # the new key (31), and cleared while paused
+        # (32): 203 bytes, zero padding from the end of
+        # the base mint to the account-type byte at
+        # 165, then the Pausable TLV (type 26, length
+        # 33), the authority slot, and the flag.
+        mint_before = test_validator.pausable_mint_bytes(
+            cases[0][5], pubkeys)
+        mint_paused = test_validator.pausable_mint_bytes(
+            cases[8][5], pubkeys)
+        mint_rotated = test_validator.pausable_mint_bytes(
+            cases[31][5], pubkeys)
+        mint_cleared = test_validator.pausable_mint_bytes(
+            cases[32][5], pubkeys)
+        for mint_bytes in (mint_before, mint_paused,
+                           mint_rotated, mint_cleared):
+            self.assertEqual(len(mint_bytes), 203)
+            self.assertEqual(mint_bytes[82:165], bytes(83))
+            self.assertEqual(mint_bytes[165], 1)
+            self.assertEqual(
+                mint_bytes[166:170],
+                struct.pack("<HH", 26, 33))
+        self.assertEqual(mint_before[170:202],
+                         addresses["multisig"])
+        self.assertEqual(mint_before[202], 0)
+        self.assertEqual(mint_paused[170:202],
+                         addresses["multisig"])
+        self.assertEqual(mint_paused[202], 1)
+        self.assertEqual(mint_rotated[170:202],
+                         addresses["new_pause_key"])
+        self.assertEqual(mint_rotated[202], 1)
+        self.assertEqual(mint_cleared[170:202], bytes(32))
+        self.assertEqual(mint_cleared[202], 1)
+        decoded_mint = behavior.decode_mint(mint_cleared)
+        self.assertEqual(
+            decoded_mint["mint_authority"],
+            chain.b58encode(addresses["mint_key"]))
+        self.assertEqual(
+            decoded_mint["freeze_authority"],
+            chain.b58encode(addresses["freeze_key"]))
+        # Accounts are 170 bytes with the zero-length
+        # PausableAccount TLV (type 27) after the
+        # account-type byte; the delegate slot fills
+        # while approved (case 15) and zeroes on revoke
+        # (17) under Token-2022.
+        src_approved = test_validator \
+            .pausable_account_bytes(
+                addresses["mint"], addresses["holder"],
+                cases[15][5]["src_amount"], 1,
+                delegate=addresses["delegate"],
+                delegated_amount=50000)
+        src_revoked = test_validator \
+            .pausable_account_bytes(
+                addresses["mint"], addresses["holder"],
+                cases[17][5]["src_amount"], 1)
+        for account_bytes in (src_approved, src_revoked):
+            self.assertEqual(len(account_bytes), 170)
+            self.assertEqual(account_bytes[165], 2)
+            self.assertEqual(
+                account_bytes[166:170],
+                struct.pack("<HH", 27, 0))
+        decoded_src = behavior.decode_account(src_approved)
+        self.assertEqual(
+            decoded_src["delegate"],
+            chain.b58encode(addresses["delegate"]))
+        self.assertEqual(decoded_src["delegated_amount"],
+                         50000)
+        self.assertIsNone(
+            behavior.decode_account(src_revoked)["delegate"])
+        # InitializePausable is [44, 0] plus the
+        # authority on the mint alone.
+        init = test_validator \
+            .initialize_pausable_instruction(
+                addresses["mint"], addresses["multisig"])
+        self.assertEqual(
+            init[1], [(addresses["mint"], False, True)])
+        self.assertEqual(
+            init[2], bytes([44, 0]) + addresses["multisig"])
+
+    def _multisig_pausable_leg(self):
+        cases = test_validator.multisig_pausable_cases(
+            self._multisig_pausable_addresses())
+        missing = "MissingRequiredSignature"
+        kinds = (
+            ["Custom", None] + [missing] * 4
+            + ["Custom", "Custom", None, None]
+            + ["Custom"] * 5 + [None, "Custom"]
+            + [None] * 4 + [missing, "Custom"]
+            + [None] * 5 + [missing, None, "Custom"]
+            + [None, None] + ["Custom"] * 5)
+        codes = (
+            [31, None] + [None] * 4 + [4, 12, None, None]
+            + [67, 31, 67, 67, 67, None, 67]
+            + [None] * 4 + [None, 4] + [None] * 5
+            + [None, None, 4, None, None]
+            + [15, 15, 67, 67, 67])
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": 2, "multisig_n": 3,
+            "members": members,
+            "multisig_account": "multisig",
+            "mint": "mint", "mint_len": 203,
+            "account_len": 170,
+            "src": "src", "dst": "dst", "spare": "spare",
+            "src_owner": "holder", "dst_owner": "holder",
+            "holder_account": "holder",
+            "mint_authority_account": "mint-key",
+            "freeze_authority_account": "freeze-key",
+            "pause_authority_before": "multisig",
+            "pause_authority_rotated_to": "new-pause-key",
+            "pause_authority_after": None,
+            "paused_after": True,
+            "mint_paused_error_code": 67,
+            "mint_required_error_code": 31,
+            "refusal_amount": 111111,
+            "transfer_amount": 123457,
+            "approved_amount": 50000,
+            "after_resume_transfer_amount": 100003,
+            "mint_amount": 40000,
+            "burn_amount": 456543,
+            "src_amount_before": 1000000,
+            "dst_amount_before": 7,
+            "supply_after": 583464,
+            "src_amount_after": 359997,
+            "dst_amount_after": 223467,
+            "dst_state_after": 1,
+            "spare_closed": True,
+            "spare_lamports_before_close": 2039280,
+            "holder_lamports_before": 0,
+            "holder_lamports_after": 2039280,
+            "holder_lamports_delta": 2039280,
+            "mint_tail_hex":
+                "011a002100" + "00" * 32 + "01",
+            "src_tail_hex": "021b000000",
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind, "error_code": code,
+                 "signers": list(signers),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "model": model}
+                for (label, _ix, ok, _r, signers, model),
+                kind, code in zip(
+                    cases, kinds, codes, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(6)},
+            "multisig_decoded": {
+                "m": 2, "n": 3, "initialized": True,
+                "members": members},
+            "mint_decoded": {
+                "supply": 583464, "decimals": 6,
+                "mint_authority": "mint-key",
+                "freeze_authority": "freeze-key"},
+            "src_decoded": {
+                "amount": 359997, "owner": "holder",
+                "state": 1, "close_authority": None},
+            "dst_decoded": {
+                "amount": 223467, "owner": "holder",
+                "state": 1, "close_authority": None}}
+
+    def test_multisig_pausable_gate(self):
+        gate = test_validator._multisig_pausable_leg_ok
+        leg = self._multisig_pausable_leg()
+        self.assertTrue(gate(leg))
+        self.assertFalse(gate(
+            {**leg, "paused_after": False}))
+        self.assertFalse(gate(
+            {**leg, "pause_authority_after": "multisig"}))
+        self.assertFalse(gate(
+            {**leg, "supply_after": 583465}))
+        self.assertFalse(gate(
+            {**leg, "mint_paused_error_code": 31}))
+        self.assertFalse(gate(
+            {**leg, "mint_len": 120}))
+        self.assertFalse(gate(
+            {**leg, "spare_closed": False}))
+
+    def test_multisig_pausable_mutations(self):
+        gate = test_validator._multisig_pausable_leg_ok
+        leg = self._multisig_pausable_leg()
+        # A pause or resume succeeding below threshold
+        # or by the wrong authority, movement succeeding
+        # while paused or after the clear, resuming or
+        # rotating after the clear, or the plain
+        # transfer succeeding each fails.
+        for index in (0, 2, 6, 10, 12, 16, 21, 30, 33,
+                      34, 35):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None,
+                     "error_code": None}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ))
+        # The paused refusal reading as the
+        # missing-mint refusal (wrong code), a refusal
+        # that moved state, or a cleared authority slot
+        # keeping the old key in the tail each fail.
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "error_code": 31}
+                if i == 10 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 10 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+        self.assertFalse(gate(
+            {**leg, "mint_tail_hex":
+                "011a002100" + "11" * 32 + "01"}))
+
     def _multisig_memo_cpi_guard_addresses(self):
         roles = ("member_a", "member_b", "member_c",
                  "mallory", "holder", "delegate",
