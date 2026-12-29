@@ -1166,6 +1166,48 @@ refusal leaves every watched account's bytes and
 lamports unchanged, exact modeled bytes after every
 case. Other extensions are not exercised.
 
+Then the Token-2022 pausable + default-state combo
+leg: the pausable leg's mint carried Pausable alone
+with a plain freeze authority and the memo +
+default-state leg's DefaultAccountState alone with
+no pause, so this leg combines them on a 208-byte
+mint (DefaultAccountState type 6 initialized frozen,
+then Pausable type 26) with one 2-of-3 multisig as
+both freeze authority -- the authority
+UpdateDefaultAccountState validates against -- and
+pause authority, and 170-byte accounts starting
+frozen by default. Paused against frozen splits by
+direction: transfer in and delegate transfer in are
+Custom 67 (MintPaused) ahead of the frozen
+destination, while transfer out, MintTo in, and a
+checked burn from the frozen destination are Custom
+17 (AccountFrozen) ahead of the pause, the plain
+form is still Custom 31, and approve and revoke on
+the frozen destination refuse Custom 17. Thawing
+and re-freezing while paused land at threshold
+without unpausing, UpdateDefaultAccountState both
+ways while paused lands at threshold (the late
+account created while paused starts initialized and
+still cannot move), and resuming with frozen
+accounts present does not thaw. Clearing the freeze
+authority while paused and frozen strands thaw,
+freeze, and re-setting it as Custom 16
+(MintCannotFreeze) and UpdateDefaultAccountState as
+Custom 29 (NoAuthorityExists); clearing the pause
+authority while paused with frozen accounts present
+then double-strands the mint -- resume and rotating
+back are Custom 15 and movement refuses with the
+same split, but approve, revoke, and closing the
+empty live late account and the empty frozen spare
+still land. Pause, UpdateDefaultAccountState, and
+both clears refuse the threshold shapes and a wrong
+authority account before landing. Every refusal
+leaves every watched account's bytes and lamports
+unchanged, exact modeled bytes after every case.
+Rotating either authority to a new holder, ATAs, a
+delegate burn, MintToChecked, and other extensions
+are not exercised.
+
 Then the Token-2022 CPI-guard outgoing CPI leg: the
 memo/CPI-guard and freeze/close legs left outgoing CPI
 blocking unexercised because no pinned program CPIs a
@@ -2202,6 +2244,7 @@ LEG_NAMES = (
     "token_2022_multisig_pausable_transfer_fee",
     "token_2022_multisig_memo_default_state",
     "token_2022_multisig_pausable_authority",
+    "token_2022_multisig_pausable_default_state",
     "token_2022_multisig_cpi_guard_helper",
     "token_2022_multisig_cpi_guard_ops",
     "token_2022_multisig_scaled_ui_amount",
@@ -2315,6 +2358,8 @@ LEG_RESULT_VARS = {
         "multisig_memo_default_state",
     "token_2022_multisig_pausable_authority":
         "multisig_pausable_authority",
+    "token_2022_multisig_pausable_default_state":
+        "multisig_pausable_default_state",
     "token_2022_multisig_cpi_guard_helper":
         "multisig_cpi_guard_helper",
     "token_2022_multisig_cpi_guard_ops":
@@ -25422,6 +25467,1075 @@ def _multisig_pausable_authority_leg(url, payer):
     return leg
 
 
+# --- pinned Token-2022 pausable + default-state leg --------------
+# The pausable leg's mint carried Pausable alone with a
+# plain freeze authority, the memo + default-state
+# leg's mint DefaultAccountState alone with no pause,
+# and the pausable-authority leg rotated and cleared
+# the pause authority on live accounts, so the pairing
+# left unrun is paused against frozen: which refusal
+# wins per operation, and what strands when each
+# authority is cleared over the other state. This leg
+# combines them on one 208-byte mint carrying
+# DefaultAccountState (type 6, one-byte state,
+# initialized frozen first) then Pausable (type 26,
+# 33-byte authority-plus-flag value), both before
+# InitializeMint2, with one 2-of-3 multisig as both
+# the base mint's freeze authority -- the authority
+# UpdateDefaultAccountState validates against, as the
+# default-state legs pin -- and the Pausable
+# extension's pause authority, and a plain mint
+# authority beside it. The holder's 170-byte accounts
+# carry the zero-length PausableAccount tail (type
+# 27) and start frozen by default, empty; the late
+# account is created in its case, while paused, after
+# the default updates. The sequence funds the source
+# after a threshold thaw, pins the frozen refusals
+# unpaused, pauses at threshold over a funded frozen
+# destination, and pins transfer in, transfer out,
+# plain transfer, MintTo in, MintTo to a live account,
+# burns from frozen and live accounts, and a delegate
+# transfer against both states at once -- the paused
+# refusal wins into a frozen destination (Custom 67,
+# delegate transfer included) and the frozen refusal
+# wins out of a frozen source, into MintTo, and out
+# of a burn (Custom 17), beside the plain form's
+# Custom 31 and the live-account Custom 67 controls;
+# approve and revoke on the frozen destination refuse
+# Custom 17 too, so the freeze gates delegate
+# administration the pause does not. Thawing and
+# re-freezing while paused, UpdateDefaultAccountState
+# both ways while paused, resuming and pausing again
+# with frozen accounts present, clearing the freeze
+# authority while paused and frozen (thaw, freeze,
+# UpdateDefaultAccountState, and re-setting the freeze
+# authority after it), and clearing the pause
+# authority while paused with frozen accounts present
+# (resume and rotating back after it, the movement
+# refusals double-stranded, and what administration
+# still lands: approve, revoke, and closing the empty
+# live late account and the empty frozen spare) are
+# all pinned. Pause, UpdateDefaultAccountState, and
+# both clears refuse one member, a duplicate, a
+# member plus a nonmember, and the unsigned multisig
+# beside one member (MissingRequiredSignature) and a
+# wrong authority account (Custom 4) before landing
+# at threshold. Every refusal leaves every watched
+# account's bytes and lamports unchanged, exact
+# modeled bytes after every case. Rotating either
+# authority to a new holder (as opposed to clearing
+# it), ATAs, a delegate burn, MintToChecked, and
+# other extensions are not exercised.
+PDS_MINT_LEN = 208
+PDS_ACCOUNT_LEN = 170
+PDS_SRC_AMOUNT = 1_000_000
+PDS_REFUSAL_AMOUNT = 111_111
+PDS_DELEGATE_REFUSAL_AMOUNT = 40_000
+PDS_TRANSFER_AMOUNT = 123_457
+PDS_APPROVED_AMOUNT = 400_000
+PDS_DST_APPROVED_AMOUNT = 50_000
+PDS_FROZEN_ERROR_CODE = 17
+PDS_MINT_PAUSED_CODE = 67
+PDS_MINT_REQUIRED_CODE = 31
+PDS_MINT_CANNOT_FREEZE_CODE = 16
+PDS_AUTHORITY_NOT_SUPPORTED_CODE = 15
+PDS_NO_AUTHORITY_CODE = 29
+
+
+def pausable_default_state_mint_bytes(model, pubkeys):
+    """Exact modeled bytes of the 208-byte mint. Pure.
+    The 82-byte base mint (plain mint authority, the
+    multisig freeze authority, zeroed once cleared)
+    zero-padded to 165 bytes, account type 1, then
+    the DefaultAccountState TLV (type 6, length 1,
+    the default state byte) and the Pausable TLV
+    (type 26, length 33, the pause authority pubkey
+    zeroed once cleared, and the paused flag), in
+    initialization order."""
+    freeze = model["freeze_authority"]
+    pause = model["pause_authority"]
+    return (behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": model["supply"],
+                "mint_authority": pubkeys["mint_key"],
+                "freeze_authority": (
+                    pubkeys[freeze] if freeze else None)})
+            + bytes(165 - behavior.MINT_LEN)
+            + bytes([1])
+            + struct.pack("<HH", 6, 1)
+            + bytes([model["default_state"]])
+            + struct.pack("<HH", 26, 33)
+            + (pubkeys[pause] if pause else bytes(32))
+            + bytes([1 if model["paused"] else 0]))
+
+
+def pausable_default_state_mint_decode(data):
+    """Decoded combo fields of a modeled 208-byte
+    mint, or None if the tail is not account type 1
+    then the one-byte type-6 TLV and the 33-byte
+    type-26 TLV. Pure. The pause authority decodes
+    as a raw pubkey, None once cleared to the
+    all-zero OptionalNonZeroPubkey."""
+    if not data or len(data) != PDS_MINT_LEN:
+        return None
+    if data[behavior.ACCOUNT_LEN] != 1:
+        return None
+    kind, size = struct.unpack_from(
+        "<HH", data, behavior.ACCOUNT_LEN + 1)
+    if (kind, size) != (6, 1):
+        return None
+    kind, size = struct.unpack_from(
+        "<HH", data, behavior.ACCOUNT_LEN + 6)
+    if (kind, size) != (26, 33):
+        return None
+    pos = behavior.ACCOUNT_LEN + 10
+    authority = data[pos:pos + 32]
+    return {
+        "default_state": data[behavior.ACCOUNT_LEN + 5],
+        "pause_authority": (None if authority == bytes(32)
+                            else authority),
+        "paused": bool(data[pos + 32]),
+    }
+
+
+def multisig_pausable_default_state_cases(addresses):
+    """(label, instructions, expect_ok, reason, signers,
+    model) rows. Pure. instructions is a tuple sent as
+    one signed transaction, because the late account
+    is created and initialized in one case. addresses
+    carries member_a..c, mallory, holder, mint_key,
+    delegate, payer, late_rent, multisig, mint, src,
+    dst, spare, and late. The multisig is already
+    initialized 2-of-3 and is both the mint's freeze
+    authority and its pause authority; mint_key is
+    the plain mint authority; the holder owns src,
+    dst, and the empty spare, all starting frozen and
+    empty under the frozen default, none with a
+    delegate, and the late account does not exist.
+    Model is the exact state after the case: supply,
+    each amount and base state, the paused flag,
+    which role holds the pause and freeze authorities
+    (None once cleared), the mint's default state,
+    the source and destination delegate roles and
+    delegated amounts, and whether the late account
+    exists and whether the spare and late accounts
+    are closed. Each refusal differs from a
+    succeeding instruction in one respect --
+    threshold, repetition, signer set, the unsigned
+    multisig listed as a signer account, a wrong or
+    cleared authority, the plain transfer form, the
+    account being frozen, or the mint being paused."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig = addresses["multisig"]
+    mint, src, dst = (addresses["mint"], addresses["src"],
+                      addresses["dst"])
+    spare, late = addresses["spare"], addresses["late"]
+    mallory = addresses["mallory"]
+    holder = addresses["holder"]
+    mint_key = addresses["mint_key"]
+    delegate = addresses["delegate"]
+    payer = addresses["payer"]
+    token_2022 = behavior.TOKEN_2022_PROGRAM_ID
+    token_key = chain.b58decode(token_2022)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+    frozen = ACCOUNT_STATE_FROZEN
+    live = ACCOUNT_STATE_INITIALIZED
+    model = {
+        "supply": 0,
+        "src_amount": 0, "src_state": frozen,
+        "dst_amount": 0, "dst_state": frozen,
+        "spare_state": frozen, "spare_closed": False,
+        "late_exists": False, "late_amount": 0,
+        "late_state": live, "late_closed": False,
+        "paused": False,
+        "pause_authority": "multisig",
+        "freeze_authority": "multisig",
+        "default_state": frozen,
+        "src_delegate": None, "src_delegated_amount": 0,
+        "dst_delegate": None, "dst_delegated_amount": 0}
+    rows = []
+
+    def add(label, instruction, expect_ok, reason, signers,
+            **updates):
+        nonlocal model
+        model = {**model, **updates}
+        rows.append((label, instruction, expect_ok, reason,
+                     signers, model))
+
+    def pause(authority, signer_accounts, **kwargs):
+        return (pausable_toggle_instruction(
+            mint, authority, signer_accounts, **kwargs),)
+
+    def resume(authority, signer_accounts, **kwargs):
+        return (pausable_toggle_instruction(
+            mint, authority, signer_accounts, pause=False,
+            **kwargs),)
+
+    def freeze(account, signer_accounts, thaw=False,
+               authority=None, **kwargs):
+        return (multisig_freeze_instruction(
+            account, mint,
+            multisig if authority is None else authority,
+            signer_accounts, token_2022, thaw=thaw,
+            **kwargs),)
+
+    def update_default(state, authority, signer_accounts,
+                       **kwargs):
+        return (update_default_account_state_instruction(
+            mint, authority, signer_accounts, state,
+            **kwargs),)
+
+    def set_authority(authority_type, new_authority,
+                      authority, signer_accounts):
+        return (multisig_set_authority_instruction(
+            mint, authority, signer_accounts,
+            authority_type, new_authority, token_2022),)
+
+    def transfer(source, dest, amount):
+        return (multisig_transfer_instruction(
+            source, mint, dest, holder, [(holder, True)],
+            amount, token_2022),)
+
+    def plain_transfer(source, dest, amount):
+        return (multisig_plain_transfer_instruction(
+            source, dest, holder, [(holder, True)],
+            amount, token_2022),)
+
+    def delegate_transfer(source, dest, amount):
+        return ((token_key,
+                 [(source, False, True),
+                  (mint, False, False),
+                  (dest, False, True),
+                  (delegate, True, False)],
+                 bytes([12]) + struct.pack("<Q", amount)
+                 + bytes([behavior.DECIMALS])),)
+
+    def mint_to(dest, amount):
+        return (multisig_mint_instruction(
+            mint, dest, mint_key, [], amount, token_2022,
+            authority_signer=True),)
+
+    def burn(account, amount, checked=False):
+        return (multisig_burn_instruction(
+            account, mint, holder, [], amount, token_2022,
+            authority_signer=True, checked=checked),)
+
+    def approve(account, amount):
+        return (multisig_approve_instruction(
+            account, delegate, holder, amount,
+            token_2022),)
+
+    def revoke(account):
+        return (multisig_revoke_instruction(
+            account, holder, token_2022),)
+
+    def close(account):
+        return (multisig_close_instruction(
+            account, holder, holder, [], token_2022,
+            authority_signer=True),)
+
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    unsigned = ("the unsigned multisig account listed "
+                "beside one member is not its own member "
+                "and does not count toward the threshold")
+    refusal = PDS_REFUSAL_AMOUNT
+    delegate_refusal = PDS_DELEGATE_REFUSAL_AMOUNT
+    # Accounts start frozen by default on the pausable
+    # mint: minting to the frozen source refuses until
+    # the multisig thaws it at threshold.
+    add("mint-to-frozen-src", mint_to(src, PDS_SRC_AMOUNT),
+        False, "the source account starts frozen by "
+               "default, so it cannot be minted to",
+        ("mint_key",))
+    add("thaw-src-two-members",
+        freeze(src, [(a, True), (b, True)], thaw=True),
+        True, None, ("member_a", "member_b"),
+        src_state=live)
+    add("mint-to-thawed-src", mint_to(src, PDS_SRC_AMOUNT),
+        True, None, ("mint_key",),
+        supply=PDS_SRC_AMOUNT, src_amount=PDS_SRC_AMOUNT)
+    # Into the still-frozen destination, unpaused:
+    # checked transfer, MintTo, and a delegate
+    # transfer all refuse frozen.
+    add("transfer-into-frozen-dst",
+        transfer(src, dst, refusal),
+        False, "the destination starts frozen by "
+               "default, so its balance cannot change",
+        ("holder",))
+    add("mint-to-frozen-dst", mint_to(dst, refusal),
+        False, "the destination is frozen, so it "
+               "cannot be minted to", ("mint_key",))
+    add("approve-delegate-src",
+        approve(src, PDS_APPROVED_AMOUNT),
+        True, None, ("holder",),
+        src_delegate="delegate",
+        src_delegated_amount=PDS_APPROVED_AMOUNT)
+    add("delegate-transfer-into-frozen-dst",
+        delegate_transfer(src, dst, delegate_refusal),
+        False, "the destination is frozen; the "
+               "delegate's authority does not thaw it",
+        ("delegate",))
+    # Thaw the destination, fund it, re-freeze it: out
+    # of the funded frozen destination unpaused, a
+    # transfer, a burn, approve, a delegate transfer,
+    # and revoke all refuse frozen.
+    add("thaw-dst-two-members",
+        freeze(dst, [(b, True), (c, True)], thaw=True),
+        True, None, ("member_b", "member_c"),
+        dst_state=live)
+    add("transfer-checked-before-pause",
+        transfer(src, dst, PDS_TRANSFER_AMOUNT),
+        True, None, ("holder",),
+        src_amount=PDS_SRC_AMOUNT - PDS_TRANSFER_AMOUNT,
+        dst_amount=PDS_TRANSFER_AMOUNT)
+    add("freeze-dst-two-members",
+        freeze(dst, [(a, True), (c, True)]),
+        True, None, ("member_a", "member_c"),
+        dst_state=frozen)
+    add("transfer-out-of-frozen-dst",
+        transfer(dst, src, refusal),
+        False, "the source account is frozen",
+        ("holder",))
+    add("burn-from-frozen-dst", burn(dst, refusal),
+        False, "the account is frozen, so its balance "
+               "cannot burn", ("holder",))
+    add("approve-delegate-on-frozen-dst",
+        approve(dst, PDS_DST_APPROVED_AMOUNT),
+        False, "the account is frozen, so no delegate "
+               "can be approved on it", ("holder",))
+    add("delegate-transfer-out-of-frozen-dst",
+        delegate_transfer(dst, src, delegate_refusal),
+        False, "the source account is frozen; the "
+               "delegate's authority does not thaw it",
+        ("delegate",))
+    add("revoke-delegate-dst-while-frozen", revoke(dst),
+        False, "the account is frozen, so its delegate "
+               "cannot be revoked either", ("holder",))
+    # Pausing over the funded frozen destination
+    # takes the threshold and the right authority
+    # account, then lands.
+    add("pause-one-member", pause(multisig, [(a, True)]),
+        False, threshold, ("member_a",))
+    add("pause-duplicate-member",
+        pause(multisig, [(a, True), (a, True)]),
+        False, duplicate, ("member_a",))
+    add("pause-member-and-nonmember",
+        pause(multisig, [(a, True), (mallory, True)]),
+        False, nonmember, ("member_a", "mallory"))
+    add("pause-unsigned-multisig-beside-one-member",
+        pause(multisig, [(multisig, False), (a, True)]),
+        False, unsigned, ("member_a",))
+    add("pause-wrong-authority",
+        pause(holder, [(a, True), (b, True)]),
+        False, "the authority account is not the "
+               "mint's pause authority",
+        ("member_a", "member_b"))
+    add("pause-two-members",
+        pause(multisig, [(a, True), (b, True)]),
+        True, None, ("member_a", "member_b"),
+        paused=True)
+    # Paused against frozen, per operation, with the
+    # live-account controls beside them: transfer in
+    # and the delegate transfer in refuse paused
+    # (Custom 67) ahead of the frozen destination,
+    # transfer out, MintTo in, and the checked burn
+    # from the frozen destination refuse frozen
+    # (Custom 17) ahead of the pause, and the plain
+    # form still refuses for want of the mint account
+    # (Custom 31).
+    add("transfer-into-frozen-dst-while-paused",
+        transfer(src, dst, refusal),
+        False, "the destination is frozen and the "
+               "mint is paused", ("holder",))
+    add("transfer-out-of-frozen-dst-while-paused",
+        transfer(dst, src, refusal),
+        False, "the source is frozen and the mint "
+               "is paused", ("holder",))
+    add("transfer-plain-into-frozen-dst-while-paused",
+        plain_transfer(src, dst, refusal),
+        False, "the plain form carries no mint "
+               "account to read the paused flag from, "
+               "so the missing-mint refusal comes "
+               "first", ("holder",))
+    add("mint-to-frozen-dst-while-paused",
+        mint_to(dst, refusal),
+        False, "the destination is frozen and the "
+               "mint is paused", ("mint_key",))
+    add("mint-to-live-src-while-paused",
+        mint_to(src, refusal),
+        False, "the mint is paused; minting is "
+               "refused", ("mint_key",))
+    add("burn-checked-from-frozen-dst-while-paused",
+        burn(dst, refusal, checked=True),
+        False, "the account is frozen and the mint "
+               "is paused", ("holder",))
+    add("burn-from-live-src-while-paused",
+        burn(src, refusal),
+        False, "the mint is paused; burning is "
+               "refused", ("holder",))
+    add("delegate-transfer-into-frozen-dst-while-paused",
+        delegate_transfer(src, dst, delegate_refusal),
+        False, "the destination is frozen and the "
+               "mint is paused", ("delegate",))
+    # Thawing and re-freezing while paused take the
+    # freeze threshold; the thaw does not unpause.
+    add("thaw-dst-one-member-while-paused",
+        freeze(dst, [(b, True)], thaw=True),
+        False, threshold, ("member_b",))
+    add("thaw-dst-two-members-while-paused",
+        freeze(dst, [(b, True), (c, True)], thaw=True),
+        True, None, ("member_b", "member_c"),
+        dst_state=live)
+    add("transfer-into-thawed-dst-while-paused",
+        transfer(src, dst, refusal),
+        False, "the destination thawed but the mint "
+               "is still paused", ("holder",))
+    add("freeze-dst-two-members-while-paused",
+        freeze(dst, [(a, True), (c, True)]),
+        True, None, ("member_a", "member_c"),
+        dst_state=frozen)
+    # Updating the default while paused takes the
+    # freeze threshold and the right authority
+    # account, then lands both ways; the late account
+    # created while paused starts initialized under
+    # the updated default and still cannot move.
+    add("update-default-state-one-member-while-paused",
+        update_default(live, multisig, [(a, True)]),
+        False, threshold, ("member_a",))
+    add("update-default-state-duplicate-member-while-paused",
+        update_default(live, multisig,
+                       [(a, True), (a, True)]),
+        False, duplicate, ("member_a",))
+    add("update-default-state-member-and-nonmember-while-paused",
+        update_default(live, multisig,
+                       [(a, True), (mallory, True)]),
+        False, nonmember, ("member_a", "mallory"))
+    add("update-default-state-unsigned-multisig-beside-one-member-while-paused",
+        update_default(live, multisig,
+                       [(multisig, False), (a, True)]),
+        False, unsigned, ("member_a",))
+    add("update-default-state-wrong-authority-while-paused",
+        update_default(live, mallory, [],
+                       authority_signer=True),
+        False, "the signer is not the freeze "
+               "authority", ("mallory",))
+    add("update-default-state-two-members-while-paused",
+        update_default(live, multisig,
+                       [(b, True), (c, True)]),
+        True, None, ("member_b", "member_c"),
+        default_state=live)
+    add("create-late-account-while-paused",
+        ((system_key,
+          [(payer, True, True), (late, True, True)],
+          struct.pack("<IQQ", 0, addresses["late_rent"],
+                      PDS_ACCOUNT_LEN) + token_key),
+         initialize_account3_instruction(
+             late, mint, holder, token_2022)),
+        True, None, ("late",), late_exists=True)
+    add("transfer-into-late-while-paused",
+        transfer(src, late, refusal),
+        False, "the late account started initialized "
+               "but the mint is paused", ("holder",))
+    add("mint-to-late-while-paused", mint_to(late, refusal),
+        False, "the mint is paused; minting is "
+               "refused", ("mint_key",))
+    add("update-default-state-back-to-frozen-while-paused",
+        update_default(frozen, multisig,
+                       [(a, True), (c, True)]),
+        True, None, ("member_a", "member_c"),
+        default_state=frozen)
+    # Resuming with frozen accounts present takes the
+    # pause threshold; resume does not thaw, and
+    # pausing again lands.
+    add("resume-one-member", resume(multisig, [(b, True)]),
+        False, threshold, ("member_b",))
+    add("resume-wrong-authority",
+        resume(holder, [(b, True), (c, True)]),
+        False, "the authority account is not the "
+               "mint's pause authority",
+        ("member_b", "member_c"))
+    add("resume-two-members",
+        resume(multisig, [(b, True), (c, True)]),
+        True, None, ("member_b", "member_c"),
+        paused=False)
+    add("transfer-into-frozen-dst-after-resume",
+        transfer(src, dst, refusal),
+        False, "the mint resumed but the destination "
+               "is still frozen", ("holder",))
+    add("pause-after-resume-two-members",
+        pause(multisig, [(a, True), (c, True)]),
+        True, None, ("member_a", "member_c"),
+        paused=True)
+    # Clearing the freeze authority (SetAuthority
+    # type 1) while paused with the destination and
+    # spare frozen takes the same battery, then lands
+    # above threshold; thaw, freeze, updating the
+    # default, and re-setting the authority after it
+    # are the stranded side.
+    add("clear-freeze-one-member-while-paused",
+        set_authority(1, None, multisig, [(a, True)]),
+        False, threshold, ("member_a",))
+    add("clear-freeze-duplicate-member-while-paused",
+        set_authority(1, None, multisig,
+                      [(a, True), (a, True)]),
+        False, duplicate, ("member_a",))
+    add("clear-freeze-member-and-nonmember-while-paused",
+        set_authority(1, None, multisig,
+                      [(a, True), (mallory, True)]),
+        False, nonmember, ("member_a", "mallory"))
+    add("clear-freeze-unsigned-multisig-beside-one-member-while-paused",
+        set_authority(1, None, multisig,
+                      [(multisig, False), (a, True)]),
+        False, unsigned, ("member_a",))
+    add("clear-freeze-wrong-authority-while-paused",
+        set_authority(1, None, holder,
+                      [(a, True), (b, True)]),
+        False, "the authority account is not the "
+               "mint's freeze authority",
+        ("member_a", "member_b"))
+    add("clear-freeze-three-members-while-paused",
+        set_authority(1, None, multisig,
+                      [(a, True), (b, True), (c, True)]),
+        True, None,
+        ("member_a", "member_b", "member_c"),
+        freeze_authority=None)
+    add("thaw-dst-after-freeze-clear-while-paused",
+        freeze(dst, [(a, True), (b, True)], thaw=True),
+        False, "the freeze authority was cleared; the "
+               "frozen destination cannot be thawed",
+        ("member_a", "member_b"))
+    add("freeze-src-after-freeze-clear-while-paused",
+        freeze(src, [(a, True), (c, True)]),
+        False, "the freeze authority was cleared; the "
+               "account cannot be frozen",
+        ("member_a", "member_c"))
+    add("update-default-state-after-freeze-clear-while-paused",
+        update_default(live, multisig,
+                       [(b, True), (c, True)]),
+        False, "the freeze authority was cleared; "
+               "the default state cannot update",
+        ("member_b", "member_c"))
+    add("set-freeze-authority-after-clear-while-paused",
+        set_authority(1, holder, multisig,
+                      [(a, True), (b, True)]),
+        False, "a cleared freeze authority cannot be "
+               "set again", ("member_a", "member_b"))
+    # Clearing the pause authority (SetAuthority
+    # type 16) while paused with frozen accounts
+    # present takes the same battery, then lands: the
+    # mint is double-stranded, paused with frozen
+    # accounts and neither authority left.
+    add("clear-pause-one-member-while-paused",
+        set_authority(16, None, multisig, [(a, True)]),
+        False, threshold, ("member_a",))
+    add("clear-pause-duplicate-member-while-paused",
+        set_authority(16, None, multisig,
+                      [(a, True), (a, True)]),
+        False, duplicate, ("member_a",))
+    add("clear-pause-member-and-nonmember-while-paused",
+        set_authority(16, None, multisig,
+                      [(a, True), (mallory, True)]),
+        False, nonmember, ("member_a", "mallory"))
+    add("clear-pause-unsigned-multisig-beside-one-member-while-paused",
+        set_authority(16, None, multisig,
+                      [(multisig, False), (a, True)]),
+        False, unsigned, ("member_a",))
+    add("clear-pause-wrong-authority-while-paused",
+        set_authority(16, None, holder,
+                      [(a, True), (b, True)]),
+        False, "the authority account is not the "
+               "mint's pause authority",
+        ("member_a", "member_b"))
+    add("clear-pause-two-members-while-paused",
+        set_authority(16, None, multisig,
+                      [(a, True), (b, True)]),
+        True, None, ("member_a", "member_b"),
+        pause_authority=None)
+    add("resume-after-pause-clear",
+        resume(multisig, [(a, True), (c, True)]),
+        False, "the pause authority was cleared; no "
+               "account can resume the mint",
+        ("member_a", "member_c"))
+    add("rotate-pause-authority-after-clear",
+        set_authority(16, holder, multisig,
+                      [(b, True), (c, True)]),
+        False, "a cleared pause authority cannot be "
+               "set again", ("member_b", "member_c"))
+    # Double-stranded movement, per operation, and
+    # the administration that still lands.
+    add("transfer-into-frozen-dst-double-stranded",
+        transfer(src, dst, refusal),
+        False, "the destination is frozen and the "
+               "mint is paused with no authority "
+               "left to change either", ("holder",))
+    add("transfer-out-of-frozen-dst-double-stranded",
+        transfer(dst, src, refusal),
+        False, "the source is frozen and the mint "
+               "is paused with no authority left to "
+               "change either", ("holder",))
+    add("mint-to-frozen-dst-double-stranded",
+        mint_to(dst, refusal),
+        False, "the destination is frozen and the "
+               "mint is paused with no authority "
+               "left to change either", ("mint_key",))
+    add("burn-from-frozen-dst-double-stranded",
+        burn(dst, refusal),
+        False, "the account is frozen and the mint "
+               "is paused with no authority left to "
+               "change either", ("holder",))
+    add("delegate-transfer-into-frozen-dst-double-stranded",
+        delegate_transfer(src, dst, delegate_refusal),
+        False, "the destination is frozen and the "
+               "mint is paused with no authority "
+               "left to change either", ("delegate",))
+    add("approve-delegate-double-stranded",
+        approve(src, PDS_DST_APPROVED_AMOUNT),
+        True, None, ("holder",),
+        src_delegated_amount=PDS_DST_APPROVED_AMOUNT)
+    add("revoke-delegate-double-stranded", revoke(src),
+        True, None, ("holder",),
+        src_delegate=None, src_delegated_amount=0)
+    add("close-late-empty-double-stranded", close(late),
+        True, None, ("holder",), late_closed=True)
+    add("close-spare-frozen-empty-double-stranded",
+        close(spare),
+        True, None, ("holder",), spare_closed=True)
+    return rows
+
+
+def _multisig_pausable_default_state_leg(url, payer):
+    """Pausable + DefaultAccountState combo leg.
+
+    Setup creates the 355-byte multisig, a 208-byte
+    mint whose DefaultAccountState extension is
+    initialized frozen and whose Pausable extension
+    names the multisig as pause authority (both
+    before InitializeMint2, which names a plain mint
+    authority and the multisig freeze authority),
+    and 170-byte source, destination, and spare
+    accounts owned by a separate holder, which start
+    frozen and empty; the late account is created in
+    its case, while paused. The
+    multisig_pausable_default_state_cases sequence
+    then runs as signed transactions with the
+    validator payer as fee payer only; bytes and
+    lamports of every watched account are read back
+    after every case and compared to the exact
+    modeled state, refusals included, the late and
+    spare rents landing in the holder account when
+    they close double-stranded. Genesis preload of
+    the pinned Token-2022 bytes, as in the other
+    legs; not an audit."""
+    token_key = chain.b58decode(
+        behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-pausable-default-state-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    mint_key = throwaway("mint-key")
+    delegate = throwaway("delegate")
+    account_kps = {
+        role: throwaway(role)
+        for role in ("multisig", "mint", "src", "dst",
+                     "spare", "late")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": PDS_MINT_LEN,
+              "src": PDS_ACCOUNT_LEN,
+              "dst": PDS_ACCOUNT_LEN,
+              "spare": PDS_ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        if role == "late":
+            continue
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True),
+             (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    late_rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                     [PDS_ACCOUNT_LEN])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    spare = account_kps["spare"].pubkey
+    late = account_kps["late"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-default-account-state", [payer], [
+        initialize_default_account_state_instruction(
+            mint, ACCOUNT_STATE_FROZEN)])
+    send_step("initialize-pausable", [payer], [
+        initialize_pausable_instruction(mint, multisig)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, mint_key.pubkey,
+            multisig, behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account in (("initialize-src", src),
+                          ("initialize-dst", dst),
+                          ("initialize-spare", spare)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, holder.pubkey,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+
+    pubkeys = {"multisig": multisig, "mint": mint,
+               "holder": holder.pubkey,
+               "mint_key": mint_key.pubkey,
+               "delegate": delegate.pubkey}
+
+    def modeled_state(model):
+        holder_lamports = (
+            (late_rent if model["late_closed"] else 0)
+            + (rents["spare"] if model["spare_closed"]
+               else 0))
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": pausable_default_state_mint_bytes(
+                model, pubkeys),
+            "src": pausable_account_bytes(
+                mint, holder.pubkey, model["src_amount"],
+                model["src_state"],
+                delegate=(delegate.pubkey
+                          if model["src_delegate"]
+                          else None),
+                delegated_amount=(
+                    model["src_delegated_amount"])),
+            "dst": pausable_account_bytes(
+                mint, holder.pubkey, model["dst_amount"],
+                model["dst_state"],
+                delegate=(delegate.pubkey
+                          if model["dst_delegate"]
+                          else None),
+                delegated_amount=(
+                    model["dst_delegated_amount"])),
+            "spare": (None if model["spare_closed"] else
+                      pausable_account_bytes(
+                          mint, holder.pubkey, 0,
+                          model["spare_state"])),
+            "late": (pausable_account_bytes(
+                         mint, holder.pubkey,
+                         model["late_amount"],
+                         model["late_state"])
+                     if model["late_exists"]
+                     and not model["late_closed"]
+                     else None),
+            "holder": b"" if holder_lamports else None,
+            "mallory": None,
+        }
+
+    def modeled_lamports(model):
+        return {
+            "multisig": rents["multisig"],
+            "mint": rents["mint"],
+            "src": rents["src"],
+            "dst": rents["dst"],
+            "spare": 0 if model["spare_closed"]
+                     else rents["spare"],
+            "late": (late_rent
+                     if model["late_exists"]
+                     and not model["late_closed"] else 0),
+            "holder": (
+                (late_rent if model["late_closed"] else 0)
+                + (rents["spare"]
+                   if model["spare_closed"] else 0)),
+            "mallory": 0,
+        }
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst, "spare": spare,
+               "late": late, "holder": holder.pubkey,
+               "mallory": mallory.pubkey}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "mint_key": mint_key.pubkey,
+        "delegate": delegate.pubkey,
+        "payer": payer.pubkey, "late_rent": late_rent,
+        **{role: kp.pubkey for role, kp in
+           member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder, "mint_key": mint_key,
+                  "delegate": delegate,
+                  "late": account_kps["late"]}
+    cases = multisig_pausable_default_state_cases(addresses)
+    pre_model = cases[0][5]
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instructions, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            list(instructions))
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "instruction_count": len(instructions),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "error_code": instruction_error_code(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    decoded_mint = pausable_default_state_mint_decode(
+        final["mint"][1]) or {}
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at "
+                "its canonical id, as in the token "
+                "legs; one 2-of-3 multisig is both "
+                "the freeze authority and the pause "
+                "authority of a 208-byte mint "
+                "carrying DefaultAccountState "
+                "(type 6) initialized frozen and "
+                "Pausable (type 26), with a plain "
+                "mint authority, and the holder "
+                "owns 170-byte source, destination, "
+                "and spare accounts carrying the "
+                "zero-length PausableAccount tail "
+                "(type 27) and starting frozen by "
+                "default. Minting to the frozen "
+                "source refuses until a threshold "
+                "thaw; transfer in, MintTo in, and "
+                "a delegate transfer into the "
+                "frozen destination refuse frozen "
+                "unpaused, and transfer out and "
+                "burn from the funded frozen "
+                "destination refuse frozen, and "
+                "approve and revoke on it refuse "
+                "frozen too. "
+                "Pausing refuses one member, a "
+                "duplicate, a member plus a "
+                "nonmember, and the unsigned "
+                "multisig beside one member "
+                "(MissingRequiredSignature) and a "
+                "wrong authority account (Custom "
+                "4), then lands at threshold over "
+                "the frozen destination. Paused "
+                "against frozen is pinned per "
+                "operation -- transfer in, "
+                "transfer out, plain transfer, "
+                "MintTo in, MintTo to a live "
+                "account, checked burn from the "
+                "frozen destination, burn from "
+                "the live source, and delegate "
+                "transfer in -- the paused refusal "
+                "(Custom 67) wins into a frozen "
+                "destination, delegate included, "
+                "the frozen refusal (Custom 17) "
+                "wins out of a frozen source, into "
+                "MintTo, and out of a burn, and "
+                "the plain form is still Custom "
+                "31 -- and thawing and "
+                "re-freezing while paused land at "
+                "threshold without unpausing. "
+                "UpdateDefaultAccountState both "
+                "ways while paused refuses the "
+                "same threshold shapes and a "
+                "wrong authority, then lands at "
+                "threshold; the late account "
+                "created while paused starts "
+                "initialized under the updated "
+                "default and still cannot move. "
+                "Resuming with frozen accounts "
+                "present lands at threshold and "
+                "does not thaw; pausing again "
+                "lands. Clearing the freeze "
+                "authority while paused and "
+                "frozen refuses the same shapes, "
+                "lands above threshold, and "
+                "strands thaw, freeze, and "
+                "re-setting it as Custom 16 "
+                "(MintCannotFreeze) and "
+                "UpdateDefaultAccountState as "
+                "Custom 29 (NoAuthorityExists). "
+                "Clearing the "
+                "pause authority while paused "
+                "with frozen accounts present "
+                "refuses the same shapes, lands "
+                "at threshold, and double-strands "
+                "the mint: resume and rotating "
+                "back refuse, movement refuses "
+                "per operation, and approve, "
+                "revoke, and closing the empty "
+                "live late account and the empty "
+                "frozen spare still land. The fee "
+                "payer is a separate key and "
+                "signs no case as a member. "
+                "Rotating either authority to a "
+                "new holder, ATAs, a delegate "
+                "burn, MintToChecked, and other "
+                "extensions are not exercised; "
+                "not an audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "mint_len": PDS_MINT_LEN,
+        "account_len": PDS_ACCOUNT_LEN,
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "spare": chain.b58encode(spare),
+        "late": chain.b58encode(late),
+        "src_owner": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "spare_owner": chain.b58encode(holder.pubkey),
+        "late_owner": chain.b58encode(holder.pubkey),
+        "holder_account": chain.b58encode(holder.pubkey),
+        "mint_authority_account":
+            chain.b58encode(mint_key.pubkey),
+        "freeze_authority_before": chain.b58encode(multisig),
+        "freeze_authority_after": None,
+        "pause_authority_before": chain.b58encode(multisig),
+        "pause_authority_after": None,
+        "paused_after": final_model["paused"],
+        "default_state_before": ACCOUNT_STATE_FROZEN,
+        "default_state_after": final_model["default_state"],
+        "default_state_decoded":
+            decoded_mint.get("default_state"),
+        "paused_decoded": decoded_mint.get("paused"),
+        "pause_authority_decoded":
+            decoded_mint.get("pause_authority"),
+        "src_state_after": final_model["src_state"],
+        "dst_state_after": final_model["dst_state"],
+        "spare_state_before_close":
+            final_model["spare_state"],
+        "late_state_before_close":
+            final_model["late_state"],
+        "frozen_error_code": PDS_FROZEN_ERROR_CODE,
+        "mint_paused_error_code": PDS_MINT_PAUSED_CODE,
+        "mint_required_error_code": PDS_MINT_REQUIRED_CODE,
+        "mint_cannot_freeze_error_code":
+            PDS_MINT_CANNOT_FREEZE_CODE,
+        "authority_not_supported_error_code":
+            PDS_AUTHORITY_NOT_SUPPORTED_CODE,
+        "no_authority_error_code": PDS_NO_AUTHORITY_CODE,
+        "refusal_amount": PDS_REFUSAL_AMOUNT,
+        "delegate_refusal_amount":
+            PDS_DELEGATE_REFUSAL_AMOUNT,
+        "transfer_amount": PDS_TRANSFER_AMOUNT,
+        "approved_amount": PDS_APPROVED_AMOUNT,
+        "dst_approved_amount": PDS_DST_APPROVED_AMOUNT,
+        "src_amount_before": PDS_SRC_AMOUNT,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "late_amount_after": final_model["late_amount"],
+        "spare_closed": final["spare"] == (0, None),
+        "late_closed": final["late"] == (0, None),
+        "spare_lamports_before_close": rents["spare"],
+        "late_lamports_before_close": late_rent,
+        "holder_lamports_before": 0,
+        "holder_lamports_after": final["holder"][0],
+        "holder_lamports_delta": final["holder"][0],
+        "mint_tail_hex": (final["mint"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "src_tail_hex": (final["src"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "dst_tail_hex": (final["dst"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(
+            final["mint"][1]),
+        "src_decoded": behavior.decode_account(
+            final["src"][1]),
+        "dst_decoded": behavior.decode_account(
+            final["dst"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values())
+        and final_model["paused"]
+        and final_model["pause_authority"] is None
+        and final_model["freeze_authority"] is None
+        and final_model["default_state"]
+            == ACCOUNT_STATE_FROZEN
+        and final_model["spare_closed"]
+        and final_model["late_closed"]
+        and leg["holder_lamports_delta"]
+            == leg["spare_lamports_before_close"]
+            + leg["late_lamports_before_close"]
+        and final_model["supply"]
+            == final_model["src_amount"]
+            + final_model["dst_amount"]
+            + final_model["late_amount"])
+    return leg
+
+
 # --- Token-2022 CPI-guard outgoing CPI leg ------------------------
 # The memo/CPI-guard and freeze/close legs left outgoing
 # CPI blocking unexercised for a harness reason: no
@@ -34126,6 +35240,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                         url, payer)
                 multisig_pausable_authority["preload"] = \
                     preload
+            if "token_2022_multisig_pausable_default_state" \
+                    in selected:
+                multisig_pausable_default_state = \
+                    _multisig_pausable_default_state_leg(
+                        url, payer)
+                multisig_pausable_default_state[
+                    "preload"] = preload
             if "token_2022_multisig_cpi_guard_helper" \
                     in selected:
                 multisig_cpi_guard_helper = \
@@ -41450,6 +42571,526 @@ def _multisig_pausable_authority_leg_ok(leg):
             ["mint_key"], ["holder"], ["holder"]])
 
 
+def _multisig_pausable_default_state_leg_ok(leg):
+    """Main-gate shape for the Pausable +
+    DefaultAccountState combo leg. Pure. One 2-of-3
+    multisig is both the freeze authority and the
+    pause authority of a 208-byte mint carrying
+    DefaultAccountState (type 6) initialized frozen
+    and Pausable (type 26), with a plain mint
+    authority; the holder owns 170-byte accounts
+    carrying the PausableAccount tail (type 27) and
+    starting frozen by default. Minting to the frozen
+    source refuses Custom 17 until a threshold thaw;
+    transfer in, MintTo in, delegate transfer in,
+    transfer out, burn, approve, and revoke against
+    the frozen destination all refuse Custom 17
+    unpaused. Pausing refuses one member, a duplicate,
+    a member plus a nonmember, and the unsigned
+    multisig beside one member
+    (MissingRequiredSignature) and a wrong authority
+    account (Custom 4), then lands at threshold.
+    Paused against frozen splits by direction:
+    transfer in and delegate transfer in are Custom
+    67 (MintPaused) ahead of the frozen destination,
+    transfer out, MintTo in, and checked burn from
+    the frozen destination are Custom 17 ahead of
+    the pause, the plain form is Custom 31, and the
+    live-account MintTo and burn controls are Custom
+    67. Thawing and re-freezing while paused land at
+    threshold without unpausing.
+    UpdateDefaultAccountState both ways while paused
+    refuses the same threshold shapes and a wrong
+    authority, then lands at threshold; the late
+    account created while paused starts initialized
+    and still refuses Custom 67 in. Resuming with
+    frozen accounts present lands and does not thaw;
+    pausing again lands. Clearing the freeze
+    authority while paused and frozen refuses the
+    same shapes, lands above threshold, and strands
+    thaw, freeze, and re-setting it as Custom 16
+    (MintCannotFreeze) and UpdateDefaultAccountState
+    as Custom 29 (NoAuthorityExists). Clearing the
+    pause authority while paused with frozen accounts
+    present refuses the same shapes and lands at
+    threshold, double-stranding the mint: resume and
+    rotating back are Custom 15, movement refuses per
+    operation with the same split, and approve,
+    revoke, and closing the empty live late account
+    and the empty frozen spare still land."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    missing = "MissingRequiredSignature"
+    final_model = (cases[-1].get("model") or {}) if cases \
+        else {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len") == PDS_MINT_LEN
+        and leg.get("account_len") == PDS_ACCOUNT_LEN
+        and leg.get("src_owner") == leg.get("holder_account")
+        and leg.get("dst_owner") == leg.get("holder_account")
+        and leg.get("spare_owner")
+            == leg.get("holder_account")
+        and leg.get("late_owner") == leg.get("holder_account")
+        and leg.get("holder_account") not in members
+        and leg.get("mint_authority_account") not in members
+        and leg.get("freeze_authority_before")
+            == leg.get("multisig_account")
+        and leg.get("freeze_authority_after") is None
+        and leg.get("pause_authority_before")
+            == leg.get("multisig_account")
+        and leg.get("pause_authority_after") is None
+        and leg.get("pause_authority_decoded") is None
+        and leg.get("paused_after") is True
+        and leg.get("paused_decoded") is True
+        and leg.get("default_state_before")
+            == ACCOUNT_STATE_FROZEN
+        and leg.get("default_state_after")
+            == ACCOUNT_STATE_FROZEN
+        and leg.get("default_state_decoded")
+            == ACCOUNT_STATE_FROZEN
+        and leg.get("src_state_after")
+            == ACCOUNT_STATE_INITIALIZED
+        and leg.get("dst_state_after")
+            == ACCOUNT_STATE_FROZEN
+        and leg.get("spare_state_before_close")
+            == ACCOUNT_STATE_FROZEN
+        and leg.get("late_state_before_close")
+            == ACCOUNT_STATE_INITIALIZED
+        and leg.get("frozen_error_code")
+            == PDS_FROZEN_ERROR_CODE
+        and leg.get("mint_paused_error_code")
+            == PDS_MINT_PAUSED_CODE
+        and leg.get("mint_required_error_code")
+            == PDS_MINT_REQUIRED_CODE
+        and leg.get("mint_cannot_freeze_error_code")
+            == PDS_MINT_CANNOT_FREEZE_CODE
+        and leg.get("authority_not_supported_error_code")
+            == PDS_AUTHORITY_NOT_SUPPORTED_CODE
+        and leg.get("no_authority_error_code")
+            == PDS_NO_AUTHORITY_CODE
+        and leg.get("refusal_amount") == PDS_REFUSAL_AMOUNT
+        and leg.get("delegate_refusal_amount")
+            == PDS_DELEGATE_REFUSAL_AMOUNT
+        and leg.get("transfer_amount") == PDS_TRANSFER_AMOUNT
+        and leg.get("approved_amount") == PDS_APPROVED_AMOUNT
+        and leg.get("dst_approved_amount")
+            == PDS_DST_APPROVED_AMOUNT
+        and leg.get("src_amount_before") == PDS_SRC_AMOUNT
+        and leg.get("supply_after") == 1000000
+        and leg.get("src_amount_after") == 876543
+        and leg.get("dst_amount_after") == 123457
+        and leg.get("late_amount_after") == 0
+        and leg.get("spare_closed") is True
+        and leg.get("late_closed") is True
+        and leg.get("holder_lamports_before") == 0
+        and leg.get("spare_lamports_before_close")
+        and leg.get("late_lamports_before_close")
+        and leg.get("holder_lamports_delta")
+            == leg.get("spare_lamports_before_close")
+            + leg.get("late_lamports_before_close")
+        and leg.get("holder_lamports_after")
+            == leg.get("holder_lamports_delta")
+        and leg.get("mint_tail_hex")
+            == "0106000100021a002100" + "00" * 32 + "01"
+        and leg.get("src_tail_hex") == "021b000000"
+        and leg.get("dst_tail_hex") == "021b000000"
+        and final_model.get("paused") is True
+        and final_model.get("pause_authority") is None
+        and final_model.get("freeze_authority") is None
+        and final_model.get("default_state")
+            == ACCOUNT_STATE_FROZEN
+        and final_model.get("spare_closed") is True
+        and final_model.get("late_closed") is True
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and [c.get("label") for c in cases] == ['mint-to-frozen-src',
+             'thaw-src-two-members',
+             'mint-to-thawed-src',
+             'transfer-into-frozen-dst',
+             'mint-to-frozen-dst',
+             'approve-delegate-src',
+             'delegate-transfer-into-frozen-dst',
+             'thaw-dst-two-members',
+             'transfer-checked-before-pause',
+             'freeze-dst-two-members',
+             'transfer-out-of-frozen-dst',
+             'burn-from-frozen-dst',
+             'approve-delegate-on-frozen-dst',
+             'delegate-transfer-out-of-frozen-dst',
+             'revoke-delegate-dst-while-frozen',
+             'pause-one-member',
+             'pause-duplicate-member',
+             'pause-member-and-nonmember',
+             'pause-unsigned-multisig-beside-one-member',
+             'pause-wrong-authority',
+             'pause-two-members',
+             'transfer-into-frozen-dst-while-paused',
+             'transfer-out-of-frozen-dst-while-paused',
+             'transfer-plain-into-frozen-dst-while-paused',
+             'mint-to-frozen-dst-while-paused',
+             'mint-to-live-src-while-paused',
+             'burn-checked-from-frozen-dst-while-paused',
+             'burn-from-live-src-while-paused',
+             'delegate-transfer-into-frozen-dst-while-paused',
+             'thaw-dst-one-member-while-paused',
+             'thaw-dst-two-members-while-paused',
+             'transfer-into-thawed-dst-while-paused',
+             'freeze-dst-two-members-while-paused',
+             'update-default-state-one-member-while-paused',
+             'update-default-state-duplicate-member-while-paused',
+             'update-default-state-member-and-nonmember-while-paused',
+             'update-default-state-unsigned-multisig-beside-one-member-while-paused',
+             'update-default-state-wrong-authority-while-paused',
+             'update-default-state-two-members-while-paused',
+             'create-late-account-while-paused',
+             'transfer-into-late-while-paused',
+             'mint-to-late-while-paused',
+             'update-default-state-back-to-frozen-while-paused',
+             'resume-one-member',
+             'resume-wrong-authority',
+             'resume-two-members',
+             'transfer-into-frozen-dst-after-resume',
+             'pause-after-resume-two-members',
+             'clear-freeze-one-member-while-paused',
+             'clear-freeze-duplicate-member-while-paused',
+             'clear-freeze-member-and-nonmember-while-paused',
+             'clear-freeze-unsigned-multisig-beside-one-member-while-paused',
+             'clear-freeze-wrong-authority-while-paused',
+             'clear-freeze-three-members-while-paused',
+             'thaw-dst-after-freeze-clear-while-paused',
+             'freeze-src-after-freeze-clear-while-paused',
+             'update-default-state-after-freeze-clear-while-paused',
+             'set-freeze-authority-after-clear-while-paused',
+             'clear-pause-one-member-while-paused',
+             'clear-pause-duplicate-member-while-paused',
+             'clear-pause-member-and-nonmember-while-paused',
+             'clear-pause-unsigned-multisig-beside-one-member-while-paused',
+             'clear-pause-wrong-authority-while-paused',
+             'clear-pause-two-members-while-paused',
+             'resume-after-pause-clear',
+             'rotate-pause-authority-after-clear',
+             'transfer-into-frozen-dst-double-stranded',
+             'transfer-out-of-frozen-dst-double-stranded',
+             'mint-to-frozen-dst-double-stranded',
+             'burn-from-frozen-dst-double-stranded',
+             'delegate-transfer-into-frozen-dst-double-stranded',
+             'approve-delegate-double-stranded',
+             'revoke-delegate-double-stranded',
+             'close-late-empty-double-stranded',
+             'close-spare-frozen-empty-double-stranded']
+        and [c.get("actual_ok") for c in cases] == [False,
+             True,
+             True,
+             False,
+             False,
+             True,
+             False,
+             True,
+             True,
+             True,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             True,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             True,
+             False,
+             True,
+             False,
+             False,
+             False,
+             False,
+             False,
+             True,
+             True,
+             False,
+             False,
+             True,
+             False,
+             False,
+             True,
+             False,
+             True,
+             False,
+             False,
+             False,
+             False,
+             False,
+             True,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             True,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             False,
+             True,
+             True,
+             True,
+             True]
+        and [c.get("error_kind") for c in cases] == ['Custom',
+             None,
+             None,
+             'Custom',
+             'Custom',
+             None,
+             'Custom',
+             None,
+             None,
+             None,
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             missing,
+             missing,
+             missing,
+             missing,
+             'Custom',
+             None,
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             missing,
+             None,
+             'Custom',
+             None,
+             missing,
+             missing,
+             missing,
+             missing,
+             'Custom',
+             None,
+             None,
+             'Custom',
+             'Custom',
+             None,
+             missing,
+             'Custom',
+             None,
+             'Custom',
+             None,
+             missing,
+             missing,
+             missing,
+             missing,
+             'Custom',
+             None,
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             missing,
+             missing,
+             missing,
+             missing,
+             'Custom',
+             None,
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             None,
+             None,
+             None,
+             None]
+        and [c.get("error_code") for c in cases] == [17,
+             None,
+             None,
+             17,
+             17,
+             None,
+             17,
+             None,
+             None,
+             None,
+             17,
+             17,
+             17,
+             17,
+             17,
+             None,
+             None,
+             None,
+             None,
+             4,
+             None,
+             67,
+             17,
+             31,
+             17,
+             67,
+             17,
+             67,
+             67,
+             None,
+             None,
+             67,
+             None,
+             None,
+             None,
+             None,
+             None,
+             4,
+             None,
+             None,
+             67,
+             67,
+             None,
+             None,
+             4,
+             None,
+             17,
+             None,
+             None,
+             None,
+             None,
+             None,
+             4,
+             None,
+             16,
+             16,
+             29,
+             16,
+             None,
+             None,
+             None,
+             None,
+             4,
+             None,
+             15,
+             15,
+             67,
+             17,
+             17,
+             17,
+             67,
+             None,
+             None,
+             None,
+             None]
+        and [c.get("signers") for c in cases] == [['mint_key'],
+             ['member_a', 'member_b'],
+             ['mint_key'],
+             ['holder'],
+             ['mint_key'],
+             ['holder'],
+             ['delegate'],
+             ['member_b', 'member_c'],
+             ['holder'],
+             ['member_a', 'member_c'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['delegate'],
+             ['holder'],
+             ['member_a'],
+             ['member_a'],
+             ['member_a', 'mallory'],
+             ['member_a'],
+             ['member_a', 'member_b'],
+             ['member_a', 'member_b'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['mint_key'],
+             ['mint_key'],
+             ['holder'],
+             ['holder'],
+             ['delegate'],
+             ['member_b'],
+             ['member_b', 'member_c'],
+             ['holder'],
+             ['member_a', 'member_c'],
+             ['member_a'],
+             ['member_a'],
+             ['member_a', 'mallory'],
+             ['member_a'],
+             ['mallory'],
+             ['member_b', 'member_c'],
+             ['late'],
+             ['holder'],
+             ['mint_key'],
+             ['member_a', 'member_c'],
+             ['member_b'],
+             ['member_b', 'member_c'],
+             ['member_b', 'member_c'],
+             ['holder'],
+             ['member_a', 'member_c'],
+             ['member_a'],
+             ['member_a'],
+             ['member_a', 'mallory'],
+             ['member_a'],
+             ['member_a', 'member_b'],
+             ['member_a', 'member_b', 'member_c'],
+             ['member_a', 'member_b'],
+             ['member_a', 'member_c'],
+             ['member_b', 'member_c'],
+             ['member_a', 'member_b'],
+             ['member_a'],
+             ['member_a'],
+             ['member_a', 'mallory'],
+             ['member_a'],
+             ['member_a', 'member_b'],
+             ['member_a', 'member_b'],
+             ['member_a', 'member_c'],
+             ['member_b', 'member_c'],
+             ['holder'],
+             ['holder'],
+             ['mint_key'],
+             ['holder'],
+             ['delegate'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder']])
+
+
 def _multisig_cpi_guard_helper_leg_ok(leg):
     """Main-gate shape for the CPI-guard outgoing CPI
     leg. Pure. The caller is the checked-in CPI helper
@@ -42264,6 +43905,11 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_pausable_authority") or {}),
+        "token_2022_multisig_pausable_default_state":
+            lambda: _multisig_pausable_default_state_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_pausable_default_state") or {}),
         "token_2022_multisig_cpi_guard_helper":
             lambda: _multisig_cpi_guard_helper_leg_ok(
                 out.get(

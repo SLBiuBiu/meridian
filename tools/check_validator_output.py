@@ -7321,6 +7321,466 @@ def check_token_2022_multisig_memo_default_state(out):
     ), md
 
 
+def check_token_2022_multisig_pausable_default_state(out):
+    pd = out["token_2022_multisig_pausable_default_state"]
+    assert (
+        pd["preload"] == "agave genesis --bpf-program"
+    ), pd
+    assert pd["all_agree"] and pd["pre_state_match"], pd
+    assert (
+        pd["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    ), pd
+    assert (
+        pd["multisig_len"] == 355 and
+        len(set(pd["members"])) == 3
+    ), pd
+    assert (
+        pd["mint_len"] == 208 and pd["account_len"] == 170
+    ), pd
+    assert (
+        pd["freeze_authority_before"] ==
+        pd["multisig_account"] and
+        pd["freeze_authority_after"] is None and
+        pd["pause_authority_before"] ==
+        pd["multisig_account"] and
+        pd["pause_authority_after"] is None and
+        pd["pause_authority_decoded"] is None and
+        pd["paused_after"] is True and
+        pd["paused_decoded"] is True and
+        pd["default_state_before"] == 2 and
+        pd["default_state_after"] == 2 and
+        pd["default_state_decoded"] == 2 and
+        pd["src_state_after"] == 1 and
+        pd["dst_state_after"] == 2 and
+        pd["spare_state_before_close"] == 2 and
+        pd["late_state_before_close"] == 1
+    ), pd
+    assert (
+        pd["frozen_error_code"] == 17 and
+        pd["mint_paused_error_code"] == 67 and
+        pd["mint_required_error_code"] == 31 and
+        pd["mint_cannot_freeze_error_code"] == 16 and
+        pd["authority_not_supported_error_code"] == 15 and
+        pd["no_authority_error_code"] == 29
+    ), pd
+    assert (
+        pd["supply_after"] == 1000000 and
+        pd["src_amount_after"] == 876543 and
+        pd["dst_amount_after"] == 123457 and
+        pd["late_amount_after"] == 0 and
+        pd["spare_closed"] is True and
+        pd["late_closed"] is True and
+        pd["holder_lamports_delta"] ==
+        pd["spare_lamports_before_close"] +
+        pd["late_lamports_before_close"]
+    ), pd
+    assert (
+        pd["mint_tail_hex"] ==
+        "0106000100021a002100" + "00" * 32 + "01" and
+        pd["src_tail_hex"] == "021b000000" and
+        pd["dst_tail_hex"] == "021b000000"
+    ), pd
+    assert (
+        [c["label"] for c in pd["cases"]] ==
+        ['mint-to-frozen-src',
+         'thaw-src-two-members',
+         'mint-to-thawed-src',
+         'transfer-into-frozen-dst',
+         'mint-to-frozen-dst',
+         'approve-delegate-src',
+         'delegate-transfer-into-frozen-dst',
+         'thaw-dst-two-members',
+         'transfer-checked-before-pause',
+         'freeze-dst-two-members',
+         'transfer-out-of-frozen-dst',
+         'burn-from-frozen-dst',
+         'approve-delegate-on-frozen-dst',
+         'delegate-transfer-out-of-frozen-dst',
+         'revoke-delegate-dst-while-frozen',
+         'pause-one-member',
+         'pause-duplicate-member',
+         'pause-member-and-nonmember',
+         'pause-unsigned-multisig-beside-one-member',
+         'pause-wrong-authority',
+         'pause-two-members',
+         'transfer-into-frozen-dst-while-paused',
+         'transfer-out-of-frozen-dst-while-paused',
+         'transfer-plain-into-frozen-dst-while-paused',
+         'mint-to-frozen-dst-while-paused',
+         'mint-to-live-src-while-paused',
+         'burn-checked-from-frozen-dst-while-paused',
+         'burn-from-live-src-while-paused',
+         'delegate-transfer-into-frozen-dst-while-paused',
+         'thaw-dst-one-member-while-paused',
+         'thaw-dst-two-members-while-paused',
+         'transfer-into-thawed-dst-while-paused',
+         'freeze-dst-two-members-while-paused',
+         'update-default-state-one-member-while-paused',
+         'update-default-state-duplicate-member-while-paused',
+         'update-default-state-member-and-nonmember-while-paused',
+         'update-default-state-unsigned-multisig-beside-one-member-while-paused',
+         'update-default-state-wrong-authority-while-paused',
+         'update-default-state-two-members-while-paused',
+         'create-late-account-while-paused',
+         'transfer-into-late-while-paused',
+         'mint-to-late-while-paused',
+         'update-default-state-back-to-frozen-while-paused',
+         'resume-one-member',
+         'resume-wrong-authority',
+         'resume-two-members',
+         'transfer-into-frozen-dst-after-resume',
+         'pause-after-resume-two-members',
+         'clear-freeze-one-member-while-paused',
+         'clear-freeze-duplicate-member-while-paused',
+         'clear-freeze-member-and-nonmember-while-paused',
+         'clear-freeze-unsigned-multisig-beside-one-member-while-paused',
+         'clear-freeze-wrong-authority-while-paused',
+         'clear-freeze-three-members-while-paused',
+         'thaw-dst-after-freeze-clear-while-paused',
+         'freeze-src-after-freeze-clear-while-paused',
+         'update-default-state-after-freeze-clear-while-paused',
+         'set-freeze-authority-after-clear-while-paused',
+         'clear-pause-one-member-while-paused',
+         'clear-pause-duplicate-member-while-paused',
+         'clear-pause-member-and-nonmember-while-paused',
+         'clear-pause-unsigned-multisig-beside-one-member-while-paused',
+         'clear-pause-wrong-authority-while-paused',
+         'clear-pause-two-members-while-paused',
+         'resume-after-pause-clear',
+         'rotate-pause-authority-after-clear',
+         'transfer-into-frozen-dst-double-stranded',
+         'transfer-out-of-frozen-dst-double-stranded',
+         'mint-to-frozen-dst-double-stranded',
+         'burn-from-frozen-dst-double-stranded',
+         'delegate-transfer-into-frozen-dst-double-stranded',
+         'approve-delegate-double-stranded',
+         'revoke-delegate-double-stranded',
+         'close-late-empty-double-stranded',
+         'close-spare-frozen-empty-double-stranded']
+    ), pd
+    assert (
+        [c["actual_ok"] for c in pd["cases"]] ==
+        [False,
+         True,
+         True,
+         False,
+         False,
+         True,
+         False,
+         True,
+         True,
+         True,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         True,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         True,
+         False,
+         True,
+         False,
+         False,
+         False,
+         False,
+         False,
+         True,
+         True,
+         False,
+         False,
+         True,
+         False,
+         False,
+         True,
+         False,
+         True,
+         False,
+         False,
+         False,
+         False,
+         False,
+         True,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         True,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         True,
+         True,
+         True,
+         True]
+    ), pd
+    assert (
+        [c["error_kind"] for c in pd["cases"]] ==
+        ['Custom',
+         None,
+         None,
+         'Custom',
+         'Custom',
+         None,
+         'Custom',
+         None,
+         None,
+         None,
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'MissingRequiredSignature',
+         None,
+         'Custom',
+         None,
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         None,
+         'Custom',
+         'Custom',
+         None,
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         'Custom',
+         None,
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         None,
+         None,
+         None,
+         None]
+    ), pd
+    assert (
+        [c["error_code"] for c in pd["cases"]] ==
+        [17,
+         None,
+         None,
+         17,
+         17,
+         None,
+         17,
+         None,
+         None,
+         None,
+         17,
+         17,
+         17,
+         17,
+         17,
+         None,
+         None,
+         None,
+         None,
+         4,
+         None,
+         67,
+         17,
+         31,
+         17,
+         67,
+         17,
+         67,
+         67,
+         None,
+         None,
+         67,
+         None,
+         None,
+         None,
+         None,
+         None,
+         4,
+         None,
+         None,
+         67,
+         67,
+         None,
+         None,
+         4,
+         None,
+         17,
+         None,
+         None,
+         None,
+         None,
+         None,
+         4,
+         None,
+         16,
+         16,
+         29,
+         16,
+         None,
+         None,
+         None,
+         None,
+         4,
+         None,
+         15,
+         15,
+         67,
+         17,
+         17,
+         17,
+         67,
+         None,
+         None,
+         None,
+         None]
+    ), pd
+    assert (
+        [c["signers"] for c in pd["cases"]] ==
+        [['mint_key'],
+         ['member_a', 'member_b'],
+         ['mint_key'],
+         ['holder'],
+         ['mint_key'],
+         ['holder'],
+         ['delegate'],
+         ['member_b', 'member_c'],
+         ['holder'],
+         ['member_a', 'member_c'],
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['delegate'],
+         ['holder'],
+         ['member_a'],
+         ['member_a'],
+         ['member_a', 'mallory'],
+         ['member_a'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_b'],
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['mint_key'],
+         ['mint_key'],
+         ['holder'],
+         ['holder'],
+         ['delegate'],
+         ['member_b'],
+         ['member_b', 'member_c'],
+         ['holder'],
+         ['member_a', 'member_c'],
+         ['member_a'],
+         ['member_a'],
+         ['member_a', 'mallory'],
+         ['member_a'],
+         ['mallory'],
+         ['member_b', 'member_c'],
+         ['late'],
+         ['holder'],
+         ['mint_key'],
+         ['member_a', 'member_c'],
+         ['member_b'],
+         ['member_b', 'member_c'],
+         ['member_b', 'member_c'],
+         ['holder'],
+         ['member_a', 'member_c'],
+         ['member_a'],
+         ['member_a'],
+         ['member_a', 'mallory'],
+         ['member_a'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_b', 'member_c'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_c'],
+         ['member_b', 'member_c'],
+         ['member_a', 'member_b'],
+         ['member_a'],
+         ['member_a'],
+         ['member_a', 'mallory'],
+         ['member_a'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_c'],
+         ['member_b', 'member_c'],
+         ['holder'],
+         ['holder'],
+         ['mint_key'],
+         ['holder'],
+         ['delegate'],
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['holder']]
+    ), pd
+    assert all(
+        c["state_match"] and c["lamports_match"]
+        for c in pd["cases"]
+    ), pd
+    assert all(
+        c["unchanged"] for c in pd["cases"]
+        if not c["actual_ok"]
+    ), pd
+
+
 def check_token_2022_multisig_cpi_guard_helper(out):
     cg = out["token_2022_multisig_cpi_guard_helper"]
     assert (
@@ -8146,6 +8606,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_memo_default_state,
     "token_2022_multisig_pausable_authority":
         check_token_2022_multisig_pausable_authority,
+    "token_2022_multisig_pausable_default_state":
+        check_token_2022_multisig_pausable_default_state,
     "token_2022_multisig_cpi_guard_helper":
         check_token_2022_multisig_cpi_guard_helper,
     "token_2022_multisig_cpi_guard_ops":
