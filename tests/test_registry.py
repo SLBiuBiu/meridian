@@ -38,6 +38,10 @@ _ONES = ["", "one", "two", "three", "four", "five", "six", "seven",
 
 def _words(n):
     """Forty-eight style: the number as the page spells it."""
+    if n >= 1000:
+        thousands, rest = divmod(n, 1000)
+        head = _words(thousands) + " thousand"
+        return head + (" " + _words(rest) if rest else "")
     if n >= 100:
         hundreds, rest = divmod(n, 100)
         head = _ONES[hundreds] + " hundred"
