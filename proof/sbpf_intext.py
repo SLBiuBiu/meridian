@@ -182,10 +182,9 @@ sys.path.insert(0, str(HERE))
 import chain  # noqa: E402
 import memo_bridge as mb  # noqa: E402
 import proofseat  # noqa: E402
-import sbpf_entrypoint_slice as es  # noqa: E402
-import sbpf_guard_fault as gf  # noqa: E402
-import sbpf_halted_char as hc  # noqa: E402
 import sbpf as _sbpf  # noqa: E402
+import sbpf_entrypoint_slice as es  # noqa: E402
+import sbpf_halted_char as hc  # noqa: E402
 import sbpf_signed as ss  # noqa: E402
 import sbpf_signer_matrix as sm  # noqa: E402
 import sbpf_site_census as sc  # noqa: E402
