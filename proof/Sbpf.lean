@@ -19426,6 +19426,464 @@ theorem guardDecodeOkSites_length_add_fail
   simp
 
 
+/- The callx register condition bounded
+   exactly, as a decidable check, and split by
+   site. Iteration 48 shrunk the bounded
+   callx-target hypothesis to a register-value
+   condition over the states a trace reaches
+   (`hcallx_of_reg_mem_slice`), and iteration
+   49 shrunk the guard hypothesis to an opcode
+   condition (`guardDecodeOk`); neither
+   discharges the other. The register
+   condition is now packaged as the decidable
+   per-value check `callxRegInSlice`, exact by
+   `callxRegInSlice_iff`, and it is not merely
+   sufficient: for a running callx step the
+   successor pc lies in `[base, base + N)` iff
+   the check passes on the register value taken
+   or the value is in the image before the text
+   start and the slice starts at 0, landing at
+   pc 0 by truncated subtraction
+   (`step_callx_pc_mem_slice_iff`). That
+   pre-text corner is the only place the
+   register condition is stronger than
+   successor membership, so the hypothesis
+   cannot shrink past it in general. The
+   bounded hypothesis and the composed
+   statement follow from the check at each
+   reached callx step
+   (`hcallx_of_callxRegInSlice`,
+   `serEntry_composed_of_pcClosed_callxRegInSlice`),
+   and the check needs assuming only at listed
+   sites when no callx step outside the list
+   is reached
+   (`hcallx_of_callxRegInSlice_sites`,
+   `serEntry_composed_of_pcClosed_callxRegInSlice_sites`):
+   for the pinned Memo text
+   proof/sbpf_callx_reg.py kernel-decides the
+   37 callx sites split into the 10 visited by
+   the decided executions and the 27 unvisited,
+   and the observed callx edges of those
+   executions, every target in the text and
+   none at pc 0, so by the exact iff the
+   register check held at every callx step
+   those executions took. That discharges the
+   condition over that decided execution set
+   only: a site visited before can hold a
+   different register value on another input,
+   the 27 unvisited sites are unvisited, not
+   unreachable, static closure still fails for
+   every proper Memo interval slice, and
+   whole-program equivalence is not proved.
+   `callxEdgesInSlice` packages an observed
+   edge list as a decidable check, exact by
+   `callxEdgesInSlice_iff`, and the canonical
+   image value of an in-slice target passes
+   the register check when it stays in the
+   image (`callxRegInSlice_canonical`,
+   `callxEdgesInSlice_canonical_reg`). -/
+
+/-- The iteration-48 register condition at one
+    value, as a decidable check: the value lies
+    in the slice's image interval inside the
+    image window, or in its small interval
+    below `textLen` outside that window. -/
+def callxRegInSlice (fp : FProg)
+    (base N v : Nat) : Bool :=
+  decide ((programBase + fp.textOffset
+              + 8 * base ≤ v
+            ∧ v < programBase + fp.textOffset
+                + 8 * (base + N)
+            ∧ v < programBase + fp.imageLen)
+          ∨ (8 * base ≤ v
+              ∧ v < 8 * (base + N)
+              ∧ v < fp.textLen
+              ∧ ¬ (programBase ≤ v
+                  ∧ v < programBase
+                      + fp.imageLen)))
+
+/-- The register check is exactly the
+    register-value condition of
+    `hcallx_of_reg_mem_slice`. -/
+theorem callxRegInSlice_iff {fp : FProg}
+    {base N v : Nat} :
+    callxRegInSlice fp base N v = true
+      ↔ (programBase + fp.textOffset
+            + 8 * base ≤ v
+          ∧ v < programBase + fp.textOffset
+              + 8 * (base + N)
+          ∧ v < programBase + fp.imageLen)
+        ∨ (8 * base ≤ v
+            ∧ v < 8 * (base + N)
+            ∧ v < fp.textLen
+            ∧ ¬ (programBase ≤ v
+                ∧ v < programBase
+                    + fp.imageLen)) := by
+  unfold callxRegInSlice
+  rw [decide_eq_true_eq]
+
+/-- Successor membership for a running callx
+    step, exact: the successor pc lies in
+    `[base, base + N)` iff the register check
+    passes on the value taken, or the value is
+    in the image before the text start and the
+    slice starts at 0 with `0 < N`, landing at
+    pc 0 by truncated subtraction. The
+    pre-text corner is the only gap between
+    the register condition and successor
+    membership. -/
+theorem step_callx_pc_mem_slice_iff
+    {fp : FProg} {s s' : State}
+    {reg base N : Nat}
+    (hinsn : (absProg fp).insnAt s.pc
+      = some (.callx reg))
+    (hstep : step (absProg fp) s
+      = .running s') :
+    (base ≤ s'.pc ∧ s'.pc < base + N)
+      ↔ callxRegInSlice fp base N (s.regs reg)
+            = true
+          ∨ (base = 0 ∧ 0 < N
+              ∧ programBase ≤ s.regs reg
+              ∧ s.regs reg
+                  < programBase + fp.textOffset
+              ∧ s.regs reg
+                  < programBase + fp.imageLen) := by
+  have hrun := (step_callx_running_iff
+    hinsn).mp hstep
+  cases hrun.2.1 with
+  | inl hcase =>
+      by_cases htext : programBase + fp.textOffset
+          ≤ s.regs reg
+      · constructor
+        · intro hmem
+          left
+          rw [callxRegInSlice_iff]
+          left
+          have hiff :=
+            (callx_image_pc_mem_slice_iff
+              (prog := absProg fp) (base := base)
+              (N := N) htext).mp
+          rw [hcase.2.2] at hmem
+          have hinterval := hiff hmem
+          exact ⟨hinterval.1, hinterval.2,
+            hcase.2.1⟩
+        · rintro (hcheck | hpre)
+          · rw [callxRegInSlice_iff] at hcheck
+            cases hcheck with
+            | inl hreg =>
+                rw [hcase.2.2]
+                exact
+                  (callx_image_pc_mem_slice_iff
+                    (prog := absProg fp)
+                    (base := base) (N := N)
+                    htext).mpr
+                    ⟨hreg.1, hreg.2.1⟩
+            | inr hreg =>
+                exact absurd ⟨hcase.1,
+                  hcase.2.1⟩ hreg.2.2.2
+          · omega
+      · have hpc : s'.pc = 0 := by
+          rw [hcase.2.2]
+          have hzero : s.regs reg - programBase
+              - (absProg fp).textOffset = 0 := by
+            show s.regs reg - programBase
+              - fp.textOffset = 0
+            omega
+          rw [hzero]
+        constructor
+        · intro hmem
+          right
+          rw [hpc] at hmem
+          exact ⟨by omega, by omega, hcase.1,
+            by omega, hcase.2.1⟩
+        · rintro (hcheck | hpre)
+          · rw [callxRegInSlice_iff] at hcheck
+            cases hcheck with
+            | inl hreg => omega
+            | inr hreg =>
+                exact absurd ⟨hcase.1,
+                  hcase.2.1⟩ hreg.2.2.2
+          · rw [hpc]
+            omega
+  | inr hcase =>
+      constructor
+      · intro hmem
+        left
+        rw [callxRegInSlice_iff]
+        right
+        rw [hcase.2.2] at hmem
+        have hinterval :=
+          callx_small_pc_mem_slice_iff.mp hmem
+        exact ⟨hinterval.1, hinterval.2,
+          hcase.2.1, hcase.1⟩
+      · rintro (hcheck | hpre)
+        · rw [callxRegInSlice_iff] at hcheck
+          cases hcheck with
+          | inl hreg =>
+              exact absurd ⟨by omega, hreg.2.2⟩
+                hcase.1
+          | inr hreg =>
+              rw [hcase.2.2]
+              exact callx_small_pc_mem_slice_iff.mpr
+                ⟨hreg.1, hreg.2.1⟩
+        · exact absurd ⟨hpre.2.2.1, hpre.2.2.2.2⟩
+            hcase.1
+
+/-- The bounded callx-target hypothesis from
+    the decidable register check at each callx
+    step below the trace fuel: the same
+    condition as `hcallx_of_reg_mem_slice`,
+    stated as a check on the value taken. -/
+theorem hcallx_of_callxRegInSlice
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hcheck : ∀ (m : Nat), m < n → ∀ (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        callxRegInSlice fp base N (t.regs reg)
+          = true) :
+    ∀ (m : Nat), m < n → ∀ (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        InTextSlice fp base N t'.pc :=
+  hcallx_of_reg_mem_slice
+    (fun m hm t hrun reg t' hinsn hstep =>
+      callxRegInSlice_iff.mp
+        (hcheck m hm t hrun reg t' hinsn hstep))
+
+/-- The bounded callx-target hypothesis with
+    the register check assumed only at listed
+    sites, plus that no callx step outside the
+    list is reached below the trace fuel. With
+    the list the sites a decided execution set
+    visited, the first hypothesis is the check
+    at those sites on the input at hand (past
+    visits do not discharge it for a new
+    input) and the second is exactly that the
+    unlisted sites are not reached. -/
+theorem hcallx_of_callxRegInSlice_sites
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    {sites : List Nat}
+    (hcheck : ∀ (m : Nat), m < n → ∀ (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        t.pc ∈ sites →
+        callxRegInSlice fp base N (t.regs reg)
+          = true)
+    (hnoOutside : ∀ (m : Nat), m < n →
+      ∀ (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        t.pc ∉ sites → False) :
+    ∀ (m : Nat), m < n → ∀ (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        InTextSlice fp base N t'.pc :=
+  hcallx_of_callxRegInSlice
+    (fun m hm t hrun reg t' hinsn hstep => by
+      by_cases hmem : t.pc ∈ sites
+      · exact hcheck m hm t hrun reg t' hinsn
+          hstep hmem
+      · exact (hnoOutside m hm t hrun reg t'
+          hinsn hstep hmem).elim)
+
+/-- The composed serialized-entry statement
+    from entry plus static closure plus the
+    decidable register check at each reached
+    callx step: iteration 48's
+    `serEntry_composed_of_pcClosed_reg` with
+    its register condition stated as the check.
+    What remains assumed is exactly the static
+    closure and that check on the values taken
+    below the trace fuel. -/
+theorem serEntry_composed_of_pcClosed_callxRegInSlice
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hentry : base ≤ entryPc ∧ entryPc < base + N)
+    (hclosed : PcClosed (absProg fp)
+      (InTextSlice fp base N)
+      (InTextSlice fp base N))
+    (hcheck : ∀ (m : Nat), m < n → ∀ (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        callxRegInSlice fp base N (t.regs reg)
+          = true) :
+    SerEntryComposed fp imageLen entryPc base N n
+      entries ix prog :=
+  serEntry_composed_of_pcClosed_reg hbound hWF
+    hcount hix hprog hentry hclosed
+    (fun m hm t hrun reg t' hinsn hstep =>
+      callxRegInSlice_iff.mp
+        (hcheck m hm t hrun reg t' hinsn hstep))
+
+/-- The composed statement with the register
+    check assumed only at listed sites and no
+    callx step outside the list reached: with
+    the list the visited sites of a decided
+    execution set, what remains assumed for
+    another input is the check at those sites
+    on that input, that the unlisted sites are
+    not reached, and static closure. -/
+theorem serEntry_composed_of_pcClosed_callxRegInSlice_sites
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    {sites : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hentry : base ≤ entryPc ∧ entryPc < base + N)
+    (hclosed : PcClosed (absProg fp)
+      (InTextSlice fp base N)
+      (InTextSlice fp base N))
+    (hcheck : ∀ (m : Nat), m < n → ∀ (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        t.pc ∈ sites →
+        callxRegInSlice fp base N (t.regs reg)
+          = true)
+    (hnoOutside : ∀ (m : Nat), m < n →
+      ∀ (t : State),
+      runFuel (absProg fp) m
+          (serAbsEntry imageLen entryPc entries ix
+            prog) = .running t →
+      ∀ (reg : Nat) (t' : State),
+        (absProg fp).insnAt t.pc
+            = some (.callx reg) →
+        step (absProg fp) t = .running t' →
+        t.pc ∉ sites → False) :
+    SerEntryComposed fp imageLen entryPc base N n
+      entries ix prog :=
+  serEntry_composed_of_pcClosed hbound hWF
+    hcount hix hprog hentry hclosed
+    (hcallx_of_callxRegInSlice_sites hcheck
+      hnoOutside)
+
+/-- An observed callx edge list lands in the
+    slice, as a decidable check on the target
+    pcs: the form proof/sbpf_callx_reg.py
+    kernel-decides for the decided executions'
+    observed edges. -/
+def callxEdgesInSlice
+    (edges : List (Nat × Nat)) (base N : Nat) :
+    Bool :=
+  edges.all fun e =>
+    decide (base ≤ e.2 ∧ e.2 < base + N)
+
+/-- The edge check is exact: it passes iff
+    every listed target lies in the slice. -/
+theorem callxEdgesInSlice_iff
+    {edges : List (Nat × Nat)} {base N : Nat} :
+    callxEdgesInSlice edges base N = true
+      ↔ ∀ e ∈ edges,
+          base ≤ e.2 ∧ e.2 < base + N := by
+  simp [callxEdgesInSlice]
+
+/-- The canonical image value of an in-slice
+    target passes the register check when it
+    stays inside the image window. -/
+theorem callxRegInSlice_canonical {fp : FProg}
+    {base N target : Nat}
+    (hmem : base ≤ target ∧ target < base + N)
+    (himage : programBase + fp.textOffset
+        + 8 * target
+      < programBase + fp.imageLen) :
+    callxRegInSlice fp base N
+        (programBase + fp.textOffset
+          + 8 * target) = true :=
+  callxRegInSlice_iff.mpr (Or.inl
+    ⟨by omega, by omega, himage⟩)
+
+/-- Every target of an edge list passing the
+    edge check has its canonical image value
+    passing the register check, when those
+    values stay inside the image window. -/
+theorem callxEdgesInSlice_canonical_reg
+    {fp : FProg} {edges : List (Nat × Nat)}
+    {base N : Nat}
+    (hedges : callxEdgesInSlice edges base N
+      = true)
+    (himage : ∀ e ∈ edges,
+      programBase + fp.textOffset + 8 * e.2
+        < programBase + fp.imageLen) :
+    ∀ e ∈ edges,
+      callxRegInSlice fp base N
+          (programBase + fp.textOffset
+            + 8 * e.2) = true :=
+  fun e he => callxRegInSlice_canonical
+    (callxEdgesInSlice_iff.mp hedges e he)
+    (himage e he)
+
+/-- The callx sites split by any site list:
+    listed plus unlisted sites is every callx
+    site, so a kernel-decided visited list
+    pins the unvisited count. -/
+theorem callxSites_visited_add_unvisited
+    (fp : FProg) (sites : List Nat) :
+    ((callxSites fp).filter
+        (fun e => e.1 ∈ sites)).length
+      + ((callxSites fp).filter
+          (fun e => !(e.1 ∈ sites))).length
+      = (callxSites fp).length := by
+  have aux : ∀ l : List (Nat × Nat),
+      (l.filter (fun e => e.1 ∈ sites)).length
+        + (l.filter (fun e => !(e.1 ∈ sites))).length
+        = l.length := by
+    intro l
+    induction l with
+    | nil => rfl
+    | cons a rest ih =>
+        by_cases h : a.1 ∈ sites <;>
+          simp [List.filter, h] <;> omega
+  exact aux (callxSites fp)
+
+
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
 -- decide it; they pin the semantics to the interpreter's
