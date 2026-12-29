@@ -12796,6 +12796,890 @@ theorem serEntry_wholeSlice_checkpoint_of_continuation_ne_guard_fault
       hne,
     hguard, hclass, htrace, hlogs, houtcome⟩
 
+/- Fault characterization: what a fault outcome is, exactly,
+   in both layers and across every composition the earlier
+   legs built. A fault is the terminal `.fault` class and
+   nothing else (`outcome_fault_boundary` /
+   `fOutcome_fault_boundary`: non-fault is exactly running
+   or halted), its kind is exactly one of the twelve
+   `Fault` constructors (`faultTag_cases`, tag below 12 and
+   each tag value iff that constructor form, so kinds are
+   exhaustive and mutually exclusive), and the faulting
+   step itself changes no state at all
+   (`step_fault_state_eq` / `fStep_fault_state_eq`: the
+   fault outcome carries the pre-step state, pc, logs,
+   registers and memory included). Every faulting execution
+   therefore decomposes at its last step
+   (`runFuel_fault_last_step` /
+   `runFastTraceFuel_fault_last_step`: a running prefix,
+   then one faulting step from the state the fault
+   carries, trace length one past the prefix, last trace
+   pc the fault pc). Across a fuel split a fault is in
+   exactly one segment (`runFuel_fault_append_iff` /
+   `runFastTraceFuel_fault_append_iff`) and once reached
+   it is stable under any extra fuel, outcome, trace, pc
+   and logs unchanged (`runFuel_fault_stable` /
+   `runFastTraceFuel_fault_stable`); across an arbitrary
+   running checkpoint chain the whole run faults iff the
+   continuation faults, with the same fault and state and
+   the chain trace as a prefix
+   (`runningCheckpoints_fault_iff`). Abstraction preserves
+   the fault value and the fault state up to `absState`,
+   with pc, trace and logs identical
+   (`absOutcomeSim_fault_characterization`,
+   `absSim_fault_trace_log`). At the serialized entry the
+   fast, whole-program and whole-text-slice executions
+   fault together with the same fault value, trace and
+   logs, with the guard pcOutOfText fault the exact and
+   only exception: there the fast and whole-program
+   executions fault at the guard pc, which is in the
+   trace, and the slice provably does not produce that
+   outcome (`serEntry_wholeSlice_fault_characterization`,
+   composing the guard discharge); the checkpoint form
+   needs only the continuation fault checked
+   (`serEntry_wholeSlice_checkpoint_fault`). This
+   characterizes faults in the model; it does not prove
+   the model matches the ELF, the interpreter or Agave on
+   any input, unvisited does not mean unreachable, and
+   whole-program equivalence is not proved.
+   proof/sbpf_fault_char.py kernel-decides the census
+   over one hundred four executions. -/
+
+/-- Numeric tag of a fault kind, one per `Fault`
+    constructor, in declaration order. -/
+def faultTag : Fault → Nat
+  | .pcOutOfText _ => 0
+  | .unsupportedOpcode _ => 1
+  | .unsupportedAlu _ => 2
+  | .unsupportedJump _ => 3
+  | .unknownSyscall _ => 4
+  | .abort => 5
+  | .callDepth => 6
+  | .badJump => 7
+  | .badCallx _ => 8
+  | .unmappedRead _ _ => 9
+  | .unmappedWrite _ _ => 10
+  | .roWrite _ => 11
+
+/-- The fault an outcome carries, if it faults. -/
+def outcomeFault : Outcome → Option Fault
+  | .fault f _ => some f
+  | _ => none
+
+/-- Fast-layer form of `outcomeFault`. -/
+def fOutcomeFault : FOutcome → Option Fault
+  | .fault f _ => some f
+  | _ => none
+
+/-- Fault kinds are exhaustive and exclusive: every
+    fault's tag is below 12, and each tag value holds
+    iff the fault has exactly that constructor form, so
+    no fault is two kinds and none is a thirteenth. -/
+theorem faultTag_cases (f : Fault) :
+    faultTag f < 12
+      ∧ (faultTag f = 0
+          ↔ ∃ pc, f = .pcOutOfText pc)
+      ∧ (faultTag f = 1
+          ↔ ∃ op, f = .unsupportedOpcode op)
+      ∧ (faultTag f = 2
+          ↔ ∃ code, f = .unsupportedAlu code)
+      ∧ (faultTag f = 3
+          ↔ ∃ code, f = .unsupportedJump code)
+      ∧ (faultTag f = 4
+          ↔ ∃ hash, f = .unknownSyscall hash)
+      ∧ (faultTag f = 5 ↔ f = .abort)
+      ∧ (faultTag f = 6 ↔ f = .callDepth)
+      ∧ (faultTag f = 7 ↔ f = .badJump)
+      ∧ (faultTag f = 8
+          ↔ ∃ target, f = .badCallx target)
+      ∧ (faultTag f = 9
+          ↔ ∃ addr size, f = .unmappedRead addr size)
+      ∧ (faultTag f = 10
+          ↔ ∃ addr size, f = .unmappedWrite addr size)
+      ∧ (faultTag f = 11
+          ↔ ∃ addr, f = .roWrite addr) := by
+  cases f <;> simp [faultTag]
+
+/-- Exact fault boundary for semantics outcomes: the
+    fault class, a carried fault value, and the fault
+    form are the same thing, with the outcome pc and
+    logs read off the fault state; non-fault is exactly
+    running or halted, no fourth case. -/
+theorem outcome_fault_boundary (o : Outcome) :
+    (outcomeClass o = .fault
+        ↔ ∃ f s, o = .fault f s
+            ∧ outcomeFault o = some f
+            ∧ outcomeStatePc o = s.pc
+            ∧ outcomeLogs o = s.logs)
+      ∧ (outcomeClass o ≠ .fault
+          ↔ (∃ s, o = .running s)
+            ∨ (∃ r s, o = .halted r s)) := by
+  constructor
+  · constructor
+    · intro h
+      obtain ⟨f, s, hs⟩ :=
+        (outcome_classification o).2.2.mp h
+      exact ⟨f, s, hs, by rw [hs]; rfl,
+        by rw [hs]; rfl, by rw [hs]; rfl⟩
+    · rintro ⟨f, s, hs, -, -, -⟩
+      rw [hs]
+      rfl
+  · constructor
+    · intro h
+      cases o with
+      | running s => exact Or.inl ⟨s, rfl⟩
+      | halted r s => exact Or.inr ⟨r, s, rfl⟩
+      | fault f s => exact absurd rfl h
+    · rintro (⟨s, hs⟩ | ⟨r, s, hs⟩) <;> rw [hs] <;>
+        simp [outcomeClass]
+
+/-- Exact fault boundary for fast outcomes, same
+    reading. -/
+theorem fOutcome_fault_boundary (o : FOutcome) :
+    (fOutcomeClass o = .fault
+        ↔ ∃ f s, o = .fault f s
+            ∧ fOutcomeFault o = some f
+            ∧ fOutcomeStatePc o = s.pc
+            ∧ fOutcomeLogs o = s.logs)
+      ∧ (fOutcomeClass o ≠ .fault
+          ↔ (∃ s, o = .running s)
+            ∨ (∃ r s, o = .halted r s)) := by
+  constructor
+  · constructor
+    · intro h
+      obtain ⟨f, s, hs⟩ :=
+        (fOutcome_classification o).2.2.mp h
+      exact ⟨f, s, hs, by rw [hs]; rfl,
+        by rw [hs]; rfl, by rw [hs]; rfl⟩
+    · rintro ⟨f, s, hs, -, -, -⟩
+      rw [hs]
+      rfl
+  · constructor
+    · intro h
+      cases o with
+      | running s => exact Or.inl ⟨s, rfl⟩
+      | halted r s => exact Or.inr ⟨r, s, rfl⟩
+      | fault f s => exact absurd rfl h
+    · rintro (⟨s, hs⟩ | ⟨r, s, hs⟩) <;> rw [hs] <;>
+        simp [fOutcomeClass]
+
+/-- A faulting step changes no state: the fault
+    outcome carries the pre-step state exactly, so pc,
+    logs, registers, stack, memory and return data at
+    the fault are the values before the faulting
+    instruction, in every instruction, load, store,
+    call and syscall case. -/
+theorem step_fault_state_eq {prog : Prog}
+    {s s' : State} {f : Fault}
+    (h : step prog s = .fault f s') :
+    s' = s ∧ s'.pc = s.pc ∧ s'.logs = s.logs := by
+  have hload : ∀ (size dst addr : Nat) (f : Fault)
+      (s' : State),
+      loadStep s size dst addr = .fault f s' → s' = s := by
+    intro size dst addr f s' hh
+    unfold loadStep at hh
+    split at hh
+    · cases hh
+    · injection hh with _ h2
+      exact h2.symm
+  have hstore : ∀ (size addr value : Nat) (f : Fault)
+      (s' : State),
+      storeStep s size addr value = .fault f s' →
+      s' = s := by
+    intro size addr value f s' hh
+    unfold storeStep at hh
+    split at hh
+    · cases hh
+    · split at hh <;> injection hh with _ h2 <;>
+        exact h2.symm
+  have hsys : ∀ (sys : Syscall) (f : Fault)
+      (s' : State),
+      syscallStep s sys = .fault f s' → s' = s := by
+    intro sys f s' hh
+    cases sys <;> unfold syscallStep at hh <;>
+      (try dsimp only at hh) <;> (try split at hh) <;>
+      (try dsimp only at hh) <;>
+      first
+        | (cases hh <;> rfl)
+  have hcall : ∀ (target : Nat) (f : Fault)
+      (s' : State),
+      callTo s target = .fault f s' → s' = s := by
+    intro target f s' hh
+    unfold callTo at hh
+    split at hh
+    · injection hh with _ h2
+      exact h2.symm
+    · cases hh
+  have hstate : s' = s := by
+    cases hinsn : prog.insnAt s.pc with
+    | none =>
+        unfold step at h
+        rw [hinsn] at h
+        (try dsimp only at h)
+        cases h <;> rfl
+    | some insn =>
+        cases insn <;> unfold step at h <;>
+          rw [hinsn] at h <;> (try dsimp only at h) <;>
+          (repeat' split at h) <;> (try dsimp only at h) <;>
+          first
+            | exact hload _ _ _ _ _ h
+            | exact hstore _ _ _ _ _ h
+            | exact hsys _ _ _ h
+            | exact hcall _ _ _ h
+            | (cases h <;> rfl)
+  exact ⟨hstate, by rw [hstate], by rw [hstate]⟩
+
+/-- Fast-layer form: a faulting fast step carries the
+    pre-step fast state exactly. -/
+theorem fStep_fault_state_eq {fp : FProg}
+    {s s' : FState} {f : Fault}
+    (h : fStep fp s = .fault f s') :
+    s' = s ∧ s'.pc = s.pc ∧ s'.logs = s.logs := by
+  have hload : ∀ (size dst addr : Nat) (f : Fault)
+      (s' : FState),
+      fLoadStep s size dst addr = .fault f s' →
+      s' = s := by
+    intro size dst addr f s' hh
+    unfold fLoadStep at hh
+    split at hh
+    · cases hh
+    · injection hh with _ h2
+      exact h2.symm
+  have hstore : ∀ (size addr value : Nat) (f : Fault)
+      (s' : FState),
+      fStoreStep s size addr value = .fault f s' →
+      s' = s := by
+    intro size addr value f s' hh
+    unfold fStoreStep at hh
+    split at hh
+    · cases hh
+    · split at hh <;> injection hh with _ h2 <;>
+        exact h2.symm
+  have hsys : ∀ (sys : Syscall) (f : Fault)
+      (s' : FState),
+      fSyscallStep s sys = .fault f s' → s' = s := by
+    intro sys f s' hh
+    cases sys <;> unfold fSyscallStep at hh <;>
+      (try dsimp only at hh) <;> (try split at hh) <;>
+      (try dsimp only at hh) <;>
+      first
+        | (cases hh <;> rfl)
+  have hcall : ∀ (target : Nat) (f : Fault)
+      (s' : FState),
+      fCallTo s target = .fault f s' → s' = s := by
+    intro target f s' hh
+    unfold fCallTo at hh
+    split at hh
+    · injection hh with _ h2
+      exact h2.symm
+    · cases hh
+  have hstate : s' = s := by
+    cases hinsn : fInsnAt fp s.pc with
+    | none =>
+        unfold fStep at h
+        rw [hinsn] at h
+        (try dsimp only at h)
+        cases h <;> rfl
+    | some insn =>
+        cases insn <;> unfold fStep at h <;>
+          rw [hinsn] at h <;> (try dsimp only at h) <;>
+          (repeat' split at h) <;> (try dsimp only at h) <;>
+          first
+            | exact hload _ _ _ _ _ h
+            | exact hstore _ _ _ _ _ h
+            | exact hsys _ _ _ h
+            | exact hcall _ _ _ h
+            | (cases h <;> rfl)
+  exact ⟨hstate, by rw [hstate], by rw [hstate]⟩
+
+/-- Last-step decomposition of a faulting execution:
+    some running prefix of `m < n` steps reaches the
+    state `t` the fault carries, one step from `t`
+    faults with `f` leaving `t` unchanged, the trace
+    has exactly `m + 1` pcs and its last pc is the
+    fault pc `t.pc`. A fault is therefore always
+    reached by a single faulting step, never by fuel
+    exhaustion. -/
+theorem runFuel_fault_last_step {prog : Prog} :
+    ∀ {n : Nat} {s s' : State} {f : Fault},
+      runFuel prog n s = .fault f s' →
+      ∃ m t, m < n
+        ∧ runFuel prog m s = .running t
+        ∧ step prog t = .fault f s'
+        ∧ s' = t
+        ∧ (traceFuel prog n s).length = m + 1
+        ∧ (traceFuel prog n s).getLast? = some t.pc := by
+  intro n
+  induction n with
+  | zero =>
+      intro s s' f h
+      simp [runFuel] at h
+  | succ n ih =>
+      intro s s' f h
+      cases hstep : step prog s with
+      | running t =>
+          have hrun : runFuel prog n t = .fault f s' := by
+            have h' := h
+            simp only [runFuel, hstep] at h'
+            exact h'
+          obtain ⟨m, t', hm, hpre, hlast, hs', hlen,
+            hget⟩ := ih hrun
+          refine ⟨m + 1, t', by omega, ?_, hlast, hs',
+            ?_, ?_⟩
+          · simp only [runFuel, hstep]
+            exact hpre
+          · have htrace : traceFuel prog (n + 1) s
+                = s.pc :: traceFuel prog n t := by
+              simp [traceFuel, hstep]
+            rw [htrace, List.length_cons, hlen]
+          · have htrace : traceFuel prog (n + 1) s
+                = s.pc :: traceFuel prog n t := by
+              simp [traceFuel, hstep]
+            rw [htrace]
+            cases htr : traceFuel prog n t with
+            | nil => simp [htr] at hget
+            | cons a l =>
+                rw [htr] at hget
+                exact hget
+      | halted r t =>
+          simp only [runFuel, hstep] at h
+          cases h
+      | fault f' t =>
+          have h' := h
+          simp only [runFuel, hstep] at h'
+          injection h' with hf hs'
+          have ht : t = s :=
+            (step_fault_state_eq hstep).1
+          refine ⟨0, t, by omega,
+            by simp [runFuel, ht],
+            by rw [ht, hstep, hf, hs'],
+            hs'.symm, by simp [traceFuel, hstep],
+            by simp [traceFuel, hstep, ht]⟩
+
+/-- Fast-layer last-step decomposition, same reading
+    over the fast trace. -/
+theorem runFastTraceFuel_fault_last_step {fp : FProg} :
+    ∀ {n : Nat} {s s' : FState} {f : Fault},
+      (runFastTraceFuel fp n s).1 = .fault f s' →
+      ∃ m t, m < n
+        ∧ (runFastTraceFuel fp m s).1 = .running t
+        ∧ fStep fp t = .fault f s'
+        ∧ s' = t
+        ∧ (runFastTraceFuel fp n s).2.length = m + 1
+        ∧ (runFastTraceFuel fp n s).2.getLast?
+            = some t.pc := by
+  intro n
+  induction n with
+  | zero =>
+      intro s s' f h
+      simp [runFastTraceFuel] at h
+  | succ n ih =>
+      intro s s' f h
+      cases hstep : fStep fp s with
+      | running t =>
+          have hrun : (runFastTraceFuel fp n t).1
+              = .fault f s' := by
+            have h' := h
+            simp only [runFastTraceFuel, hstep] at h'
+            exact h'
+          obtain ⟨m, t', hm, hpre, hlast, hs', hlen,
+            hget⟩ := ih hrun
+          have hwhole : runFastTraceFuel fp (n + 1) s
+              = ((runFastTraceFuel fp n t).1,
+                  s.pc :: (runFastTraceFuel fp n t).2) := by
+            simp [runFastTraceFuel, hstep]
+          refine ⟨m + 1, t', by omega, ?_, hlast, hs',
+            ?_, ?_⟩
+          · have hpre' : runFastTraceFuel fp (m + 1) s
+                = ((runFastTraceFuel fp m t).1,
+                    s.pc :: (runFastTraceFuel fp m t).2) := by
+              simp [runFastTraceFuel, hstep]
+            rw [hpre']
+            exact hpre
+          · rw [hwhole]
+            simp only [List.length_cons]
+            omega
+          · rw [hwhole]
+            simp only []
+            cases htr : (runFastTraceFuel fp n t).2 with
+            | nil => simp [htr] at hget
+            | cons a l =>
+                rw [htr] at hget
+                exact hget
+      | halted r t =>
+          simp only [runFastTraceFuel, hstep] at h
+          cases h
+      | fault f' t =>
+          have h' := h
+          simp only [runFastTraceFuel, hstep] at h'
+          injection h' with hf hs'
+          have ht : t = s :=
+            (fStep_fault_state_eq hstep).1
+          refine ⟨0, t, by omega,
+            by simp [runFastTraceFuel, ht],
+            by rw [ht, hstep, hf, hs'],
+            hs'.symm, by simp [runFastTraceFuel, hstep],
+            by simp [runFastTraceFuel, hstep, ht]⟩
+
+/-- A fault across a fuel split is in exactly one
+    segment: the whole `m + n` run faults with `f` in
+    `s'` iff the first segment already faults so, or
+    it ends running in some `t` and the continuation
+    from `t` faults so. No fault is created or lost
+    at the split. -/
+theorem runFuel_fault_append_iff {prog : Prog}
+    {m n : Nat} {s s' : State} {f : Fault} :
+    runFuel prog (m + n) s = .fault f s'
+      ↔ runFuel prog m s = .fault f s'
+        ∨ ∃ t, runFuel prog m s = .running t
+            ∧ runFuel prog n t = .fault f s' := by
+  rw [runFuel_append]
+  cases hfirst : runFuel prog m s with
+  | running t =>
+      constructor
+      · intro h
+        exact Or.inr ⟨t, rfl, h⟩
+      · rintro (h | ⟨t', ht', h⟩)
+        · cases h
+        · injection ht' with ht'
+          subst ht'
+          exact h
+  | halted r t =>
+      constructor
+      · intro h
+        cases h
+      · rintro (h | ⟨t', ht', -⟩)
+        · cases h
+        · cases ht'
+  | fault f' t =>
+      constructor
+      · intro h
+        injection h with hf hs'
+        exact Or.inl (by rw [hf, hs'])
+      · rintro (h | ⟨t', ht', -⟩)
+        · exact h
+        · cases ht'
+
+/-- Fault stability under extra fuel: once a segment
+    faults, every larger fuel bound gives the same
+    fault outcome, the same trace, and so the same
+    fault pc and log sequence. -/
+theorem runFuel_fault_stable {prog : Prog}
+    {m : Nat} {s s' : State} {f : Fault}
+    (h : runFuel prog m s = .fault f s') (k : Nat) :
+    runFuel prog (m + k) s = .fault f s'
+      ∧ traceFuel prog (m + k) s = traceFuel prog m s
+      ∧ outcomeStatePc (runFuel prog (m + k) s) = s'.pc
+      ∧ outcomeLogs (runFuel prog (m + k) s)
+          = s'.logs := by
+  have hwhole : runFuel prog (m + k) s
+      = .fault f s' := by
+    rw [runFuel_append, h]
+  refine ⟨hwhole, ?_, by rw [hwhole]; rfl,
+    by rw [hwhole]; rfl⟩
+  exact traceFuel_append_terminal m k s (by
+    rw [h]
+    simp [outcomeClass])
+
+/-- Fast-layer fuel-split fault boundary, same
+    reading: the fault is in the first segment or in
+    the continuation from its running boundary state,
+    exactly one of the two. -/
+theorem runFastTraceFuel_fault_append_iff {fp : FProg}
+    {m n : Nat} {s s' : FState} {f : Fault} :
+    (runFastTraceFuel fp (m + n) s).1 = .fault f s'
+      ↔ (runFastTraceFuel fp m s).1 = .fault f s'
+        ∨ ∃ t, (runFastTraceFuel fp m s).1
+              = .running t
+            ∧ (runFastTraceFuel fp n t).1
+                = .fault f s' := by
+  cases hfirst : (runFastTraceFuel fp m s).1 with
+  | running t =>
+      have hsplit := runFastTraceFuel_append_running
+        fp m n s t hfirst
+      constructor
+      · intro h
+        refine Or.inr ⟨t, rfl, ?_⟩
+        rw [hsplit] at h
+        exact h
+      · rintro (h | ⟨t', ht', h⟩)
+        · cases h
+        · injection ht' with ht'
+          subst ht'
+          rw [hsplit]
+          exact h
+  | halted r t =>
+      have hsplit := runFastTraceFuel_append_halted
+        fp m n s t r hfirst
+      constructor
+      · intro h
+        rw [hsplit, hfirst] at h
+        cases h
+      · rintro (h | ⟨t', ht', -⟩)
+        · cases h
+        · cases ht'
+  | fault f' t =>
+      have hsplit := runFastTraceFuel_append_fault
+        fp m n s t f' hfirst
+      constructor
+      · intro h
+        rw [hsplit, hfirst] at h
+        injection h with hf hs'
+        exact Or.inl (by rw [hf, hs'])
+      · rintro (h | ⟨t', ht', -⟩)
+        · rw [hsplit, hfirst]
+          exact h
+        · cases ht'
+
+/-- Fast fault stability under extra fuel: same
+    outcome and same trace at every larger fuel
+    bound, so the same fault pc and log sequence. -/
+theorem runFastTraceFuel_fault_stable {fp : FProg}
+    {m : Nat} {s s' : FState} {f : Fault}
+    (h : (runFastTraceFuel fp m s).1 = .fault f s')
+    (k : Nat) :
+    runFastTraceFuel fp (m + k) s
+        = runFastTraceFuel fp m s
+      ∧ fOutcomeStatePc
+            (runFastTraceFuel fp (m + k) s).1 = s'.pc
+      ∧ fOutcomeLogs
+            (runFastTraceFuel fp (m + k) s).1
+          = s'.logs := by
+  have hwhole := runFastTraceFuel_append_fault
+    fp m k s s' f h
+  refine ⟨hwhole, ?_, ?_⟩ <;> rw [hwhole, h] <;> rfl
+
+/-- Fault across an arbitrary running checkpoint
+    chain: the whole `ms.sum + k` run faults with `f`
+    in `s'` iff the `k`-fuel continuation from the
+    chain end faults so; the chain prefix ends running
+    (it contains no fault), its trace of length
+    exactly `ms.sum` prefixes the whole trace, and
+    the whole fault pc and log sequence are the
+    continuation's. -/
+theorem runningCheckpoints_fault_iff {fp : FProg}
+    {s send s' : FState} {ms : List Nat} {k : Nat}
+    {f : Fault}
+    (hchain : RunningCheckpoints fp s ms send) :
+    ((runFastTraceFuel fp (ms.sum + k) s).1
+        = .fault f s'
+      ↔ (runFastTraceFuel fp k send).1 = .fault f s')
+      ∧ fOutcomeClass
+            (runFastTraceFuel fp ms.sum s).1 = .running
+      ∧ ∃ pre : List Nat, pre.length = ms.sum
+          ∧ (runFastTraceFuel fp (ms.sum + k) s).2
+              = pre ++ (runFastTraceFuel fp k send).2
+      ∧ fOutcomeLogs
+            (runFastTraceFuel fp (ms.sum + k) s).1
+          = fOutcomeLogs
+              (runFastTraceFuel fp k send).1
+      ∧ fOutcomeStatePc
+            (runFastTraceFuel fp (ms.sum + k) s).1
+          = fOutcomeStatePc
+              (runFastTraceFuel fp k send).1 := by
+  obtain ⟨pre, hlen, hwhole⟩ :=
+    runFastTraceFuel_runningCheckpoints hchain k
+  have houtcome :=
+    runFastTraceFuel_runningCheckpoints_outcome
+      hchain k
+  exact ⟨by rw [houtcome],
+    (runningCheckpoints_classification hchain).1,
+    pre, hlen, by rw [hwhole], by rw [houtcome],
+    by rw [houtcome]⟩
+
+/-- Fault reading of the outcome simulation relation:
+    a related fast fault is a semantics fault with the
+    same fault value in the abstracted state, and a
+    related semantics fault comes from a fast fault
+    with the same value abstracting to its state; pc
+    and log sequence agree in all classes. -/
+theorem absOutcomeSim_fault_characterization
+    {o : FOutcome} {a : Outcome}
+    (h : AbsOutcomeSim o a) :
+    (∀ (f : Fault) (s : FState), o = .fault f s →
+        a = .fault f (absState s))
+      ∧ (∀ (f : Fault) (t : State), a = .fault f t →
+          ∃ s, o = .fault f s ∧ t = absState s)
+      ∧ fOutcomeStatePc o = outcomeStatePc a
+      ∧ fOutcomeLogs o = outcomeLogs a := by
+  obtain ⟨rfl, -⟩ := absOutcomeSim_iff.mp h
+  refine ⟨fun f s ho => by rw [ho]; rfl, ?_,
+    absOutcomeSim_outcomePc h, absOutcomeSim_logs h⟩
+  intro f t ha
+  cases o with
+  | running s =>
+      simp [absOutcome] at ha
+  | halted r s =>
+      simp [absOutcome] at ha
+  | fault f' s =>
+      injection ha with hf ht
+      exact ⟨s, by rw [hf], ht.symm⟩
+
+/-- Fault correspondence across the abstraction at
+    every fuel: under the destination bound, from
+    related entry states the fast execution faults
+    with `f` in `s'` iff the semantics execution
+    faults with the same `f` in `absState s'`, the pc
+    traces are identical, and in the fault case the
+    fault pc and log sequence agree; the fault class
+    itself is shared. -/
+theorem absSim_fault_trace_log {fp : FProg}
+    (hbound : fDstBoundOk fp = true)
+    (n : Nat) (s : FState) (a : State)
+    (hsim : AbsSim s a) :
+    ((∀ (f : Fault) (s' : FState),
+        (runFastTraceFuel fp n s).1 = .fault f s' →
+        runFuel (absProg fp) n a
+          = .fault f (absState s'))
+      ∧ (∀ (f : Fault) (t : State),
+          runFuel (absProg fp) n a = .fault f t →
+          ∃ s', (runFastTraceFuel fp n s).1
+              = .fault f s'
+            ∧ t = absState s'))
+      ∧ (runFastTraceFuel fp n s).2
+          = traceFuel (absProg fp) n a
+      ∧ (∀ (f : Fault) (s' : FState),
+          (runFastTraceFuel fp n s).1 = .fault f s' →
+          fOutcomeLogs (runFastTraceFuel fp n s).1
+              = outcomeLogs
+                  (runFuel (absProg fp) n a)
+            ∧ fOutcomeStatePc
+                  (runFastTraceFuel fp n s).1 = s'.pc
+            ∧ outcomeStatePc
+                  (runFuel (absProg fp) n a) = s'.pc)
+      ∧ (fOutcomeClass (runFastTraceFuel fp n s).1
+            = .fault
+          ↔ outcomeClass (runFuel (absProg fp) n a)
+              = .fault) := by
+  obtain ⟨hout, htrace⟩ :=
+    runFastTraceFuel_absSim_of_dstBoundOk hbound n s a
+      hsim
+  obtain ⟨hfwd, hbwd, _, hlogs⟩ :=
+    absOutcomeSim_fault_characterization hout
+  refine ⟨⟨hfwd, hbwd⟩, htrace, ?_,
+    by rw [absSim_outcome_class hbound n s a hsim]⟩
+  intro f s' hfast
+  refine ⟨hlogs, by rw [hfast]; rfl, ?_⟩
+  rw [hfwd f s' hfast]
+  rfl
+
+/-- Fault characterization at the serialized entry,
+    whole-text slice: a whole-program fault with any
+    fault value other than the guard pcOutOfText fault
+    is a fast fault and a slice fault with the same
+    value (the slice outcome equals the whole-program
+    outcome outright), with identical pc traces and
+    log sequences and the guard pc absent from the
+    trace; the guard fault itself is the exact
+    exception, where the fast execution faults at the
+    guard pc, that pc is in the whole trace, and the
+    slice outcome is not the whole-program outcome.
+    Composes the guard discharge
+    (`serEntry_wholeSlice_outcome_trace_of_ne_guard_fault`)
+    with the abstraction fault correspondence. -/
+theorem serEntry_wholeSlice_fault_characterization
+    {fp : FProg}
+    {imageLen entryPc n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32) :
+    (∀ (f : Fault) (s' : State),
+        runFuel (absProg fp) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog)
+          = .fault f s' →
+        f ≠ .pcOutOfText fp.slotCount →
+        (∃ t, (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1 = .fault f t
+            ∧ s' = absState t)
+          ∧ runFuel
+              (progOfSlice 0
+                (fpSliceSlots fp 0 (fp.slotCount + 1))
+                fp.syscalls fp.textOffset fp.imageLen
+                fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+            = .fault f s'
+          ∧ traceFuel
+              (progOfSlice 0
+                (fpSliceSlots fp 0 (fp.slotCount + 1))
+                fp.syscalls fp.textOffset fp.imageLen
+                fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+            = traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+          ∧ (runFastTraceFuel fp n
+                (serFastEntry imageLen entryPc entries
+                  ix prog)).2
+              = traceFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+          ∧ fOutcomeLogs
+                (runFastTraceFuel fp n
+                  (serFastEntry imageLen entryPc
+                    entries ix prog)).1
+              = outcomeLogs
+                  (runFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc
+                      entries ix prog))
+          ∧ fp.slotCount ∉ traceFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+          ∧ outcomeStatePc
+                (runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)) = s'.pc)
+      ∧ (∀ s' : State,
+          runFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+            = .fault (.pcOutOfText fp.slotCount) s' →
+          (∃ t, (runFastTraceFuel fp n
+                (serFastEntry imageLen entryPc entries
+                  ix prog)).1
+              = .fault (.pcOutOfText fp.slotCount) t
+              ∧ s' = absState t)
+            ∧ runFuel
+                (progOfSlice 0
+                  (fpSliceSlots fp 0 (fp.slotCount + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+              ≠ runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+            ∧ fp.slotCount ∈ traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)) := by
+  have hsim := absSim_serEntry imageLen entryPc
+    entries ix prog
+  constructor
+  · intro f s' hwhole hf
+    have hne : ¬ ∃ s'', runFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog)
+        = .fault (.pcOutOfText fp.slotCount) s'' :=
+      fun ⟨s'', hguard⟩ => hf
+        (Option.some.inj
+          (congrArg outcomeFault
+            (hwhole.symm.trans hguard)))
+    have hdis :=
+      serEntry_wholeSlice_outcome_trace_of_ne_guard_fault
+        hbound hWF hcount hix hprog hne
+    have htrace := hdis.2.2.1
+    have hlogs := hdis.2.2.2.1
+    have houtcome := hdis.2.2.2.2.1
+    have hguard := hdis.2.2.2.2.2
+    obtain ⟨t, hfast, ht⟩ :=
+      (absSim_runFuel_fault_iff hbound hsim).mpr hwhole
+    have hfastTrace :=
+      (runFastTraceFuel_absSim_of_dstBoundOk hbound n
+        (serFastEntry imageLen entryPc entries ix prog)
+        (serAbsEntry imageLen entryPc entries ix prog)
+        hsim).2
+    exact ⟨⟨t, hfast, ht⟩, by rw [houtcome, hwhole],
+      htrace, hfastTrace, by rw [hlogs, houtcome],
+      hguard, by simp [hwhole, outcomeStatePc]⟩
+  · intro s' hwhole
+    obtain ⟨t, hfast, ht⟩ :=
+      (absSim_runFuel_fault_iff hbound hsim).mpr hwhole
+    exact ⟨⟨t, hfast, ht⟩,
+      fun heq => wholeSlice_runFuel_ne_guard_fault
+        n _ s' (by rw [heq, hwhole]),
+      ((runFuel_pcOutOfText_iff).mp
+        ⟨s', hwhole⟩).1⟩
+
+/-- Checkpoint form at the serialized entry: an
+    arbitrary fast checkpoint chain from the serialized
+    entry whose continuation faults with a non-guard
+    fault `f` in `t` makes the whole fast execution
+    fault with `f` in `t`, and the whole-program and
+    whole-text-slice executions fault with the same
+    `f` in `absState t`, traces and logs identical and
+    the guard pc absent. Only the continuation fault
+    has to be checked; the running chain segments
+    discharge themselves. -/
+theorem serEntry_wholeSlice_checkpoint_fault
+    {fp : FProg}
+    {imageLen entryPc k : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    {send t : FState} {ms : List Nat} {f : Fault}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hchain : RunningCheckpoints fp
+      (serFastEntry imageLen entryPc entries ix prog)
+      ms send)
+    (hcont : (runFastTraceFuel fp k send).1
+        = .fault f t)
+    (hf : f ≠ .pcOutOfText fp.slotCount) :
+    (runFastTraceFuel fp (ms.sum + k)
+        (serFastEntry imageLen entryPc entries ix
+          prog)).1 = .fault f t
+      ∧ runFuel (absProg fp) (ms.sum + k)
+            (serAbsEntry imageLen entryPc entries ix
+              prog)
+          = .fault f (absState t)
+      ∧ runFuel
+            (progOfSlice 0
+              (fpSliceSlots fp 0 (fp.slotCount + 1))
+              fp.syscalls fp.textOffset fp.imageLen
+              fp.textLen) (ms.sum + k)
+            (serAbsEntry imageLen entryPc entries ix
+              prog)
+          = .fault f (absState t)
+      ∧ (runFastTraceFuel fp (ms.sum + k)
+            (serFastEntry imageLen entryPc entries ix
+              prog)).2
+          = traceFuel (absProg fp) (ms.sum + k)
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+      ∧ fOutcomeLogs
+            (runFastTraceFuel fp (ms.sum + k)
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+          = outcomeLogs
+              (runFuel (absProg fp) (ms.sum + k)
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+      ∧ fp.slotCount ∉ traceFuel (absProg fp)
+            (ms.sum + k)
+            (serAbsEntry imageLen entryPc entries ix
+              prog) := by
+  have hsim := absSim_serEntry imageLen entryPc
+    entries ix prog
+  have hfastWhole : (runFastTraceFuel fp (ms.sum + k)
+        (serFastEntry imageLen entryPc entries ix
+          prog)).1 = .fault f t := by
+    rw [runFastTraceFuel_runningCheckpoints_outcome
+      hchain k]
+    exact hcont
+  have hwhole : runFuel (absProg fp) (ms.sum + k)
+        (serAbsEntry imageLen entryPc entries ix prog)
+      = .fault f (absState t) :=
+    (absSim_runFuel_fault_iff hbound hsim).mp
+      ⟨t, hfastWhole, rfl⟩
+  obtain ⟨-, -, -, -, -, hguardNot, -⟩ :=
+    (serEntry_wholeSlice_fault_characterization
+      hbound hWF hcount hix hprog).1 f (absState t)
+      hwhole hf
+  obtain ⟨-, hslice, -, hfastTrace, hlogs, -, -⟩ :=
+    (serEntry_wholeSlice_fault_characterization
+      hbound hWF hcount hix hprog).1 f (absState t)
+      hwhole hf
+  exact ⟨hfastWhole, hwhole, hslice, hfastTrace,
+    hlogs, hguardNot⟩
+
+
 
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
