@@ -1503,3 +1503,30 @@ absent, behavior unchecked, verified fresh, not an audit. SPL Token
 Swap candidate skipped: official ID address is an empty
 system-owned account on mainnet, not a deployed program.
 1044 tests.
+
+## 2026-12-29 iteration 52
+Validator: Pausable + DefaultAccountState combo multisig leg 75
+cases exact bytes refusals unchanged. Paused vs frozen precedence
+splits by direction: transfer and delegate transfer into a frozen
+destination while paused refuse Custom 67 MintPaused, transfer out,
+MintTo in, and burn from frozen while paused refuse Custom 17
+AccountFrozen, plain transfer Custom 31. Approve and revoke on a
+frozen account refuse Custom 17, freeze gates delegate admin that
+pause does not. Thaw, re-freeze, and UpdateDefaultAccountState land
+while paused at threshold; clearing freeze authority strands frozen
+(Custom 16/29), clearing pause authority while paused strands paused
+(Custom 15), empty frozen and live accounts still close. Bridge:
+all results composed into one exact distance statement in Lean
+(BridgeDistance), whole-text correspondence outright, proper-slice
+trichotomy with failing lddw truncation and in-text bound failure
+named, static route antecedents stated exactly and still
+undischarged for proper Memo slices, census 3358/7024 47.8% over
+131 executions jumps165/629 opcode 0xaf and 65/67 abort sites
+unvisited equivalence not proved. Receipt Metaplex Candy Machine
+v3 fifty-fifth, ID verified official Metaplex official-links,
+legacy deprecated labelled, off-curve PDA authority, no verified
+build record, IDL/security absent, behavior unchecked, verified
+fresh, not an audit. Outreach 0 stars 2 forks starter issues
+unclaimed, awesome PRs open, Up For Grabs merged, quantum-escrow
+no reply, georgijecerovic45 fork clean HEAD c701f11.
+1059 tests.
