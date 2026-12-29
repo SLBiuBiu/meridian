@@ -7651,6 +7651,193 @@ def check_token_2022_multisig_cpi_guard_helper(out):
     ), cg
 
 
+
+def check_token_2022_multisig_scaled_ui_amount(out):
+    su = out["token_2022_multisig_scaled_ui_amount"]
+    assert (
+        su["preload"] == "agave genesis --bpf-program"
+    ), su
+    assert su["all_agree"] and su["pre_state_match"], su
+    assert (
+        su["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    ), su
+    assert (
+        su["multisig_len"] == 355 and
+        len(set(su["members"])) == 3
+    ), su
+    assert (
+        su["mint_len"] == 226 and su["account_len"] == 165
+    ), su
+    assert (
+        su["multiplier_authority_before"] ==
+        su["multisig_account"] and
+        su["multiplier_authority_rotated_to"] !=
+        su["multisig_account"] and
+        su["multiplier_authority_after"] is None and
+        su["multiplier_authority_decoded"] is None
+    ), su
+    assert (
+        su["initial_multiplier"] == 2.5 and
+        su["updated_multiplier"] == 4.0 and
+        su["scheduled_multiplier"] == 10.0 and
+        su["scheduled_effective_timestamp"] ==
+        4102444800 and
+        su["overwritten_multiplier"] == 5.0 and
+        su["multiplier_after"] == 6.25 and
+        su["multiplier_decoded"] == 6.25 and
+        su["new_multiplier_after"] == 6.25 and
+        su["new_multiplier_decoded"] == 6.25 and
+        su["effective_timestamp_after"] == 0 and
+        su["effective_timestamp_decoded"] == 0 and
+        su["spare_multiplier_after"] == 3.0 and
+        su["spare_authority_after"] ==
+        su["multisig_account"]
+    ), su
+    assert (
+        su["invalid_scale_error_code"] == 66 and
+        su["no_authority_error_code"] == 29 and
+        su["authority_not_supported_error_code"] == 15
+    ), su
+    assert (
+        su["supply_after"] == 961353 and
+        su["src_amount_after"] == 849337 and
+        su["dst_amount_after"] == 112016
+    ), su
+    assert (
+        su["mint_tail_hex"] ==
+        "0119003800" + "00" * 32 +
+        "0000000000001940" + "00" * 8 +
+        "0000000000001940"
+    ), su
+    assert (
+        [c["label"] for c in su["cases"]] == ['initialize-spare-zero-multiplier',
+        'initialize-spare-negative-multiplier',
+        'initialize-spare-nan-multiplier',
+        'initialize-spare-no-authority',
+        'initialize-spare-again-overwrites',
+        'amount-to-ui-amount-initial',
+        'ui-amount-to-amount-initial',
+        'get-account-data-size', 'transfer-checked-raw',
+        'amount-to-ui-amount-truncated',
+        'ui-amount-to-amount-truncated', 'update-one-member',
+        'update-duplicate-member',
+        'update-member-and-nonmember',
+        'update-unsigned-beside-one-member',
+        'update-wrong-authority',
+        'update-zero-multiplier-two-members',
+        'update-nan-multiplier-two-members',
+        'update-two-members', 'amount-to-ui-amount-updated',
+        'ui-amount-to-amount-updated',
+        'update-schedule-future-two-members',
+        'amount-to-ui-amount-future-pending',
+        'update-overwrite-scheduled-two-members',
+        'amount-to-ui-amount-overwritten',
+        'rotate-one-member', 'rotate-duplicate-member',
+        'rotate-member-and-nonmember',
+        'rotate-unsigned-beside-one-member',
+        'rotate-wrong-authority',
+        'rotate-two-members-to-plain-key',
+        'update-by-former-multisig', 'update-by-plain-key',
+        'amount-to-ui-amount-plain-key',
+        'rotate-back-by-plain-key', 'clear-one-member',
+        'clear-duplicate-member',
+        'clear-member-and-nonmember',
+        'clear-unsigned-beside-one-member',
+        'clear-wrong-authority', 'clear-two-members',
+        'update-after-clear-multisig',
+        'update-after-clear-plain-key', 'rotate-after-clear',
+        'clear-again-after-clear',
+        'amount-to-ui-amount-after-clear',
+        'ui-amount-to-amount-after-clear',
+        'amount-to-ui-amount-one-unit-after-clear',
+        'ui-amount-to-amount-one-unit-after-clear',
+        'transfer-checked-after-clear', 'mint-to-after-clear',
+        'burn-after-clear', 'transfer-plain-after-clear',
+        'initialize-again-on-mint',
+        'update-unknown-subdiscriminant']
+    ), su
+    assert (
+        [c["actual_ok"] for c in su["cases"]] == [False,
+        False, False, True, True, True, True, True, True,
+        True, True, False, False, False, False, False, False,
+        False, True, True, True, True, True, True, True,
+        False, False, False, False, False, True, False, True,
+        True, True, False, False, False, False, False, True,
+        False, False, False, False, True, True, True, True,
+        True, True, True, True, False, False]
+    ), su
+    assert (
+        [c["error_kind"] for c in su["cases"]] == ['Custom',
+        'Custom', 'Custom', None, None, None, None, None,
+        None, None, None, 'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature', 'Custom', 'Custom',
+        'Custom', None, None, None, None, None, None, None,
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature', 'Custom', None, 'Custom',
+        None, None, None, 'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature',
+        'MissingRequiredSignature', 'Custom', None, 'Custom',
+        'Custom', 'Custom', 'Custom', None, None, None, None,
+        None, None, None, None, 'Custom', 'Custom']
+    ), su
+    assert (
+        [c["error_code"] for c in su["cases"]] == [66, 66, 66,
+        None, None, None, None, None, None, None, None, None,
+        None, None, None, 4, 66, 66, None, None, None, None,
+        None, None, None, None, None, None, None, 4, None, 4,
+        None, None, None, None, None, None, None, 4, None, 29,
+        29, 15, 15, None, None, None, None, None, None, None,
+        None, 6, 12]
+    ), su
+    assert (
+        [c["signers"] for c in su["cases"]] == [[], [], [],
+        [], [], [], [], [], ['holder'], [], [], ['member_a'],
+        ['member_a'], ['member_a', 'mallory'], ['member_a'],
+        ['member_a', 'member_b'], ['member_a', 'member_b'],
+        ['member_a', 'member_c'], ['member_a', 'member_b'],
+        [], [], ['member_b', 'member_c'], [],
+        ['member_a', 'member_c'], [], ['member_a'],
+        ['member_a'], ['member_a', 'mallory'], ['member_a'],
+        ['member_a', 'member_b'], ['member_a', 'member_c'],
+        ['member_a', 'member_b'], ['new_key'], [],
+        ['new_key'], ['member_a'], ['member_a'],
+        ['member_a', 'mallory'], ['member_a'],
+        ['member_a', 'member_b'], ['member_b', 'member_c'],
+        ['member_a', 'member_b'], ['new_key'],
+        ['member_a', 'member_b'], ['member_b', 'member_c'],
+        [], [], [], [], ['holder'], ['mint_key'], ['holder'],
+        ['holder'], [], ['member_a', 'member_b']]
+    ), su
+    assert (
+        [c["return_data_hex"] for c in su["cases"]] == [None,
+        None, None, None, None, '322e35', '3f420f0000000000',
+        'a500000000000000', None, '322e323439393932',
+        '9cbb0d0000000000', None, None, None, None, None,
+        None, None, None, '34', '90d0030000000000', None,
+        '34', None, '35', None, None, None, None, None, None,
+        None, None, '362e3235', None, None, None, None, None,
+        None, None, None, None, None, None, '362e3235',
+        '40420f0000000000', '302e303030303036',
+        '0000000000000000', None, None, None, None, None,
+        None]
+    ), su
+    assert all(
+        c["state_match"] and c["lamports_match"] and
+        c["return_match"]
+        for c in su["cases"]
+    ), su
+    assert all(
+        c["unchanged"] for c in su["cases"]
+        if not c["actual_ok"]
+    ), su
+
+
 SECTION_CHECKS = {
     "lifecycle": check_lifecycle,
     "memo": check_memo,
@@ -7729,6 +7916,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_pausable_authority,
     "token_2022_multisig_cpi_guard_helper":
         check_token_2022_multisig_cpi_guard_helper,
+    "token_2022_multisig_scaled_ui_amount":
+        check_token_2022_multisig_scaled_ui_amount,
     "address_lookup_table": check_address_lookup_table,
     "address_lookup_table_close_cap": check_address_lookup_table_close_cap,
     "v0_lookup_table": check_v0_lookup_table,
