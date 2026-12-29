@@ -27019,8 +27019,7 @@ def _multisig_cpi_guard_ops_leg(url, payer):
     helper_kp = throwaway("helper-program")
     account_kps = {
         role: throwaway(role.replace("_", "-"))
-        for role in ("multisig", "multisig2", "mint")
-        + CGO_SOURCES}
+        for role in ("multisig", "multisig2", "mint", *CGO_SOURCES)}
     multisig = account_kps["multisig"].pubkey
     multisig2 = account_kps["multisig2"].pubkey
     mint = account_kps["mint"].pubkey

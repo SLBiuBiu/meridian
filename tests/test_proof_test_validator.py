@@ -11504,11 +11504,11 @@ class TransactionShapeTest(unittest.TestCase):
                 "020b000100010000000000"}))
 
     def _multisig_cpi_guard_ops_addresses(self):
-        roles = (("member_a", "member_b", "member_c",
-                  "mallory", "holder", "delegate",
-                  "new_owner", "multisig", "multisig2",
-                  "mint", "wallet", "helper")
-                 + test_validator.CGO_SOURCES)
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "delegate",
+                 "new_owner", "multisig", "multisig2",
+                 "mint", "wallet", "helper",
+                 *test_validator.CGO_SOURCES)
         return {role: bytes([n]) * 32
                 for n, role in enumerate(roles, start=201)}
 
@@ -11727,7 +11727,7 @@ class TransactionShapeTest(unittest.TestCase):
         assert len(codes) == len(cases), len(codes)
         rows = []
         for (label, instruction, ok, _reason, signers,
-             model), kind, code in zip(cases, kinds, codes):
+             model), kind, code in zip(cases, kinds, codes, strict=True):
             via = instruction[0] == \
                 self._multisig_cpi_guard_ops_addresses()[
                     "helper"]

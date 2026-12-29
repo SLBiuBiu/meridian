@@ -7757,7 +7757,8 @@ def check_token_2022_multisig_cpi_guard_ops(out):
         'cpi-set-close-authority-from-locked-' 'source-one-member',
         'cpi-set-close-authority-from-locked-' 'source-duplicate-member',
         'cpi-set-close-authority-from-locked-' 'source-member-and-nonmember',
-        'cpi-set-close-authority-from-locked-' 'source-unsigned-multisig-beside-one-member',
+        'cpi-set-close-authority-from-locked-'
+        'source-unsigned-multisig-beside-one-member',
         'cpi-set-close-authority-from-locked-' 'source-wrong-authority',
         'direct-set-close-authority-while-locked',
         'cpi-clear-close-authority-by-owner-from-' 'locked-source',
