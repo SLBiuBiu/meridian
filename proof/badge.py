@@ -148,6 +148,9 @@ RECEIPTS = {
     "wormhole-token-bridge":
         "proof/receipts/"
         "wormhole-token-bridge-2026-12-29.json",
+    "mpl-account-compression":
+        "proof/receipts/"
+        "mpl-account-compression-2026-12-29.json",
 }
 
 COLORS = {
