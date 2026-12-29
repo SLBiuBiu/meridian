@@ -142,6 +142,9 @@ RECEIPTS = {
     "metaplex-inscription":
         "proof/receipts/"
         "metaplex-inscription-2026-12-28.json",
+    "circle-cctp-token-messenger-minter-v2":
+        "proof/receipts/"
+        "circle-cctp-token-messenger-minter-v2-2026-12-29.json",
 }
 
 COLORS = {

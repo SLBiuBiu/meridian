@@ -1991,5 +1991,58 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertTrue(r["not_an_audit"])
 
 
+    def test_circle_cctp_token_messenger_minter_v2_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "circle-cctp-token-messenger-minter-v2"
+                  "-2026-12-29.json")
+        r = json.loads(path.read_text())
+        # ID verified directly in Circle's official CCTP
+        # docs (developers.circle.com/cctp/references/
+        # solana-programs): the mainnet program addresses
+        # table names TokenMessengerMinterV2 at this
+        # address, domain 5. This pins deployed bytes and
+        # authority only; behavior is unchecked and this
+        # is not an audit.
+        self.assertEqual(
+            r["label"],
+            "Circle CCTP TokenMessengerMinterV2")
+        self.assertEqual(
+            r["program_id"],
+            "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe")
+        self.assertEqual(r["program"]["bytecode_len"],
+                         716232)
+        self.assertEqual(r["elf"]["text_len"], 645064)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         343322709)
+        self.assertEqual(r["staleness_at_issue"]["status"],
+                         "fresh")
+        # Live upgrade authority is an on-curve keypair: a
+        # private key can sign for it directly; hardware
+        # custody and key sharing are not readable.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "HaxwvTGZFT7K8yvQKaUNZxyD593jr4gXCppu4uqQhyXK")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "on-curve keypair")
+        # No verified-build record under the authority;
+        # absence is pinned, so one appearing stales this
+        # receipt. No rebuild is run, so source
+        # correspondence is unchecked.
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        self.assertEqual(
+            r["authority"]["verified_build"]["deployed_slot"],
+            343322709)
+        # Canonical IDL and security metadata both absent;
+        # absences pinned.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
+
 if __name__ == "__main__":
     unittest.main()
