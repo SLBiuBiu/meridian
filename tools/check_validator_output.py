@@ -6650,6 +6650,266 @@ def check_token_2022_multisig_pausable(out):
     ), pa
 
 
+def check_token_2022_multisig_pausable_transfer_fee(out):
+    pt = out["token_2022_multisig_pausable_transfer_fee"]
+    assert (
+        pt["preload"] == "agave genesis --bpf-program"
+    ), pt
+    assert pt["all_agree"] and pt["pre_state_match"], pt
+    assert (
+        pt["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    ), pt
+    assert (
+        pt["multisig_len"] == 355 and
+        len(set(pt["members"])) == 3
+    ), pt
+    assert (
+        pt["mint_len"] == 315 and pt["account_len"] == 182
+    ), pt
+    assert (
+        pt["pause_authority_account"] ==
+        pt["multisig_account"] and
+        pt["config_authority_after"] ==
+        pt["multisig_account"] and
+        pt["withdraw_authority_after"] ==
+        pt["multisig_account"] and
+        pt["pause_authority_decoded"] ==
+        pt["multisig_account"] and
+        pt["paused_after"] is False and
+        pt["paused_decoded"] is False
+    ), pt
+    assert (
+        pt["mint_paused_error_code"] == 67 and
+        pt["mint_required_error_code"] == 31 and
+        pt["fee_mismatch_error_code"] == 32
+    ), pt
+    assert (
+        pt["fee_basis_points"] == 250 and
+        pt["fee_maximum"] == 4000 and
+        pt["epoch_after"] == pt["fee_epoch"] and
+        pt["new_fee_basis_points"] == 500 and
+        pt["new_fee_maximum"] == 9000 and
+        pt["new_fee_epoch"] == pt["fee_epoch"] + 2 and
+        pt["older_fee_decoded"] ==
+        [pt["fee_epoch"], 4000, 250] and
+        pt["newer_fee_decoded"] ==
+        [pt["fee_epoch"] + 2, 9000, 500] and
+        pt["mint_withheld_decoded"] == 0
+    ), pt
+    assert (
+        pt["supply_after"] == 990020 and
+        pt["src_amount_after"] == 739997 and
+        pt["src_withheld_after"] == 0 and
+        pt["dst_amount_after"] == 244759 and
+        pt["dst_withheld_after"] == 251 and
+        pt["fee_dst_amount_after"] == 5013 and
+        pt["fee_dst_withheld_after"] == 0 and
+        pt["mint_withheld_after"] == 0
+    ), pt
+    assert (
+        pt["dst_tail_hex"] ==
+        "0202000800fb000000000000001b000000" and
+        pt["fee_dst_tail_hex"] ==
+        "020200080000000000000000001b000000" and
+        pt["src_tail_hex"] ==
+        "020200080000000000000000001b000000"
+    ), pt
+    assert (
+        [c["label"] for c in pt["cases"]] ==
+        [
+         'transfer-plain-before-pause',
+         'transfer-with-fee-wrong-fee-before-pause',
+         'transfer-checked-capped-fee-before-pause',
+         'pause-one-member',
+         'pause-duplicate-member',
+         'pause-member-and-nonmember',
+         'pause-unsigned-multisig-beside-one-member',
+         'pause-wrong-authority',
+         'pause-two-members',
+         'pause-again-three-members',
+         'transfer-checked-while-paused',
+         'transfer-with-fee-correct-fee-while-paused',
+         'transfer-with-fee-wrong-fee-while-paused',
+         'transfer-plain-while-paused',
+         'mint-to-while-paused',
+         'burn-checked-while-paused',
+         'harvest-dst-withheld-while-paused',
+         'withdraw-from-mint-one-member-while-paused',
+         'withdraw-from-mint-while-paused',
+         'set-transfer-fee-one-member-while-paused',
+         'set-transfer-fee-while-paused',
+         'resume-one-member',
+         'resume-wrong-authority',
+         'resume-two-members',
+         'transfer-with-fee-after-resume-older-fee',
+         'transfer-with-fee-newer-fee-stated-after-resume',
+         'mint-to-after-resume',
+         'burn-after-resume',
+         'pause-again-two-members',
+         'withdraw-dst-withheld-one-member-while-paused',
+         'withdraw-dst-withheld-while-paused',
+         'resume-three-members',
+         'transfer-checked-after-final-resume']
+    ), pt
+    assert (
+        [c["actual_ok"] for c in pt["cases"]] ==
+        [
+         False,
+         False,
+         True,
+         False,
+         False,
+         False,
+         False,
+         False,
+         True,
+         True,
+         False,
+         False,
+         False,
+         False,
+         False,
+         False,
+         True,
+         False,
+         True,
+         False,
+         True,
+         False,
+         False,
+         True,
+         True,
+         False,
+         True,
+         True,
+         True,
+         False,
+         True,
+         True,
+         True]
+    ), pt
+    assert (
+        [c["error_kind"] for c in pt["cases"]] ==
+        [
+         'Custom',
+         'Custom',
+         None,
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         None,
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         'Custom',
+         None,
+         'MissingRequiredSignature',
+         None,
+         'MissingRequiredSignature',
+         None,
+         'MissingRequiredSignature',
+         'Custom',
+         None,
+         None,
+         'Custom',
+         None,
+         None,
+         None,
+         'MissingRequiredSignature',
+         None,
+         None,
+         None]
+    ), pt
+    assert (
+        [c["error_code"] for c in pt["cases"]] ==
+        [
+         31,
+         32,
+         None,
+         None,
+         None,
+         None,
+         None,
+         4,
+         None,
+         None,
+         67,
+         67,
+         67,
+         31,
+         67,
+         67,
+         None,
+         None,
+         None,
+         None,
+         None,
+         None,
+         4,
+         None,
+         None,
+         32,
+         None,
+         None,
+         None,
+         None,
+         None,
+         None,
+         None]
+    ), pt
+    assert (
+        [c["signers"] for c in pt["cases"]] ==
+        [
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['member_a'],
+         ['member_a'],
+         ['member_a', 'mallory'],
+         ['member_a'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_b'],
+         ['member_a', 'member_b', 'member_c'],
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['holder'],
+         ['mint_key'],
+         ['holder'],
+         [],
+         ['member_a'],
+         ['member_a', 'member_b'],
+         ['member_c'],
+         ['member_b', 'member_c'],
+         ['member_b'],
+         ['member_b', 'member_c'],
+         ['member_b', 'member_c'],
+         ['holder'],
+         ['holder'],
+         ['mint_key'],
+         ['holder'],
+         ['member_a', 'member_c'],
+         ['member_a'],
+         ['member_b', 'member_c'],
+         ['member_a', 'member_b', 'member_c'],
+         ['holder']]
+    ), pt
+    assert all(
+        c["state_match"] and c["lamports_match"]
+        for c in pt["cases"]
+    ), pt
+    assert all(
+        c["unchanged"] for c in pt["cases"]
+        if not c["actual_ok"]
+    ), pt
+
+
 def check_token_2022_multisig_cpi_guard_helper(out):
     cg = out["token_2022_multisig_cpi_guard_helper"]
     assert (
@@ -7050,6 +7310,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_clear_freeze_close,
     "token_2022_multisig_pausable":
         check_token_2022_multisig_pausable,
+    "token_2022_multisig_pausable_transfer_fee":
+        check_token_2022_multisig_pausable_transfer_fee,
     "token_2022_multisig_cpi_guard_helper":
         check_token_2022_multisig_cpi_guard_helper,
     "address_lookup_table": check_address_lookup_table,
