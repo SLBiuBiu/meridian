@@ -1830,5 +1830,57 @@ class CheckedInReceipt(unittest.TestCase):
         self.assertTrue(r["not_an_audit"])
 
 
+    def test_metaplex_auctioneer_receipt(self):
+        path = (ROOT / "proof" / "receipts"
+                / "metaplex-auctioneer-2026-12-28.json")
+        r = json.loads(path.read_text())
+        # ID verified directly in the official Metaplex
+        # Developer Hub official-links table
+        # (metaplex.com/docs/official-links): the
+        # Auctioneer row names this address.
+        # This pins deployed bytes and authority only;
+        # behavior is unchecked and this is not an audit.
+        self.assertEqual(r["label"],
+                         "Metaplex Auctioneer")
+        self.assertEqual(
+            r["program_id"],
+            "neer8g6yJq2mQM6KbnViEDAD4gr3gRZyMMf4F2p3MEh")
+        self.assertEqual(r["program"]["bytecode_len"],
+                         1146864)
+        self.assertEqual(r["elf"]["text_len"], 545888)
+        self.assertEqual(r["program"]["deployed_slot"],
+                         191047269)
+        self.assertEqual(r["staleness_at_issue"]["status"],
+                         "fresh")
+        # Live upgrade authority is an off-curve PDA: no
+        # private key can sign for it directly; which
+        # program derives it, and any threshold, members
+        # or timelock behind it, are not read.
+        self.assertEqual(
+            r["program"]["upgrade_authority"],
+            "bfQVv6niKVgEURYqQ1beJmiEQQN7MrvLRvk3mZGFubb")
+        self.assertEqual(
+            r["authority"]["classification"]["classification"],
+            "off-curve PDA")
+        # No verified-build record under the authority;
+        # absence is pinned, so one appearing stales this
+        # receipt. No rebuild is run, so there is no
+        # recorded deploy slot to relate to the deployed
+        # slot, and source correspondence is unchecked.
+        self.assertEqual(
+            r["authority"]["verified_build"]["status"],
+            "absent")
+        self.assertEqual(
+            r["authority"]["verified_build"]["deployed_slot"],
+            191047269)
+        # Canonical IDL and security metadata both absent;
+        # absences pinned.
+        self.assertEqual(
+            [p["exists"] for p in r["metadata"]["pins"]],
+            [False, False])
+        self.assertIsNone(r.get("behavior"))
+        self.assertTrue(r["not_an_audit"])
+
+
 if __name__ == "__main__":
     unittest.main()
