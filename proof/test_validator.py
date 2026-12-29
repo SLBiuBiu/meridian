@@ -1200,6 +1200,52 @@ bytes after every case. CPI approve, burn, close, and
 set-authority out of a locked account are not
 exercised: the helper forwards transfers only.
 
+Then the Token-2022 scaled-ui-amount multisig leg:
+the last plain extension with no coverage here, and
+the pinned ELF carries its processor, so the leg
+exercises it instead of pinning an init refusal. One
+2-of-3 multisig is the 226-byte mint's multiplier
+authority (ScaledUiAmount type 25, a 56-byte TLV;
+not type 23, which is TokenGroupMember) at 2.5 beside
+plain mint and freeze authorities, and the holder's
+accounts stay plain 165-byte accounts with no tail,
+so a plain transfer needs no mint account. A spare
+uninitialized mint samples initialization: zero,
+negative, and NaN multipliers are Custom 66
+(InvalidScale), a no-authority initialize lands, and
+initializing again overwrites in place while the
+base mint is uninitialized, where the live mint
+refuses re-initialization (Custom 6). Updating
+refuses one member, a duplicate, a member plus a
+nonmember, and the unsigned multisig beside one
+member (MissingRequiredSignature), a wrong authority
+account (Custom 4), and invalid multipliers at
+threshold, then lands at threshold: a past effective
+timestamp applies at once, a future one only
+schedules (conversions keep the current multiplier),
+and overwriting the pending schedule applies the
+overwriting value. AmountToUiAmount and
+UiAmountToAmount answer through return data under
+each multiplier, truncation included -- the initial
+UI amount converts back one raw unit short -- and
+GetAccountDataSize still answers 165. Rotating the
+authority (SetAuthority type 15) to a plain key
+refuses the threshold shapes, lands at threshold,
+strands the former multisig (Custom 4), and the
+plain key updates alone before rotating back.
+Clearing lands at threshold and freezes the
+multiplier at 6.25: updating afterwards is Custom 29
+(NoAuthorityExists), rotating and clearing again are
+Custom 15 (AuthorityTypeNotSupported), and the
+conversions keep answering at the frozen value. Raw
+checked and plain transfers, MintTo, and burns move
+the raw units named throughout; the multiplier
+scales display only. Every refusal leaves every
+watched account's bytes and lamports unchanged,
+exact modeled bytes after every case. A scheduled
+multiplier taking effect with time and other
+extensions are not exercised.
+
 Then the lookup-table close/cap leg, against the same
 pinned Address Lookup Table bytes: a second table is
 extended in 30-address batches (the largest batch a
@@ -2130,6 +2176,7 @@ LEG_NAMES = (
     "token_2022_multisig_memo_default_state",
     "token_2022_multisig_pausable_authority",
     "token_2022_multisig_cpi_guard_helper",
+    "token_2022_multisig_scaled_ui_amount",
     "address_lookup_table",
     "address_lookup_table_close_cap",
     "v0_lookup_table",
@@ -2242,6 +2289,8 @@ LEG_RESULT_VARS = {
         "multisig_pausable_authority",
     "token_2022_multisig_cpi_guard_helper":
         "multisig_cpi_guard_helper",
+    "token_2022_multisig_scaled_ui_amount":
+        "multisig_scaled_ui_amount",
     "address_lookup_table": "lookup_table",
     "address_lookup_table_close_cap":
         "lookup_table_close_cap",
@@ -26150,6 +26199,978 @@ def _multisig_cpi_guard_helper_leg(url, payer):
     return leg
 
 
+# --- pinned Token-2022 scaled-ui-amount multisig leg --------------
+# The last plain Token-2022 extension with no coverage in
+# this file. The pinned ELF carries the scaled-ui-amount
+# processor (its ScaledUiAmountMintInstruction::Initialize
+# and UpdateScale log strings and the InvalidScale error
+# string are in the fixture bytes), so this leg exercises
+# it rather than pinning an init refusal. Layouts and
+# instruction shapes are the SPL Token-2022 interface's,
+# checked against its source, not guessed: ScaledUiAmount
+# is extension type 25 -- not 23, which is TokenGroupMember
+# in the group/member leg above; ConfidentialMintBurn is
+# 24 and Pausable 26 -- with a 56-byte TLV value (the
+# multiplier authority as an OptionalNonZeroPubkey, zeroed
+# when cleared, the multiplier as an f64, the
+# new-multiplier effective timestamp as an i64, and the
+# new multiplier as an f64) after the 82-byte base mint
+# zero-padded to 165 bytes and the account-type byte (1),
+# so the mint is 165 + 1 + 4 + 56 = 226 bytes. The
+# extension is mint-only, so token accounts stay plain
+# 165-byte accounts with no tail and a plain transfer
+# needs no mint account. Initialize is data [43, 0] plus
+# the authority pubkey (zero for none) and the initial
+# multiplier f64, on the mint alone writable, before
+# InitializeMint; it stamps multiplier and new multiplier
+# alike with an effective timestamp of 0. UpdateMultiplier
+# is [43, 1] plus the new multiplier f64 and the
+# effective timestamp i64, accounts the mint writable,
+# the multiplier authority, then the multisig signer
+# accounts; a past timestamp applies at once (both
+# multiplier fields move), a future one only schedules
+# (the new fields move, conversions keep the current
+# multiplier), and overwriting a still-pending schedule
+# with a past timestamp applies the overwriting value,
+# never the scheduled one. The authority rotates and
+# clears through SetAuthority type 15, between the
+# group-member-pointer type 14 and the pausable type 16.
+# One 2-of-3 multisig starts as multiplier authority
+# beside plain mint and freeze authorities. A spare
+# uninitialized 226-byte mint samples initialization
+# itself: zero, negative, and NaN multipliers are
+# refused, a no-authority initialize at 1.5 lands, and
+# initializing the spare again overwrites the extension
+# in place -- the base mint is still uninitialized, so
+# nothing refuses the second initialize -- while
+# initializing the live mint again is refused (Custom
+# 6, AlreadyInUse), as is an unknown sub-discriminant
+# (Custom 12, InvalidInstruction). Updating
+# refuses one member, a duplicate, a member plus a
+# nonmember, and the unsigned multisig beside one member
+# (MissingRequiredSignature), a wrong authority account
+# (Custom 4), and zero and NaN multipliers at threshold
+# (Custom 66, InvalidScale), then lands at threshold.
+# AmountToUiAmount and UiAmountToAmount answer through
+# return data under each multiplier, truncation included:
+# at 2.5 the raw 1000000 reads "2.5" but that string
+# converts back to 999999, and the raw 899997 reads
+# "2.249992" converting back to 899996 -- neither is a
+# round trip, the f64 division lands just under. Rotating to
+# a plain key refuses the threshold shapes and a wrong
+# authority, lands at threshold, strands the former
+# multisig (Custom 4), and the plain key updates alone
+# before rotating back. Clearing refuses the same
+# shapes, lands at threshold, and freezes the multiplier
+# at 6.25: updating afterwards is Custom 29
+# (NoAuthorityExists) under either former authority,
+# rotating and clearing again are Custom 15
+# (AuthorityTypeNotSupported), and the conversions keep
+# answering at the frozen multiplier. Raw amounts never
+# scale: checked and plain transfers, MintTo, and burns
+# move the raw units named, before and after the clear.
+# Every refusal leaves every watched account's bytes and
+# lamports unchanged, exact modeled bytes after every
+# case. A scheduled multiplier actually taking effect
+# with time, subnormal multipliers, and other extensions
+# (InterestBearingConfig included, whose combination
+# with this extension the mint initialization refuses)
+# are not exercised.
+SCALED_UI_MINT_LEN = 226
+SCALED_UI_ACCOUNT_LEN = 165
+SCALED_UI_SRC_AMOUNT = 1_000_000
+SCALED_UI_DST_AMOUNT_BEFORE = 7
+SCALED_UI_TRANSFER_AMOUNT = 100_003
+SCALED_UI_AFTER_CLEAR_TRANSFER_AMOUNT = 10_003
+SCALED_UI_MINT_AMOUNT = 7_000
+SCALED_UI_BURN_AMOUNT = 45_654
+SCALED_UI_PLAIN_TRANSFER_AMOUNT = 2_003
+SCALED_UI_INITIAL_MULTIPLIER = 2.5
+SCALED_UI_UPDATED_MULTIPLIER = 4.0
+SCALED_UI_SCHEDULED_MULTIPLIER = 10.0
+SCALED_UI_SCHEDULED_TIMESTAMP = 4_102_444_800
+SCALED_UI_OVERWRITTEN_MULTIPLIER = 5.0
+SCALED_UI_FINAL_MULTIPLIER = 6.25
+SCALED_UI_SPARE_MULTIPLIER = 1.5
+SCALED_UI_SPARE_OVERWRITTEN_MULTIPLIER = 3.0
+SCALED_UI_INVALID_SCALE_CODE = 66
+SCALED_UI_NO_AUTHORITY_CODE = 29
+SCALED_UI_AUTHORITY_NOT_SUPPORTED_CODE = 15
+
+
+def initialize_scaled_ui_amount_instruction(
+        mint, authority, multiplier):
+    """InitializeScaledUiAmountMint tuple. Pure. Data
+    [43, 0] plus the multiplier authority as a plain
+    OptionalNonZeroPubkey (zero bytes for None -- no
+    COption tag) and the initial multiplier as an f64;
+    the mint alone, writable, before InitializeMint."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True)],
+            bytes([43, 0])
+            + (authority if authority else bytes(32))
+            + struct.pack("<d", multiplier))
+
+
+def update_scaled_ui_amount_instruction(
+        mint, authority, signer_accounts, multiplier,
+        effective_timestamp, authority_signer=False,
+        subdiscriminant=1):
+    """UpdateMultiplier instruction tuple. Pure. Data
+    [43, 1] plus the new multiplier f64 and the
+    effective timestamp i64; accounts are the mint
+    writable, the multiplier authority, then the
+    multisig signer accounts. authority_signer is the
+    single-key form; subdiscriminant overrides the
+    second byte, for the unknown-subdiscriminant
+    refusal."""
+    return (chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID),
+            [(mint, False, True),
+             (authority, authority_signer, False)]
+            + [(pubkey, signer, False)
+               for pubkey, signer in signer_accounts],
+            bytes([43, subdiscriminant])
+            + struct.pack("<dq", multiplier,
+                          effective_timestamp))
+
+
+def scaled_ui_amount_mint_bytes(model, pubkeys):
+    """Exact modeled bytes of the 226-byte mint. Pure.
+    The 82-byte base mint (plain mint and freeze
+    authorities) zero-padded to 165 bytes, account
+    type 1, then the ScaledUiAmount TLV: type 25,
+    length 56, the multiplier authority pubkey (zeroed
+    once cleared), the multiplier f64, the
+    new-multiplier effective timestamp i64, and the
+    new multiplier f64."""
+    authority = model["multiplier_authority"]
+    return (behavior.encode_mint({
+                "initialized": True,
+                "decimals": behavior.DECIMALS,
+                "supply": model["supply"],
+                "mint_authority": pubkeys["mint_key"],
+                "freeze_authority": pubkeys["freeze_key"]})
+            + bytes(165 - behavior.MINT_LEN)
+            + bytes([1])
+            + struct.pack("<HH", 25, 56)
+            + (pubkeys[authority] if authority
+               else bytes(32))
+            + struct.pack(
+                "<dqd", model["multiplier"],
+                model["new_multiplier_effective_timestamp"],
+                model["new_multiplier"]))
+
+
+def scaled_ui_amount_spare_bytes(model, pubkeys):
+    """Exact modeled bytes of the spare 226-byte mint.
+    Pure. Blank until its extension initializes; then
+    the zero base mint and padding, account type 0
+    (the base mint never initializes), and the same
+    type-25 TLV with multiplier and new multiplier
+    alike and an effective timestamp of 0."""
+    if model["spare_multiplier"] is None:
+        return bytes(SCALED_UI_MINT_LEN)
+    authority = model["spare_authority"]
+    return (bytes(behavior.ACCOUNT_LEN)
+            + bytes([0])
+            + struct.pack("<HH", 25, 56)
+            + (pubkeys[authority] if authority
+               else bytes(32))
+            + struct.pack(
+                "<dqd", model["spare_multiplier"], 0,
+                model["spare_multiplier"]))
+
+
+def scaled_ui_amount_mint_decode(data):
+    """Decoded ScaledUiAmount fields of a modeled
+    226-byte mint, or None if the tail is not account
+    type 1 then the 56-byte type-25 TLV. Pure. The
+    authority decodes as a raw pubkey, None once
+    cleared to the all-zero OptionalNonZeroPubkey."""
+    if not data or len(data) != SCALED_UI_MINT_LEN:
+        return None
+    if data[behavior.ACCOUNT_LEN] != 1:
+        return None
+    kind, size = struct.unpack_from(
+        "<HH", data, behavior.ACCOUNT_LEN + 1)
+    if (kind, size) != (25, 56):
+        return None
+    pos = behavior.ACCOUNT_LEN + 5
+    authority = data[pos:pos + 32]
+    multiplier, timestamp, new_multiplier = \
+        struct.unpack_from("<dqd", data, pos + 32)
+    return {
+        "multiplier_authority": (
+            None if authority == bytes(32) else authority),
+        "multiplier": multiplier,
+        "new_multiplier_effective_timestamp": timestamp,
+        "new_multiplier": new_multiplier,
+    }
+
+
+def multisig_scaled_ui_amount_cases(addresses):
+    """(label, instruction, expect_ok, reason, signers,
+    model, expected_return) rows. Pure. addresses
+    carries member_a..c, mallory, holder, mint_key,
+    freeze_key, new_key, multisig, mint, spare, src,
+    and dst. The multisig is already initialized 2-of-3
+    and is the mint's multiplier authority at 2.5;
+    mint_key and freeze_key are the plain mint and
+    freeze authorities, the holder owns the funded
+    source and the destination with a pre-existing
+    balance, and the spare mint is blank. Model is the
+    exact state after the case: supply, source and
+    destination raw amounts, which role holds the
+    multiplier authority (None once cleared), the
+    multiplier, new multiplier, and effective
+    timestamp fields, and the spare mint's authority
+    role and multiplier (None while blank).
+    expected_return is the exact return-data bytes a
+    conversion answers, or None where nothing is
+    answered. Each refusal differs from a succeeding
+    instruction in one respect -- multiplier shape,
+    threshold, repetition, signer set, the unsigned
+    multisig listed as a signer account, a wrong,
+    former, or cleared authority, or the
+    sub-discriminant."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig = addresses["multisig"]
+    mint, spare = addresses["mint"], addresses["spare"]
+    src, dst = addresses["src"], addresses["dst"]
+    mallory = addresses["mallory"]
+    holder = addresses["holder"]
+    mint_key = addresses["mint_key"]
+    new_key = addresses["new_key"]
+    token_2022 = behavior.TOKEN_2022_PROGRAM_ID
+    model = {
+        "supply": SCALED_UI_SRC_AMOUNT
+        + SCALED_UI_DST_AMOUNT_BEFORE,
+        "src_amount": SCALED_UI_SRC_AMOUNT,
+        "dst_amount": SCALED_UI_DST_AMOUNT_BEFORE,
+        "multiplier_authority": "multisig",
+        "multiplier": SCALED_UI_INITIAL_MULTIPLIER,
+        "new_multiplier": SCALED_UI_INITIAL_MULTIPLIER,
+        "new_multiplier_effective_timestamp": 0,
+        "spare_authority": None,
+        "spare_multiplier": None}
+    rows = []
+
+    def add(label, instruction, expect_ok, reason, signers,
+            expected_return=None, **updates):
+        nonlocal model
+        model = {**model, **updates}
+        rows.append((label, instruction, expect_ok, reason,
+                     signers, model, expected_return))
+
+    def update(authority, signer_accounts, multiplier,
+               timestamp=0, **kwargs):
+        return update_scaled_ui_amount_instruction(
+            mint, authority, signer_accounts, multiplier,
+            timestamp, **kwargs)
+
+    def set_authority(authority, signer_accounts,
+                      new_authority, **kwargs):
+        return multisig_set_authority_instruction(
+            mint, authority, signer_accounts, 15,
+            new_authority, token_2022, **kwargs)
+
+    def amount_to_ui(amount):
+        return amount_to_ui_amount_instruction(
+            mint, amount, token_2022)
+
+    def ui_to_amount(text):
+        return ui_amount_to_amount_instruction(
+            mint, text, token_2022)
+
+    def u64(value):
+        return struct.pack("<Q", value)
+
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    unsigned = ("the unsigned multisig account listed "
+                "beside one member is not its own member "
+                "and does not count toward the threshold")
+    wrong = ("the authority account is not the mint's "
+             "multiplier authority")
+    cleared = ("the multiplier authority was cleared; no "
+               "account can update, rotate, or clear it "
+               "again")
+    invalid = ("the multiplier is not a positive normal "
+               "f64")
+    # Initialization shapes on the spare mint: invalid
+    # multipliers refuse, a no-authority initialize
+    # lands, and initializing again overwrites in place
+    # because the base mint is still uninitialized.
+    add("initialize-spare-zero-multiplier",
+        initialize_scaled_ui_amount_instruction(
+            spare, multisig, 0.0),
+        False, invalid, ())
+    add("initialize-spare-negative-multiplier",
+        initialize_scaled_ui_amount_instruction(
+            spare, multisig, -1.5),
+        False, invalid, ())
+    add("initialize-spare-nan-multiplier",
+        initialize_scaled_ui_amount_instruction(
+            spare, multisig, float("nan")),
+        False, invalid, ())
+    add("initialize-spare-no-authority",
+        initialize_scaled_ui_amount_instruction(
+            spare, None, SCALED_UI_SPARE_MULTIPLIER),
+        True, None, (),
+        spare_multiplier=SCALED_UI_SPARE_MULTIPLIER)
+    add("initialize-spare-again-overwrites",
+        initialize_scaled_ui_amount_instruction(
+            spare, multisig,
+            SCALED_UI_SPARE_OVERWRITTEN_MULTIPLIER),
+        True, None, (),
+        spare_authority="multisig",
+        spare_multiplier=
+        SCALED_UI_SPARE_OVERWRITTEN_MULTIPLIER)
+    # Conversions at the initial multiplier, and the
+    # account size the extension does not change.
+    add("amount-to-ui-amount-initial",
+        amount_to_ui(SCALED_UI_SRC_AMOUNT),
+        True, None, (), b"2.5")
+    add("ui-amount-to-amount-initial",
+        ui_to_amount("2.5"),
+        True, None, (), u64(SCALED_UI_SRC_AMOUNT - 1))
+    add("get-account-data-size",
+        get_account_data_size_instruction(mint, token_2022),
+        True, None, (), u64(SCALED_UI_ACCOUNT_LEN))
+    # A checked transfer moves raw units; the UI amount
+    # of the remainder truncates, and converting it
+    # back truncates again below the raw balance.
+    add("transfer-checked-raw",
+        multisig_transfer_instruction(
+            src, mint, dst, holder, [(holder, True)],
+            SCALED_UI_TRANSFER_AMOUNT, token_2022),
+        True, None, ("holder",),
+        src_amount=SCALED_UI_SRC_AMOUNT
+        - SCALED_UI_TRANSFER_AMOUNT,
+        dst_amount=SCALED_UI_DST_AMOUNT_BEFORE
+        + SCALED_UI_TRANSFER_AMOUNT)
+    add("amount-to-ui-amount-truncated",
+        amount_to_ui(SCALED_UI_SRC_AMOUNT
+                     - SCALED_UI_TRANSFER_AMOUNT),
+        True, None, (), b"2.249992")
+    add("ui-amount-to-amount-truncated",
+        ui_to_amount("2.249992"),
+        True, None, (),
+        u64(SCALED_UI_SRC_AMOUNT
+            - SCALED_UI_TRANSFER_AMOUNT - 1))
+    # Updating takes the threshold and a valid
+    # multiplier, then lands at two members with a past
+    # timestamp, moving both multiplier fields.
+    add("update-one-member",
+        update(multisig, [(a, True)],
+               SCALED_UI_UPDATED_MULTIPLIER),
+        False, threshold, ("member_a",))
+    add("update-duplicate-member",
+        update(multisig, [(a, True), (a, True)],
+               SCALED_UI_UPDATED_MULTIPLIER),
+        False, duplicate, ("member_a",))
+    add("update-member-and-nonmember",
+        update(multisig, [(a, True), (mallory, True)],
+               SCALED_UI_UPDATED_MULTIPLIER),
+        False, nonmember, ("member_a", "mallory"))
+    add("update-unsigned-beside-one-member",
+        update(multisig, [(multisig, False), (a, True)],
+               SCALED_UI_UPDATED_MULTIPLIER),
+        False, unsigned, ("member_a",))
+    add("update-wrong-authority",
+        update(holder, [(a, True), (b, True)],
+               SCALED_UI_UPDATED_MULTIPLIER),
+        False, wrong, ("member_a", "member_b"))
+    add("update-zero-multiplier-two-members",
+        update(multisig, [(a, True), (b, True)], 0.0),
+        False, invalid, ("member_a", "member_b"))
+    add("update-nan-multiplier-two-members",
+        update(multisig, [(a, True), (c, True)],
+               float("nan")),
+        False, invalid, ("member_a", "member_c"))
+    add("update-two-members",
+        update(multisig, [(a, True), (b, True)],
+               SCALED_UI_UPDATED_MULTIPLIER),
+        True, None, ("member_a", "member_b"),
+        multiplier=SCALED_UI_UPDATED_MULTIPLIER,
+        new_multiplier=SCALED_UI_UPDATED_MULTIPLIER)
+    add("amount-to-ui-amount-updated",
+        amount_to_ui(SCALED_UI_SRC_AMOUNT),
+        True, None, (), b"4")
+    add("ui-amount-to-amount-updated",
+        ui_to_amount("1"),
+        True, None, (), u64(250_000))
+    # A future timestamp only schedules: the new fields
+    # move, conversions keep the current multiplier,
+    # and overwriting the pending schedule with a past
+    # timestamp applies the overwriting value.
+    add("update-schedule-future-two-members",
+        update(multisig, [(b, True), (c, True)],
+               SCALED_UI_SCHEDULED_MULTIPLIER,
+               SCALED_UI_SCHEDULED_TIMESTAMP),
+        True, None, ("member_b", "member_c"),
+        new_multiplier=SCALED_UI_SCHEDULED_MULTIPLIER,
+        new_multiplier_effective_timestamp=
+        SCALED_UI_SCHEDULED_TIMESTAMP)
+    add("amount-to-ui-amount-future-pending",
+        amount_to_ui(SCALED_UI_SRC_AMOUNT),
+        True, None, (), b"4")
+    add("update-overwrite-scheduled-two-members",
+        update(multisig, [(a, True), (c, True)],
+               SCALED_UI_OVERWRITTEN_MULTIPLIER),
+        True, None, ("member_a", "member_c"),
+        multiplier=SCALED_UI_OVERWRITTEN_MULTIPLIER,
+        new_multiplier=SCALED_UI_OVERWRITTEN_MULTIPLIER,
+        new_multiplier_effective_timestamp=0)
+    add("amount-to-ui-amount-overwritten",
+        amount_to_ui(SCALED_UI_SRC_AMOUNT),
+        True, None, (), b"5")
+    # Rotating to a plain key takes the same threshold;
+    # the former multisig is then refused and the plain
+    # key updates alone before rotating back.
+    add("rotate-one-member",
+        set_authority(multisig, [(a, True)], new_key),
+        False, threshold, ("member_a",))
+    add("rotate-duplicate-member",
+        set_authority(multisig, [(a, True), (a, True)],
+                      new_key),
+        False, duplicate, ("member_a",))
+    add("rotate-member-and-nonmember",
+        set_authority(multisig,
+                      [(a, True), (mallory, True)],
+                      new_key),
+        False, nonmember, ("member_a", "mallory"))
+    add("rotate-unsigned-beside-one-member",
+        set_authority(multisig,
+                      [(multisig, False), (a, True)],
+                      new_key),
+        False, unsigned, ("member_a",))
+    add("rotate-wrong-authority",
+        set_authority(holder, [(a, True), (b, True)],
+                      new_key),
+        False, wrong, ("member_a", "member_b"))
+    add("rotate-two-members-to-plain-key",
+        set_authority(multisig, [(a, True), (c, True)],
+                      new_key),
+        True, None, ("member_a", "member_c"),
+        multiplier_authority="new_key")
+    add("update-by-former-multisig",
+        update(multisig, [(a, True), (b, True)], 9.0),
+        False, "the former multisig is no longer the "
+               "multiplier authority",
+        ("member_a", "member_b"))
+    add("update-by-plain-key",
+        update(new_key, [], SCALED_UI_FINAL_MULTIPLIER,
+               authority_signer=True),
+        True, None, ("new_key",),
+        multiplier=SCALED_UI_FINAL_MULTIPLIER,
+        new_multiplier=SCALED_UI_FINAL_MULTIPLIER)
+    add("amount-to-ui-amount-plain-key",
+        amount_to_ui(SCALED_UI_SRC_AMOUNT),
+        True, None, (), b"6.25")
+    add("rotate-back-by-plain-key",
+        set_authority(new_key, [], multisig,
+                      authority_signer=True),
+        True, None, ("new_key",),
+        multiplier_authority="multisig")
+    # Clearing takes the threshold too, then freezes
+    # the multiplier: updating, rotating, and clearing
+    # again all refuse, and the conversions keep
+    # answering at the frozen value.
+    add("clear-one-member",
+        set_authority(multisig, [(a, True)], None),
+        False, threshold, ("member_a",))
+    add("clear-duplicate-member",
+        set_authority(multisig, [(a, True), (a, True)],
+                      None),
+        False, duplicate, ("member_a",))
+    add("clear-member-and-nonmember",
+        set_authority(multisig,
+                      [(a, True), (mallory, True)], None),
+        False, nonmember, ("member_a", "mallory"))
+    add("clear-unsigned-beside-one-member",
+        set_authority(multisig,
+                      [(multisig, False), (a, True)], None),
+        False, unsigned, ("member_a",))
+    add("clear-wrong-authority",
+        set_authority(holder, [(a, True), (b, True)],
+                      None),
+        False, wrong, ("member_a", "member_b"))
+    add("clear-two-members",
+        set_authority(multisig, [(b, True), (c, True)],
+                      None),
+        True, None, ("member_b", "member_c"),
+        multiplier_authority=None)
+    add("update-after-clear-multisig",
+        update(multisig, [(a, True), (b, True)], 9.0),
+        False, cleared, ("member_a", "member_b"))
+    add("update-after-clear-plain-key",
+        update(new_key, [], 9.0, authority_signer=True),
+        False, cleared, ("new_key",))
+    add("rotate-after-clear",
+        set_authority(multisig, [(a, True), (b, True)],
+                      new_key),
+        False, cleared, ("member_a", "member_b"))
+    add("clear-again-after-clear",
+        set_authority(multisig, [(b, True), (c, True)],
+                      None),
+        False, cleared, ("member_b", "member_c"))
+    add("amount-to-ui-amount-after-clear",
+        amount_to_ui(SCALED_UI_SRC_AMOUNT),
+        True, None, (), b"6.25")
+    add("ui-amount-to-amount-after-clear",
+        ui_to_amount("6.25"),
+        True, None, (), u64(SCALED_UI_SRC_AMOUNT))
+    add("amount-to-ui-amount-one-unit-after-clear",
+        amount_to_ui(1),
+        True, None, (), b"0.000006")
+    add("ui-amount-to-amount-one-unit-after-clear",
+        ui_to_amount("0.000006"),
+        True, None, (), u64(0))
+    # Raw movement continues with no multiplier
+    # authority at all, plain transfer included: the
+    # accounts carry no tail, so no mint account is
+    # required.
+    add("transfer-checked-after-clear",
+        multisig_transfer_instruction(
+            src, mint, dst, holder, [(holder, True)],
+            SCALED_UI_AFTER_CLEAR_TRANSFER_AMOUNT,
+            token_2022),
+        True, None, ("holder",),
+        src_amount=SCALED_UI_SRC_AMOUNT
+        - SCALED_UI_TRANSFER_AMOUNT
+        - SCALED_UI_AFTER_CLEAR_TRANSFER_AMOUNT,
+        dst_amount=SCALED_UI_DST_AMOUNT_BEFORE
+        + SCALED_UI_TRANSFER_AMOUNT
+        + SCALED_UI_AFTER_CLEAR_TRANSFER_AMOUNT)
+    add("mint-to-after-clear",
+        multisig_mint_instruction(
+            mint, src, mint_key, [],
+            SCALED_UI_MINT_AMOUNT, token_2022,
+            authority_signer=True),
+        True, None, ("mint_key",),
+        supply=SCALED_UI_SRC_AMOUNT
+        + SCALED_UI_DST_AMOUNT_BEFORE
+        + SCALED_UI_MINT_AMOUNT,
+        src_amount=SCALED_UI_SRC_AMOUNT
+        - SCALED_UI_TRANSFER_AMOUNT
+        - SCALED_UI_AFTER_CLEAR_TRANSFER_AMOUNT
+        + SCALED_UI_MINT_AMOUNT)
+    add("burn-after-clear",
+        multisig_burn_instruction(
+            src, mint, holder, [],
+            SCALED_UI_BURN_AMOUNT, token_2022,
+            authority_signer=True),
+        True, None, ("holder",),
+        supply=SCALED_UI_SRC_AMOUNT
+        + SCALED_UI_DST_AMOUNT_BEFORE
+        + SCALED_UI_MINT_AMOUNT - SCALED_UI_BURN_AMOUNT,
+        src_amount=SCALED_UI_SRC_AMOUNT
+        - SCALED_UI_TRANSFER_AMOUNT
+        - SCALED_UI_AFTER_CLEAR_TRANSFER_AMOUNT
+        + SCALED_UI_MINT_AMOUNT - SCALED_UI_BURN_AMOUNT)
+    add("transfer-plain-after-clear",
+        multisig_plain_transfer_instruction(
+            src, dst, holder, [(holder, True)],
+            SCALED_UI_PLAIN_TRANSFER_AMOUNT, token_2022),
+        True, None, ("holder",),
+        src_amount=SCALED_UI_SRC_AMOUNT
+        - SCALED_UI_TRANSFER_AMOUNT
+        - SCALED_UI_AFTER_CLEAR_TRANSFER_AMOUNT
+        + SCALED_UI_MINT_AMOUNT - SCALED_UI_BURN_AMOUNT
+        - SCALED_UI_PLAIN_TRANSFER_AMOUNT,
+        dst_amount=SCALED_UI_DST_AMOUNT_BEFORE
+        + SCALED_UI_TRANSFER_AMOUNT
+        + SCALED_UI_AFTER_CLEAR_TRANSFER_AMOUNT
+        + SCALED_UI_PLAIN_TRANSFER_AMOUNT)
+    # The live mint cannot be initialized again, and an
+    # unknown sub-discriminant is refused outright.
+    add("initialize-again-on-mint",
+        initialize_scaled_ui_amount_instruction(
+            mint, multisig,
+            SCALED_UI_INITIAL_MULTIPLIER),
+        False, "the mint is already initialized", ())
+    add("update-unknown-subdiscriminant",
+        update(multisig, [(a, True), (b, True)],
+               SCALED_UI_UPDATED_MULTIPLIER,
+               subdiscriminant=2),
+        False, "the sub-discriminant names no "
+               "scaled-ui-amount instruction",
+        ("member_a", "member_b"))
+    return rows
+
+
+def _multisig_scaled_ui_amount_leg(url, payer):
+    """Scaled-ui-amount multisig leg on the validator.
+
+    Setup creates a 355-byte 2-of-3 multisig, a
+    226-byte mint whose ScaledUiAmount extension names
+    the multisig as multiplier authority at 2.5
+    (initialized before InitializeMint2, which names
+    plain mint and freeze authorities), a blank spare
+    226-byte mint, and plain 165-byte source and
+    destination accounts owned by a separate holder;
+    the mint key mints the modeled balances in setup.
+    The multisig_scaled_ui_amount_cases sequence then
+    runs as signed transactions with the validator
+    payer as fee payer only; bytes and lamports of the
+    multisig, the mint, the spare mint, the source,
+    and the destination are read back after every case
+    and compared to the exact modeled state, refusals
+    included, and the return data parsed from
+    getTransaction is compared byte for byte. A
+    scheduled multiplier taking effect with time and
+    other extensions are not exercised."""
+    token_key = chain.b58decode(
+        behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-scaled-ui-amount-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    mallory = throwaway("mallory")
+    holder = throwaway("holder")
+    mint_key = throwaway("mint-key")
+    freeze_key = throwaway("freeze-key")
+    new_key = throwaway("new-key")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint", "spare",
+                     "src", "dst")}
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN,
+              "mint": SCALED_UI_MINT_LEN,
+              "spare": SCALED_UI_MINT_LEN,
+              "src": SCALED_UI_ACCOUNT_LEN,
+              "dst": SCALED_UI_ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True),
+             (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    spare = account_kps["spare"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    send_step("initialize-scaled-ui-amount", [payer], [
+        initialize_scaled_ui_amount_instruction(
+            mint, multisig,
+            SCALED_UI_INITIAL_MULTIPLIER)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, mint_key.pubkey,
+            freeze_key.pubkey,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account in (("initialize-src", src),
+                          ("initialize-dst", dst)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, holder.pubkey,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, dest, amount in (
+            ("mint-src-amount", src, SCALED_UI_SRC_AMOUNT),
+            ("mint-dst-amount", dst,
+             SCALED_UI_DST_AMOUNT_BEFORE)):
+        send_step(step, [payer, mint_key], [
+            multisig_mint_instruction(
+                mint, dest, mint_key.pubkey, [], amount,
+                behavior.TOKEN_2022_PROGRAM_ID,
+                authority_signer=True)])
+
+    pubkeys = {"multisig": multisig,
+               "new_key": new_key.pubkey,
+               "mint_key": mint_key.pubkey,
+               "freeze_key": freeze_key.pubkey}
+
+    def account_bytes(amount):
+        return behavior.encode_account({
+            "initialized": True, "mint": mint,
+            "owner": holder.pubkey, "amount": amount,
+            "delegate": None, "state": 1,
+            "is_native": None, "delegated_amount": 0,
+            "close_authority": None})
+
+    def modeled_state(model):
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": scaled_ui_amount_mint_bytes(
+                model, pubkeys),
+            "spare": scaled_ui_amount_spare_bytes(
+                model, pubkeys),
+            "src": account_bytes(model["src_amount"]),
+            "dst": account_bytes(model["dst_amount"]),
+        }
+
+    def modeled_lamports(model):
+        return {role: rents[role] for role in spaces}
+
+    watched = {"multisig": multisig, "mint": mint,
+               "spare": spare, "src": src, "dst": dst}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "mallory": mallory.pubkey,
+        "holder": holder.pubkey,
+        "mint_key": mint_key.pubkey,
+        "freeze_key": freeze_key.pubkey,
+        "new_key": new_key.pubkey,
+        **{role: kp.pubkey for role, kp in
+           member_kps.items()}}
+    signer_kps = {**member_kps, "mallory": mallory,
+                  "holder": holder, "mint_key": mint_key,
+                  "freeze_key": freeze_key,
+                  "new_key": new_key}
+    cases = multisig_scaled_ui_amount_cases(addresses)
+    # The first cases refuse on the spare mint, so the
+    # pre-state is the first case's model exactly.
+    pre_model = cases[0][5]
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instruction, expect_ok, reason, signers, \
+            model, expected_return in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            [instruction])
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        evidence = _tx_evidence(url, sig)
+        observed = observed_return_data(evidence)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "error_code": instruction_error_code(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "expected_return_hex": (
+                expected_return.hex()
+                if expected_return is not None else None),
+            "return_data_hex": (
+                observed.hex()
+                if observed is not None else None),
+            "return_match": observed == expected_return,
+            "model": model,
+            "evidence": evidence,
+        })
+        previous = after
+        final_model = model
+    final = previous
+    decoded = scaled_ui_amount_mint_decode(
+        final["mint"][1]) or {}
+    leg = {
+        "note": "pinned Token-2022 bytes preloaded at "
+                "its canonical id, as in the token "
+                "legs; one 2-of-3 multisig is the "
+                "226-byte mint's multiplier authority "
+                "(ScaledUiAmount type 25, initialized "
+                "before InitializeMint2 at 2.5) with "
+                "plain mint and freeze authorities, "
+                "the holder owns plain 165-byte "
+                "source and destination accounts with "
+                "no extension tail, and a spare "
+                "226-byte mint samples initialization "
+                "(zero, negative, and NaN multipliers "
+                "refused Custom 66, a no-authority "
+                "initialize lands, initializing again "
+                "overwrites in place while the base "
+                "mint is uninitialized). Updating "
+                "refuses one member, a duplicate, a "
+                "member plus a nonmember, and the "
+                "unsigned multisig beside one member, "
+                "a wrong authority (Custom 4), and "
+                "zero and NaN multipliers at "
+                "threshold (Custom 66), then lands "
+                "at threshold: a past timestamp "
+                "applies at once, a future one only "
+                "schedules and conversions keep the "
+                "current multiplier, and overwriting "
+                "the pending schedule applies the "
+                "overwriting value. The conversions "
+                "answer through return data under "
+                "each multiplier, truncation "
+                "included (the initial UI amount "
+                "converts back one raw unit short), "
+                "and GetAccountDataSize "
+                "still answers 165. Rotating "
+                "(SetAuthority type 15) to a plain "
+                "key refuses the threshold shapes, "
+                "lands at threshold, strands the "
+                "former multisig (Custom 4), and the "
+                "plain key updates alone before "
+                "rotating back. Clearing lands at "
+                "threshold and freezes the multiplier "
+                "at 6.25: updating afterwards is "
+                "Custom 29 under either former "
+                "authority, rotating and clearing "
+                "again are Custom 15, and the "
+                "conversions keep answering at the "
+                "frozen value. Raw checked and plain "
+                "transfers, MintTo, and burns move "
+                "the raw units named throughout. "
+                "The fee payer is a separate key and "
+                "signs no case as a member. A "
+                "scheduled multiplier taking effect "
+                "with time and other extensions are "
+                "not exercised; not an audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "multisig_m": MULTISIG_M,
+        "multisig_n": len(members),
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "mint_len": SCALED_UI_MINT_LEN,
+        "account_len": SCALED_UI_ACCOUNT_LEN,
+        "spare_mint": chain.b58encode(spare),
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "src_owner": chain.b58encode(holder.pubkey),
+        "dst_owner": chain.b58encode(holder.pubkey),
+        "holder_account": chain.b58encode(holder.pubkey),
+        "mint_authority_account":
+            chain.b58encode(mint_key.pubkey),
+        "freeze_authority_account":
+            chain.b58encode(freeze_key.pubkey),
+        "multiplier_authority_before":
+            chain.b58encode(multisig),
+        "multiplier_authority_rotated_to":
+            chain.b58encode(new_key.pubkey),
+        "multiplier_authority_after": None,
+        "multiplier_authority_decoded": (
+            chain.b58encode(
+                decoded["multiplier_authority"])
+            if decoded.get("multiplier_authority")
+            else None),
+        "initial_multiplier":
+            SCALED_UI_INITIAL_MULTIPLIER,
+        "updated_multiplier":
+            SCALED_UI_UPDATED_MULTIPLIER,
+        "scheduled_multiplier":
+            SCALED_UI_SCHEDULED_MULTIPLIER,
+        "scheduled_effective_timestamp":
+            SCALED_UI_SCHEDULED_TIMESTAMP,
+        "overwritten_multiplier":
+            SCALED_UI_OVERWRITTEN_MULTIPLIER,
+        "multiplier_after": final_model["multiplier"],
+        "multiplier_decoded": decoded.get("multiplier"),
+        "new_multiplier_after":
+            final_model["new_multiplier"],
+        "new_multiplier_decoded":
+            decoded.get("new_multiplier"),
+        "effective_timestamp_after": final_model[
+            "new_multiplier_effective_timestamp"],
+        "effective_timestamp_decoded": decoded.get(
+            "new_multiplier_effective_timestamp"),
+        "spare_multiplier_after":
+            final_model["spare_multiplier"],
+        "spare_authority_after":
+            chain.b58encode(multisig),
+        "invalid_scale_error_code":
+            SCALED_UI_INVALID_SCALE_CODE,
+        "no_authority_error_code":
+            SCALED_UI_NO_AUTHORITY_CODE,
+        "authority_not_supported_error_code":
+            SCALED_UI_AUTHORITY_NOT_SUPPORTED_CODE,
+        "transfer_amount": SCALED_UI_TRANSFER_AMOUNT,
+        "after_clear_transfer_amount":
+            SCALED_UI_AFTER_CLEAR_TRANSFER_AMOUNT,
+        "mint_amount": SCALED_UI_MINT_AMOUNT,
+        "burn_amount": SCALED_UI_BURN_AMOUNT,
+        "plain_transfer_amount":
+            SCALED_UI_PLAIN_TRANSFER_AMOUNT,
+        "src_amount_before": SCALED_UI_SRC_AMOUNT,
+        "dst_amount_before": SCALED_UI_DST_AMOUNT_BEFORE,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "dst_amount_after": final_model["dst_amount"],
+        "mint_tail_hex": final["mint"][1][165:].hex(),
+        "spare_tail_hex": final["spare"][1][165:].hex(),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(
+            final["mint"][1]),
+        "src_decoded": behavior.decode_account(
+            final["src"][1]),
+        "dst_decoded": behavior.decode_account(
+            final["dst"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"]
+                and r["return_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values())
+        and final_model["multiplier_authority"] is None
+        and final_model["multiplier"]
+            == SCALED_UI_FINAL_MULTIPLIER
+        and final_model["supply"]
+            == final_model["src_amount"]
+            + final_model["dst_amount"])
+    return leg
+
+
 # --- pinned Token-2022 memo-transfer destination leg --------------
 # The memo/CPI-guard leg left one destination shape
 # unexercised: its RecoverNested destination ATA is 170
@@ -31976,6 +32997,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 multisig_cpi_guard_helper = \
                     _multisig_cpi_guard_helper_leg(url, payer)
                 multisig_cpi_guard_helper["preload"] = preload
+            if "token_2022_multisig_scaled_ui_amount" \
+                    in selected:
+                multisig_scaled_ui_amount = \
+                    _multisig_scaled_ui_amount_leg(
+                        url, payer)
+                multisig_scaled_ui_amount["preload"] = \
+                    preload
             if "address_lookup_table" in selected:
                 lookup_table = _lookup_table_leg(url, payer)
                 lookup_table["preload"] = preload
@@ -38052,6 +39080,236 @@ def _multisig_clear_freeze_close_leg_ok(
             "close_authority") is None)
 
 
+
+def _multisig_scaled_ui_amount_leg_ok(leg):
+    """Main-gate shape for the scaled-ui-amount
+    multisig leg. Pure. One 2-of-3 multisig is the
+    226-byte mint's multiplier authority (ScaledUiAmount
+    type 25) at 2.5 beside plain mint and freeze
+    authorities; the holder owns plain 165-byte accounts
+    and a spare 226-byte mint samples initialization.
+    Zero, negative, and NaN multipliers refuse at
+    initialize and at update (Custom 66); a no-authority
+    spare initialize lands and initializing again
+    overwrites in place, while the live mint refuses
+    re-initialization (Custom 6). Updating refuses the
+    threshold shapes, a wrong authority (Custom 4), and
+    invalid multipliers, then lands at threshold: a
+    past timestamp applies at once, a future one only
+    schedules, and overwriting the pending schedule
+    applies the overwriting value. The conversions
+    answer through return data under each multiplier,
+    truncation included, and GetAccountDataSize answers
+    165. Rotating (SetAuthority type 15) to a plain key
+    refuses the threshold shapes, lands at threshold,
+    strands the former multisig, and the plain key
+    updates alone before rotating back. Clearing lands
+    at threshold and freezes the multiplier at 6.25:
+    updating afterwards is Custom 29, rotating and
+    clearing again Custom 15, and raw checked and plain
+    transfers, MintTo, and burns keep landing."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    missing = "MissingRequiredSignature"
+    final_model = (cases[-1].get("model") or {}) if cases \
+        else {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and leg.get("multisig_m") == MULTISIG_M
+        and leg.get("multisig_n") == 3
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len") == SCALED_UI_MINT_LEN
+        and leg.get("account_len")
+            == SCALED_UI_ACCOUNT_LEN
+        and leg.get("spare_mint")
+            not in (leg.get("mint"), leg.get("src"),
+                    leg.get("dst"))
+        and leg.get("src_owner") == leg.get("holder_account")
+        and leg.get("dst_owner") == leg.get("holder_account")
+        and leg.get("holder_account") not in members
+        and leg.get("mint_authority_account")
+            not in members
+        and leg.get("freeze_authority_account")
+            not in members
+        and leg.get("multiplier_authority_before")
+            == leg.get("multisig_account")
+        and leg.get("multiplier_authority_rotated_to")
+            not in members
+        and leg.get("multiplier_authority_rotated_to")
+            != leg.get("multisig_account")
+        and leg.get("multiplier_authority_after") is None
+        and leg.get("multiplier_authority_decoded") is None
+        and leg.get("initial_multiplier")
+            == SCALED_UI_INITIAL_MULTIPLIER
+        and leg.get("updated_multiplier")
+            == SCALED_UI_UPDATED_MULTIPLIER
+        and leg.get("scheduled_multiplier")
+            == SCALED_UI_SCHEDULED_MULTIPLIER
+        and leg.get("scheduled_effective_timestamp")
+            == SCALED_UI_SCHEDULED_TIMESTAMP
+        and leg.get("overwritten_multiplier")
+            == SCALED_UI_OVERWRITTEN_MULTIPLIER
+        and leg.get("multiplier_after")
+            == SCALED_UI_FINAL_MULTIPLIER
+        and leg.get("multiplier_decoded")
+            == SCALED_UI_FINAL_MULTIPLIER
+        and leg.get("new_multiplier_after")
+            == SCALED_UI_FINAL_MULTIPLIER
+        and leg.get("new_multiplier_decoded")
+            == SCALED_UI_FINAL_MULTIPLIER
+        and leg.get("effective_timestamp_after") == 0
+        and leg.get("effective_timestamp_decoded") == 0
+        and leg.get("spare_multiplier_after")
+            == SCALED_UI_SPARE_OVERWRITTEN_MULTIPLIER
+        and leg.get("spare_authority_after")
+            == leg.get("multisig_account")
+        and leg.get("invalid_scale_error_code")
+            == SCALED_UI_INVALID_SCALE_CODE
+        and leg.get("no_authority_error_code")
+            == SCALED_UI_NO_AUTHORITY_CODE
+        and leg.get("authority_not_supported_error_code")
+            == SCALED_UI_AUTHORITY_NOT_SUPPORTED_CODE
+        and leg.get("transfer_amount")
+            == SCALED_UI_TRANSFER_AMOUNT
+        and leg.get("after_clear_transfer_amount")
+            == SCALED_UI_AFTER_CLEAR_TRANSFER_AMOUNT
+        and leg.get("mint_amount") == SCALED_UI_MINT_AMOUNT
+        and leg.get("burn_amount") == SCALED_UI_BURN_AMOUNT
+        and leg.get("plain_transfer_amount")
+            == SCALED_UI_PLAIN_TRANSFER_AMOUNT
+        and leg.get("src_amount_before")
+            == SCALED_UI_SRC_AMOUNT
+        and leg.get("dst_amount_before")
+            == SCALED_UI_DST_AMOUNT_BEFORE
+        and leg.get("supply_after") == 961353
+        and leg.get("src_amount_after") == 849337
+        and leg.get("dst_amount_after") == 112016
+        and leg.get("mint_tail_hex") == "0119003800" + "00" * 32
+            + "0000000000001940" + "00" * 8
+            + "0000000000001940"
+        and final_model.get("multiplier_authority") is None
+        and final_model.get("multiplier")
+            == SCALED_UI_FINAL_MULTIPLIER
+        and all(c.get("state_match")
+                and c.get("lamports_match")
+                and c.get("return_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and [c.get("label") for c in cases] == ['initialize-spare-zero-multiplier',
+            'initialize-spare-negative-multiplier',
+            'initialize-spare-nan-multiplier',
+            'initialize-spare-no-authority',
+            'initialize-spare-again-overwrites',
+            'amount-to-ui-amount-initial',
+            'ui-amount-to-amount-initial',
+            'get-account-data-size', 'transfer-checked-raw',
+            'amount-to-ui-amount-truncated',
+            'ui-amount-to-amount-truncated',
+            'update-one-member', 'update-duplicate-member',
+            'update-member-and-nonmember',
+            'update-unsigned-beside-one-member',
+            'update-wrong-authority',
+            'update-zero-multiplier-two-members',
+            'update-nan-multiplier-two-members',
+            'update-two-members',
+            'amount-to-ui-amount-updated',
+            'ui-amount-to-amount-updated',
+            'update-schedule-future-two-members',
+            'amount-to-ui-amount-future-pending',
+            'update-overwrite-scheduled-two-members',
+            'amount-to-ui-amount-overwritten',
+            'rotate-one-member', 'rotate-duplicate-member',
+            'rotate-member-and-nonmember',
+            'rotate-unsigned-beside-one-member',
+            'rotate-wrong-authority',
+            'rotate-two-members-to-plain-key',
+            'update-by-former-multisig',
+            'update-by-plain-key',
+            'amount-to-ui-amount-plain-key',
+            'rotate-back-by-plain-key', 'clear-one-member',
+            'clear-duplicate-member',
+            'clear-member-and-nonmember',
+            'clear-unsigned-beside-one-member',
+            'clear-wrong-authority', 'clear-two-members',
+            'update-after-clear-multisig',
+            'update-after-clear-plain-key',
+            'rotate-after-clear', 'clear-again-after-clear',
+            'amount-to-ui-amount-after-clear',
+            'ui-amount-to-amount-after-clear',
+            'amount-to-ui-amount-one-unit-after-clear',
+            'ui-amount-to-amount-one-unit-after-clear',
+            'transfer-checked-after-clear',
+            'mint-to-after-clear', 'burn-after-clear',
+            'transfer-plain-after-clear',
+            'initialize-again-on-mint',
+            'update-unknown-subdiscriminant']
+        and [c.get("actual_ok") for c in cases] == [False,
+            False, False, True, True, True, True, True, True,
+            True, True, False, False, False, False, False,
+            False, False, True, True, True, True, True, True,
+            True, False, False, False, False, False, True,
+            False, True, True, True, False, False, False,
+            False, False, True, False, False, False, False,
+            True, True, True, True, True, True, True, True,
+            False, False]
+        and [c.get("error_kind") for c in cases] == ['Custom',
+            'Custom', 'Custom', None, None, None, None, None,
+            None, None, None, missing, missing, missing,
+            missing, 'Custom', 'Custom', 'Custom', None, None,
+            None, None, None, None, None, missing, missing,
+            missing, missing, 'Custom', None, 'Custom', None,
+            None, None, missing, missing, missing, missing,
+            'Custom', None, 'Custom', 'Custom', 'Custom',
+            'Custom', None, None, None, None, None, None,
+            None, None, 'Custom', 'Custom']
+        and [c.get("error_code") for c in cases] == [66, 66,
+            66, None, None, None, None, None, None, None,
+            None, None, None, None, None, 4, 66, 66, None,
+            None, None, None, None, None, None, None, None,
+            None, None, 4, None, 4, None, None, None, None,
+            None, None, None, 4, None, 29, 29, 15, 15, None,
+            None, None, None, None, None, None, None, 6, 12]
+        and [c.get("signers") for c in cases] == [[], [], [],
+            [], [], [], [], [], ['holder'], [], [],
+            ['member_a'], ['member_a'],
+            ['member_a', 'mallory'], ['member_a'],
+            ['member_a', 'member_b'],
+            ['member_a', 'member_b'],
+            ['member_a', 'member_c'],
+            ['member_a', 'member_b'], [], [],
+            ['member_b', 'member_c'], [],
+            ['member_a', 'member_c'], [], ['member_a'],
+            ['member_a'], ['member_a', 'mallory'],
+            ['member_a'], ['member_a', 'member_b'],
+            ['member_a', 'member_c'],
+            ['member_a', 'member_b'], ['new_key'], [],
+            ['new_key'], ['member_a'], ['member_a'],
+            ['member_a', 'mallory'], ['member_a'],
+            ['member_a', 'member_b'],
+            ['member_b', 'member_c'],
+            ['member_a', 'member_b'], ['new_key'],
+            ['member_a', 'member_b'],
+            ['member_b', 'member_c'], [], [], [], [],
+            ['holder'], ['mint_key'], ['holder'], ['holder'],
+            [], ['member_a', 'member_b']]
+        and [c.get("return_data_hex") for c in cases]
+            == [None, None, None, None, None, '322e35',
+            '3f420f0000000000', 'a500000000000000', None,
+            '322e323439393932', '9cbb0d0000000000', None,
+            None, None, None, None, None, None, None, '34',
+            '90d0030000000000', None, '34', None, '35', None,
+            None, None, None, None, None, None, None,
+            '362e3235', None, None, None, None, None, None,
+            None, None, None, None, None, '362e3235',
+            '40420f0000000000', '302e303030303036',
+            '0000000000000000', None, None, None, None, None,
+            None])
+
 def _lookup_table_leg_ok(leg):
     """Main-gate shape for the Address Lookup Table leg.
     Pure. All 27 cases agree with the model byte for byte,
@@ -39597,6 +40855,11 @@ def _run_ok(out):
                 out.get(
                     "token_2022_multisig"
                     "_cpi_guard_helper") or {}),
+        "token_2022_multisig_scaled_ui_amount":
+            lambda: _multisig_scaled_ui_amount_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_scaled_ui_amount") or {}),
         "address_lookup_table": lambda: _lookup_table_leg_ok(
             out.get("address_lookup_table") or {}),
         "address_lookup_table_close_cap": lambda:

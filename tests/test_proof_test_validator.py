@@ -10740,6 +10740,402 @@ class TransactionShapeTest(unittest.TestCase):
                 for i, case in enumerate(leg["cases"])]}
         ))
 
+    def _multisig_scaled_ui_amount_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "mint_key",
+                 "freeze_key", "new_key", "multisig",
+                 "mint", "spare", "src", "dst")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=201)}
+
+    def test_multisig_scaled_ui_amount_shapes(self):
+        addresses = \
+            self._multisig_scaled_ui_amount_addresses()
+        cases = test_validator \
+            .multisig_scaled_ui_amount_cases(addresses)
+        self.assertEqual(len(cases), 55)
+        self.assertEqual(
+            sum(ok for _l, _ix, ok, _r, _s, _m, _e
+                in cases), 28)
+        token_2022 = chain.b58decode(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertTrue(all(
+            ix[0] == token_2022
+            for _l, ix, _ok, _r, _s, _m, _e in cases))
+        # Refusals leave the model untouched and answer
+        # no return data.
+        for (_l, _ix, ok, _r, _s, model, ret), prev in \
+                zip(cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+                self.assertIsNone(ret)
+        # The multiplier starts at 2.5, updates to 4,
+        # schedules 10 in the future without moving the
+        # current value, is overwritten to 5, moves to
+        # 6.25 under the plain key, and stays there
+        # after the clear at case 40.
+        self.assertEqual(
+            [cases[i][5]["multiplier"]
+             for i in (0, 18, 21, 23, 32, 40, 54)],
+            [2.5, 4.0, 4.0, 5.0, 6.25, 6.25, 6.25])
+        self.assertEqual(
+            [cases[i][5]["new_multiplier"]
+             for i in (18, 21, 23)],
+            [4.0, 10.0, 5.0])
+        self.assertEqual(
+            cases[21][5][
+                "new_multiplier_effective_timestamp"],
+            4102444800)
+        self.assertEqual(
+            [cases[i][5]["multiplier_authority"]
+             for i in (0, 29, 30, 33, 34, 39, 40, 54)],
+            ["multisig", "multisig", "new_key", "new_key",
+             "multisig", "multisig", None, None])
+        # The spare mint initializes with no authority,
+        # then overwrites to the multisig at 3.
+        self.assertEqual(
+            [(cases[i][5]["spare_authority"],
+              cases[i][5]["spare_multiplier"])
+             for i in (0, 3, 4)],
+            [(None, None), (None, 1.5),
+             ("multisig", 3.0)])
+        final = cases[-1][5]
+        self.assertEqual(final["supply"], 961353)
+        self.assertEqual(final["src_amount"], 849337)
+        self.assertEqual(final["dst_amount"], 112016)
+        # Initialize is [43, 0] plus the authority (zero
+        # for none) and the f64 multiplier, on the mint
+        # alone; UpdateMultiplier is [43, 1] plus the
+        # f64 and the i64 timestamp, accounts the mint
+        # writable, the authority unsigned, then the
+        # member signer accounts.
+        self.assertEqual(
+            cases[3][1][2],
+            bytes([43, 0]) + bytes(32)
+            + struct.pack("<d", 1.5))
+        self.assertEqual(
+            cases[3][1][1],
+            [(addresses["spare"], False, True)])
+        self.assertEqual(
+            cases[21][1][2],
+            bytes([43, 1])
+            + struct.pack("<dq", 10.0, 4102444800))
+        self.assertEqual(
+            cases[21][1][1],
+            [(addresses["mint"], False, True),
+             (addresses["multisig"], False, False),
+             (addresses["member_b"], True, False),
+             (addresses["member_c"], True, False)])
+        # The plain-key update flags the authority
+        # itself as signer and lists no member accounts.
+        self.assertEqual(
+            cases[32][1][1],
+            [(addresses["mint"], False, True),
+             (addresses["new_key"], True, False)])
+        # Rotating is SetAuthority type 15 naming the
+        # new authority; clearing is the same type with
+        # the COption tag alone. The unsigned form lists
+        # the multisig itself unsigned among the signer
+        # accounts beside one member.
+        self.assertEqual(
+            cases[30][1][2],
+            bytes([6, 15, 1]) + addresses["new_key"])
+        self.assertEqual(cases[40][1][2],
+                         bytes([6, 15, 0]))
+        self.assertEqual(
+            cases[14][1][1],
+            [(addresses["mint"], False, True),
+             (addresses["multisig"], False, False),
+             (addresses["multisig"], False, False),
+             (addresses["member_a"], True, False)])
+        # Conversions answer exact return bytes,
+        # truncation included: "2.5" converts back one
+        # raw unit short, and the account size is the
+        # plain 165.
+        self.assertEqual(cases[5][6], b"2.5")
+        self.assertEqual(cases[6][6],
+                         struct.pack("<Q", 999999))
+        self.assertEqual(cases[7][6],
+                         struct.pack("<Q", 165))
+        self.assertEqual(cases[9][6], b"2.249992")
+        self.assertEqual(cases[10][6],
+                         struct.pack("<Q", 899996))
+        self.assertEqual(cases[47][6], b"0.000006")
+        self.assertEqual(cases[48][6],
+                         struct.pack("<Q", 0))
+        # The final plain transfer names no mint.
+        self.assertEqual(
+            cases[52][1][2],
+            bytes([3]) + struct.pack("<Q", 2003))
+        self.assertNotIn(
+            addresses["mint"],
+            [meta[0] for meta in cases[52][1][1]])
+
+    def test_multisig_scaled_ui_amount_layout(self):
+        addresses = \
+            self._multisig_scaled_ui_amount_addresses()
+        cases = test_validator \
+            .multisig_scaled_ui_amount_cases(addresses)
+        pubkeys = {role: addresses[role] for role in
+                   ("multisig", "new_key", "mint_key",
+                    "freeze_key")}
+        # Mint at the initial multiplier (case 0),
+        # scheduled (21), and cleared (54): 226 bytes,
+        # zero padding to the account-type byte at 165,
+        # then the ScaledUiAmount TLV (type 25, length
+        # 56: authority, multiplier f64, effective
+        # timestamp i64, new multiplier f64).
+        def mint_bytes(index):
+            return test_validator \
+                .scaled_ui_amount_mint_bytes(
+                    cases[index][5], pubkeys)
+
+        for index in (0, 21, 54):
+            data = mint_bytes(index)
+            self.assertEqual(len(data), 226)
+            self.assertEqual(data[82:165], bytes(83))
+            self.assertEqual(data[165], 1)
+            self.assertEqual(
+                data[166:170],
+                struct.pack("<HH", 25, 56))
+        self.assertEqual(
+            test_validator.scaled_ui_amount_mint_decode(
+                mint_bytes(0)),
+            {"multiplier_authority":
+              addresses["multisig"],
+             "multiplier": 2.5,
+             "new_multiplier_effective_timestamp": 0,
+             "new_multiplier": 2.5})
+        self.assertEqual(
+            test_validator.scaled_ui_amount_mint_decode(
+                mint_bytes(21)),
+            {"multiplier_authority":
+              addresses["multisig"],
+             "multiplier": 4.0,
+             "new_multiplier_effective_timestamp":
+             4102444800,
+             "new_multiplier": 10.0})
+        self.assertEqual(
+            test_validator.scaled_ui_amount_mint_decode(
+                mint_bytes(54)),
+            {"multiplier_authority": None,
+             "multiplier": 6.25,
+             "new_multiplier_effective_timestamp": 0,
+             "new_multiplier": 6.25})
+        self.assertEqual(
+            mint_bytes(54)[165:].hex(),
+            "0119003800" + "00" * 32
+            + "0000000000001940" + "00" * 8
+            + "0000000000001940")
+        # A swapped TLV type (23 is TokenGroupMember)
+        # or a truncated mint does not decode.
+        data = bytearray(mint_bytes(54))
+        data[166:168] = struct.pack("<H", 23)
+        self.assertIsNone(
+            test_validator.scaled_ui_amount_mint_decode(
+                bytes(data)))
+        self.assertIsNone(
+            test_validator.scaled_ui_amount_mint_decode(
+                mint_bytes(54)[:225]))
+        decoded_mint = behavior.decode_mint(
+            mint_bytes(54))
+        self.assertEqual(decoded_mint["supply"], 961353)
+        self.assertEqual(
+            decoded_mint["mint_authority"],
+            chain.b58encode(addresses["mint_key"]))
+        # The spare mint is blank, then carries the
+        # extension under account type 0: the base mint
+        # never initializes.
+        blank = test_validator \
+            .scaled_ui_amount_spare_bytes(
+                cases[0][5], pubkeys)
+        self.assertEqual(blank, bytes(226))
+        spare = test_validator \
+            .scaled_ui_amount_spare_bytes(
+                cases[4][5], pubkeys)
+        self.assertEqual(len(spare), 226)
+        self.assertEqual(spare[:165], bytes(165))
+        self.assertEqual(spare[165], 0)
+        self.assertEqual(
+            spare[166:170], struct.pack("<HH", 25, 56))
+        self.assertEqual(spare[170:202],
+                         addresses["multisig"])
+        self.assertEqual(
+            struct.unpack_from("<dqd", spare, 202),
+            (3.0, 0, 3.0))
+
+    def _multisig_scaled_ui_amount_leg(self):
+        cases = test_validator \
+            .multisig_scaled_ui_amount_cases(
+                self._multisig_scaled_ui_amount_addresses())
+        missing = "MissingRequiredSignature"
+        kinds = ['Custom', 'Custom', 'Custom', None, None,
+            None, None, None, None, None, None, missing,
+            missing, missing, missing, 'Custom', 'Custom',
+            'Custom', None, None, None, None, None, None,
+            None, missing, missing, missing, missing,
+            'Custom', None, 'Custom', None, None, None,
+            missing, missing, missing, missing, 'Custom',
+            None, 'Custom', 'Custom', 'Custom', 'Custom',
+            None, None, None, None, None, None, None, None,
+            'Custom', 'Custom']
+        codes = [66, 66, 66, None, None, None, None, None,
+            None, None, None, None, None, None, None, 4, 66,
+            66, None, None, None, None, None, None, None,
+            None, None, None, None, 4, None, 4, None, None,
+            None, None, None, None, None, 4, None, 29, 29, 15,
+            15, None, None, None, None, None, None, None,
+            None, 6, 12]
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": 2, "multisig_n": 3,
+            "members": members,
+            "multisig_account": "multisig",
+            "mint": "mint", "spare_mint": "spare",
+            "src": "src", "dst": "dst",
+            "mint_len": 226, "account_len": 165,
+            "src_owner": "holder", "dst_owner": "holder",
+            "holder_account": "holder",
+            "mint_authority_account": "mint-key",
+            "freeze_authority_account": "freeze-key",
+            "multiplier_authority_before": "multisig",
+            "multiplier_authority_rotated_to": "new-key",
+            "multiplier_authority_after": None,
+            "multiplier_authority_decoded": None,
+            "initial_multiplier": 2.5,
+            "updated_multiplier": 4.0,
+            "scheduled_multiplier": 10.0,
+            "scheduled_effective_timestamp": 4102444800,
+            "overwritten_multiplier": 5.0,
+            "multiplier_after": 6.25,
+            "multiplier_decoded": 6.25,
+            "new_multiplier_after": 6.25,
+            "new_multiplier_decoded": 6.25,
+            "effective_timestamp_after": 0,
+            "effective_timestamp_decoded": 0,
+            "spare_multiplier_after": 3.0,
+            "spare_authority_after": "multisig",
+            "invalid_scale_error_code": 66,
+            "no_authority_error_code": 29,
+            "authority_not_supported_error_code": 15,
+            "transfer_amount": 100003,
+            "after_clear_transfer_amount": 10003,
+            "mint_amount": 7000,
+            "burn_amount": 45654,
+            "plain_transfer_amount": 2003,
+            "src_amount_before": 1000000,
+            "dst_amount_before": 7,
+            "supply_after": 961353,
+            "src_amount_after": 849337,
+            "dst_amount_after": 112016,
+            "mint_tail_hex":
+                "0119003800" + "00" * 32
+                + "0000000000001940" + "00" * 8
+                + "0000000000001940",
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind, "error_code": code,
+                 "signers": list(signers),
+                 "return_data_hex": (
+                     ret.hex() if ret is not None
+                     else None),
+                 "return_match": True,
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "model": model}
+                for (label, _ix, ok, _r, signers, model,
+                     ret), kind, code in zip(
+                    cases, kinds, codes, strict=True)]}
+
+    def test_multisig_scaled_ui_amount_gate(self):
+        gate = test_validator \
+            ._multisig_scaled_ui_amount_leg_ok
+        leg = self._multisig_scaled_ui_amount_leg()
+        self.assertTrue(gate(leg))
+        self.assertFalse(gate(
+            {**leg, "multiplier_after": 6.5}))
+        self.assertFalse(gate(
+            {**leg,
+             "multiplier_authority_decoded": "multisig"}))
+        self.assertFalse(gate(
+            {**leg, "supply_after": 961354}))
+        self.assertFalse(gate(
+            {**leg, "invalid_scale_error_code": 65}))
+        self.assertFalse(gate(
+            {**leg, "no_authority_error_code": 15}))
+        self.assertFalse(gate(
+            {**leg, "mint_len": 227}))
+        self.assertFalse(gate(
+            {**leg, "spare_multiplier_after": 1.5}))
+
+    def test_multisig_scaled_ui_amount_mutations(self):
+        gate = test_validator \
+            ._multisig_scaled_ui_amount_leg_ok
+        leg = self._multisig_scaled_ui_amount_leg()
+        # An invalid-multiplier initialize or update, a
+        # below-threshold or wrong-authority update,
+        # rotate, or clear, an update by the former
+        # multisig or after the clear, and a
+        # re-initialize of the live mint succeeding each
+        # fails.
+        for index in (0, 2, 11, 14, 15, 16, 25, 28, 29,
+                      31, 35, 38, 39, 41, 42, 43, 44, 53,
+                      54):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None,
+                     "error_code": None}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ))
+        # The spare overwrite, a conversion, the
+        # threshold update, the schedule, the rotation,
+        # the plain-key update, the clear, or raw
+        # movement after the clear failing each fails.
+        for index in (4, 5, 6, 18, 21, 23, 30, 32, 34,
+                      40, 45, 49, 50, 51, 52):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": False,
+                     "error_kind": "Custom",
+                     "error_code": 66}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ))
+        # The wrong-authority update reading as the
+        # cleared-authority refusal (Custom 29), the
+        # update after the clear reading as a wrong
+        # authority (Custom 4), an invalid multiplier
+        # reading as already-in-use (Custom 6), a
+        # conversion answering the round-trip value, or
+        # a refusal that moved state each fail.
+        for index, code in ((15, 29), (41, 4), (16, 6)):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "error_code": code}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case,
+                 "return_data_hex": "40420f0000000000"}
+                if i == 6 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 41 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+
     def _multisig_cpi_guard_helper_addresses(self):
         roles = ("member_a", "member_b", "member_c",
                  "mallory", "holder", "delegate",
