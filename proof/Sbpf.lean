@@ -22458,6 +22458,390 @@ theorem serEntry_guard_outcome_dichotomy
           hout, m, t, hm, hrun, htpc, hnotmem⟩)
 
 
+/- The static-route antecedents cannot hold
+   for a proper interval slice, once two
+   concrete static paths are decided.
+   Iteration 46 computed in Python that static
+   closure fails for every proper interval
+   slice containing the Memo entry pc, and
+   iterations 52/53 composed the static route
+   as an implication whose antecedents (entry
+   in [base, base + N), static closure
+   `PcClosed` of the slice predicate, the
+   callx register check at listed sites, no
+   reached callx step outside the list) were
+   still stated, not discharged or refuted, for
+   a proper slice. This section shrinks that
+   remainder from the other side. The
+   successors `PcClosed` itself requires are
+   packaged as the decidable list
+   `staticSuccs` (fallthrough, lddw + 2, jump
+   and non-syscall call targets, callx return
+   pc + 1; the callx target stays dynamic and
+   is not a static successor, and exit has
+   none), and a concrete list of pcs is a
+   static path when each step is such a
+   successor (`staticPathOk`, decidable).
+   Closure then forces every pc on a static
+   path from a member pc to be a member
+   (`pcClosed_staticPathOk_mem`), so a static
+   path from the entry pc to pc 0 and one to
+   the last text pc force any interval slice
+   satisfying entry plus closure to span the
+   whole text: base = 0 and the slot count is
+   at most base + N. In particular the whole
+   composed antecedent set
+   `StaticRouteAntecedents` -- entry, closure,
+   the listed-site callx register check and
+   no reached callx step outside the list, for
+   any site list, fuel and serialized entry --
+   cannot hold for a proper interval slice
+   (0 < base or base + N < slotCount) once
+   those two paths are supplied
+   (`not_staticRouteAntecedents_of_proper`).
+   Adding the callx antecedents cannot save a
+   proper slice, because closure alone already
+   spans the text along the paths; that is the
+   iteration-46 closure result extended to the
+   composed antecedent set, with the concrete
+   Memo paths kernel-decided in
+   proof/sbpf_static_antecedent.py (entry pc
+   282 to pc 0 in 81 static steps and to pc
+   7232, the last of 7,233 slots, in 58)
+   instead of resting on the Python closure
+   computation alone. What remains assumed
+   for the composed correspondence on a
+   proper slice is therefore not the static
+   route at all: it is the one named condition
+   of iteration 53, `SerEntrySliceGuardCondition`
+   (the in-text bound plus the guard decode
+   check when the guard pc is traced in the
+   text), which no theorem here discharges or
+   refutes for a proper Memo slice. The
+   whole-text slice instance stays
+   unconditional, the callx register check is
+   still discharged only over the decided
+   executions (10 of 37 sites visited, 27
+   unvisited, and unvisited is not
+   unreachable), opcode 0xaf at 2985 / 2992
+   and 65 of 67 abort sites stay unvisited,
+   and no theorem here states which pcs a
+   trace reaches on inputs not run. This is
+   the model against itself; it does not prove
+   the model matches the ELF, the interpreter
+   or Agave on any input, and whole-program
+   equivalence is not proved. -/
+
+/-- The static successors of a pc: exactly the
+    pcs `PcClosed` requires to be members when
+    this pc is. Fallthrough pc + 1, lddw
+    pc + 2, jump and non-syscall call targets,
+    and the callx return pc + 1. The callx
+    target itself is register-computed and is
+    not a static successor; an exit and a pc
+    with no instruction have none. Decidable,
+    so a concrete path of such steps is a
+    kernel decide. -/
+def staticSuccs (prog : Prog) (pc : Nat) :
+    List Nat :=
+  match prog.insnAt pc with
+  | none => []
+  | some insn =>
+      match insn with
+      | .jump _ _ _ _ off _ =>
+          (pc + 1) :: (relPc pc off).toList
+      | .callImm imm =>
+          (pc + 1) ::
+            (if prog.syscallAt pc = none then
+              (relPc pc imm).toList else [])
+      | .lddw _ _ => [pc + 2]
+      | .callx _ => [pc + 1]
+      | .exit => []
+      | _ => [pc + 1]
+
+/-- Closure covers every static successor: if
+    a pc is a member of a statically closed
+    set, so is each pc in `staticSuccs`. This
+    is `PcClosed` read clause by clause; the
+    callx clause's dynamic target part is not
+    used. -/
+theorem mem_staticSuccs_of_pcClosed
+    {prog : Prog} {P T : Nat → Prop}
+    (hclosed : PcClosed prog P T)
+    {pc q : Nat} (hpc : P pc)
+    (hq : q ∈ staticSuccs prog pc) : P q := by
+  unfold staticSuccs at hq
+  cases hinsn : prog.insnAt pc with
+  | none => simp [hinsn] at hq
+  | some insn =>
+      have hclause := hclosed pc hpc insn hinsn
+      rw [hinsn] at hq
+      cases insn with
+      | jump code dst src imm off useReg =>
+          simp only [] at hq
+          cases hrel : relPc pc off with
+          | none =>
+              simp [hrel] at hq
+              rw [hq]
+              exact hclause.1
+          | some target =>
+              simp [hrel] at hq
+              rcases hq with rfl | rfl
+              · exact hclause.1
+              · exact hclause.2 _ hrel
+      | callImm imm =>
+          by_cases hsys : prog.syscallAt pc = none
+          · cases hrel : relPc pc imm with
+            | none =>
+                simp [hsys, hrel] at hq
+                rw [hq]
+                exact hclause.1
+            | some target =>
+                simp [hsys, hrel] at hq
+                rcases hq with rfl | rfl
+                · exact hclause.1
+                · exact hclause.2 hsys _ hrel
+          · simp [hsys] at hq
+            rw [hq]
+            exact hclause.1
+      | lddw dst imm64 =>
+          simp at hq
+          rw [hq]
+          exact hclause
+      | callx reg =>
+          simp at hq
+          rw [hq]
+          exact hclause.1
+      | exit => simp at hq
+      | alu wide code dst src imm useReg =>
+          simp at hq
+          rw [hq]
+          exact hclause
+      | load size dst src off =>
+          simp at hq
+          rw [hq]
+          exact hclause
+      | storeImm size dst off imm =>
+          simp at hq
+          rw [hq]
+          exact hclause
+      | storeReg size dst src off =>
+          simp at hq
+          rw [hq]
+          exact hclause
+      | unsupported op =>
+          simp at hq
+          rw [hq]
+          exact hclause
+
+/-- A static path: each consecutive pc is a
+    static successor of the previous one.
+    Decidable, so a concrete path over a
+    concrete program is a kernel decide. -/
+def staticPathOk (prog : Prog) : List Nat → Bool
+  | [] => true
+  | [_] => true
+  | a :: b :: rest =>
+      decide (b ∈ staticSuccs prog a)
+        && staticPathOk prog (b :: rest)
+
+/-- Closure forces every pc on a static path
+    from a member pc to be a member, by
+    induction along the path. No hypothesis on
+    registers, memory, input or outcome: the
+    path is a property of the program alone. -/
+theorem pcClosed_staticPathOk_mem
+    {prog : Prog} {P T : Nat → Prop}
+    (hclosed : PcClosed prog P T) :
+    ∀ (a : Nat) (rest : List Nat), P a →
+      staticPathOk prog (a :: rest) = true →
+      ∀ q ∈ a :: rest, P q := by
+  intro a rest
+  induction rest generalizing a with
+  | nil =>
+      intro ha _ q hq
+      simp at hq
+      rw [hq]
+      exact ha
+  | cons b rest ih =>
+      intro ha hpath q hq
+      have hstep : b ∈ staticSuccs prog a := by
+        have h := hpath
+        unfold staticPathOk at h
+        simp only [Bool.and_eq_true,
+          decide_eq_true_eq] at h
+        exact h.1
+      have hrest : staticPathOk prog (b :: rest)
+          = true := by
+        have h := hpath
+        unfold staticPathOk at h
+        simp only [Bool.and_eq_true,
+          decide_eq_true_eq] at h
+        exact h.2
+      have hb : P b :=
+        mem_staticSuccs_of_pcClosed hclosed ha hstep
+      cases hq with
+      | head => exact ha
+      | tail _ hq => exact ih b hb hrest q hq
+
+/-- The composed static-route antecedents of
+    iterations 52/53, named as one condition:
+    entry in [base, base + N), static closure
+    `PcClosed` of the slice predicate, the
+    callx register check at reached steps from
+    listed sites, and no reached callx step
+    outside the list. Exactly the antecedents
+    of the static-route implication in
+    `BridgeDistance`, no more and no less. -/
+def StaticRouteAntecedents (fp : FProg)
+    (imageLen entryPc base N n : Nat)
+    (entries : List SerEntry) (ix prog : List Nat)
+    (sites : List Nat) : Prop :=
+  (base ≤ entryPc ∧ entryPc < base + N)
+    ∧ PcClosed (absProg fp)
+        (InTextSlice fp base N)
+        (InTextSlice fp base N)
+    ∧ (∀ (m : Nat), m < n → ∀ (t : State),
+        runFuel (absProg fp) m
+            (serAbsEntry imageLen entryPc entries ix
+              prog) = .running t →
+        ∀ (reg : Nat) (t' : State),
+          (absProg fp).insnAt t.pc
+              = some (.callx reg) →
+          step (absProg fp) t = .running t' →
+          t.pc ∈ sites →
+          callxRegInSlice fp base N (t.regs reg)
+            = true)
+    ∧ (∀ (m : Nat), m < n → ∀ (t : State),
+        runFuel (absProg fp) m
+            (serAbsEntry imageLen entryPc entries ix
+              prog) = .running t →
+        ∀ (reg : Nat) (t' : State),
+          (absProg fp).insnAt t.pc
+              = some (.callx reg) →
+          step (absProg fp) t = .running t' →
+          t.pc ∉ sites → False)
+
+/-- The named antecedents are sufficient: under
+    them (and the standing destination bound
+    and serialized-entry well-formedness) the
+    composed correspondence holds for the
+    slice. This is the static route of
+    iteration 52 with its antecedents named. -/
+theorem serEntry_composed_of_staticRouteAntecedents
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    {sites : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hant : StaticRouteAntecedents fp imageLen
+      entryPc base N n entries ix prog sites) :
+    SerEntryComposed fp imageLen entryPc base N n
+      entries ix prog :=
+  serEntry_composed_of_pcClosed_callxRegInSlice_sites
+    hbound hWF hcount hix hprog hant.1 hant.2.1
+    hant.2.2.1 hant.2.2.2
+
+/-- Entry plus closure span every in-text pc a
+    static path from the entry reaches: if a
+    static path from the entry pc lists `lo`
+    and one lists `hi`, both in the text, then
+    base ≤ lo and hi < base + N. The callx
+    antecedents are not needed for the span;
+    closure alone forces it along the paths. -/
+theorem entry_pcClosed_span_of_staticPaths
+    {fp : FProg} {entryPc base N lo hi : Nat}
+    {restLo restHi : List Nat}
+    (hentry : base ≤ entryPc ∧ entryPc < base + N)
+    (hclosed : PcClosed (absProg fp)
+      (InTextSlice fp base N)
+      (InTextSlice fp base N))
+    (hpathLo : staticPathOk (absProg fp)
+      (entryPc :: restLo) = true)
+    (hloMem : lo ∈ entryPc :: restLo)
+    (hloText : lo < fp.slotCount)
+    (hpathHi : staticPathOk (absProg fp)
+      (entryPc :: restHi) = true)
+    (hhiMem : hi ∈ entryPc :: restHi)
+    (hhiText : hi < fp.slotCount) :
+    base ≤ lo ∧ hi < base + N := by
+  have hentryP : InTextSlice fp base N entryPc :=
+    fun _ => hentry
+  have hlo := pcClosed_staticPathOk_mem hclosed
+    entryPc restLo hentryP hpathLo lo hloMem
+  have hhi := pcClosed_staticPathOk_mem hclosed
+    entryPc restHi hentryP hpathHi hi hhiMem
+  exact ⟨(hlo hloText).1, (hhi hhiText).2⟩
+
+/-- Entry plus closure cannot hold for a proper
+    interval slice once static paths from the
+    entry to pc 0 and to the last text pc are
+    supplied: the span forces base = 0 and
+    slotCount ≤ base + N, so a slice with
+    0 < base or base + N < slotCount is not
+    closed. This is the iteration-46 closure
+    failure with its concrete content reduced
+    to the two paths. -/
+theorem not_entry_pcClosed_of_proper_of_staticPaths
+    {fp : FProg} {entryPc base N : Nat}
+    {restLo restHi : List Nat}
+    (hslot : 0 < fp.slotCount)
+    (hpathLo : staticPathOk (absProg fp)
+      (entryPc :: restLo) = true)
+    (hloMem : 0 ∈ entryPc :: restLo)
+    (hpathHi : staticPathOk (absProg fp)
+      (entryPc :: restHi) = true)
+    (hhiMem : fp.slotCount - 1 ∈ entryPc :: restHi)
+    (hproper : 0 < base ∨ base + N < fp.slotCount) :
+    ¬ ((base ≤ entryPc ∧ entryPc < base + N)
+      ∧ PcClosed (absProg fp)
+          (InTextSlice fp base N)
+          (InTextSlice fp base N)) := by
+  rintro ⟨hentry, hclosed⟩
+  obtain ⟨hbase, htop⟩ :=
+    entry_pcClosed_span_of_staticPaths hentry
+      hclosed hpathLo hloMem hslot hpathHi hhiMem
+      (by omega)
+  rcases hproper with h | h <;> omega
+
+/-- The whole composed antecedent set cannot
+    hold for a proper interval slice, for any
+    site list, fuel and serialized entry, once
+    static paths from the entry to pc 0 and to
+    the last text pc are supplied: adding the
+    listed-site callx register check and the
+    no-outside-list condition to entry plus
+    closure cannot save a proper slice, because
+    closure alone already spans the text along
+    the paths. What remains for a proper slice
+    is the named condition of iteration 53,
+    not the static route. -/
+theorem not_staticRouteAntecedents_of_proper
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    {sites : List Nat} {restLo restHi : List Nat}
+    (hslot : 0 < fp.slotCount)
+    (hpathLo : staticPathOk (absProg fp)
+      (entryPc :: restLo) = true)
+    (hloMem : 0 ∈ entryPc :: restLo)
+    (hpathHi : staticPathOk (absProg fp)
+      (entryPc :: restHi) = true)
+    (hhiMem : fp.slotCount - 1 ∈ entryPc :: restHi)
+    (hproper : 0 < base ∨ base + N < fp.slotCount) :
+    ¬ StaticRouteAntecedents fp imageLen entryPc
+        base N n entries ix prog sites :=
+  fun hant =>
+    not_entry_pcClosed_of_proper_of_staticPaths
+      hslot hpathLo hloMem hpathHi hhiMem hproper
+      ⟨hant.1, hant.2.1⟩
+
+
+
 
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
