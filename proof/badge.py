@@ -136,6 +136,9 @@ RECEIPTS = {
     "metaplex-auctioneer":
         "proof/receipts/"
         "metaplex-auctioneer-2026-12-28.json",
+    "metaplex-hydra":
+        "proof/receipts/"
+        "metaplex-hydra-2026-12-28.json",
 }
 
 COLORS = {
