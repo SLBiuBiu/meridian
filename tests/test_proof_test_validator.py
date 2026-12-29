@@ -11136,6 +11136,440 @@ class TransactionShapeTest(unittest.TestCase):
                 for i, case in enumerate(leg["cases"])]}
         ))
 
+    def _multisig_scaled_ui_amount_schedule_addresses(
+            self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "mint_key",
+                 "freeze_key", "multisig", "mint", "src",
+                 "dst")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=201)}
+
+    def _multisig_scaled_ui_amount_schedule_cases(self):
+        # The stub clock answers at the four schedule
+        # points only, so the effective timestamps are
+        # the stub values plus each schedule's delay:
+        # 1015, 2015, 3024, and 4025.
+        times = iter([1000, 2000, 3000, 4000])
+        addresses = \
+            self._multisig_scaled_ui_amount_schedule_addresses()
+        return list(test_validator
+                    .multisig_scaled_ui_amount_schedule_cases(
+                        addresses, lambda: next(times)))
+
+    def test_multisig_scaled_ui_amount_schedule_shapes(
+            self):
+        addresses = \
+            self._multisig_scaled_ui_amount_schedule_addresses()
+        cases = \
+            self._multisig_scaled_ui_amount_schedule_cases()
+        self.assertEqual(len(cases), 48)
+        self.assertEqual(
+            sum(ok for _l, _ix, ok, _r, _s, _m, _e, _w
+                in cases), 31)
+        token_2022 = chain.b58decode(
+            behavior.TOKEN_2022_PROGRAM_ID)
+        self.assertTrue(all(
+            ix[0] == token_2022
+            for _l, ix, _ok, _r, _s, _m, _e, _w in cases))
+        # Refusals leave the model untouched and answer
+        # no return data.
+        for (_l, _ix, ok, _r, _s, model, ret, _w), prev \
+                in zip(cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+                self.assertIsNone(ret)
+        # The stored multiplier starts at 2.5, stays 2.5
+        # while 3.3 is pending and after it takes
+        # effect, folds to 3.3 when 10.0 is scheduled,
+        # stays 3.3 through the 5.0 overwrite and its
+        # boundary, then moves through the smallest
+        # normal and the tiny multiplier back to 5.0,
+        # where clearing with 6.25 pending leaves it.
+        self.assertEqual(
+            [cases[i][5]["multiplier"]
+             for i in (0, 7, 10, 13, 15, 18, 24, 28, 32,
+                       40, 47)],
+            [2.5, 2.5, 2.5, 3.3, 3.3, 3.3,
+             2.2250738585072014e-308, 1e-06, 5.0, 5.0,
+             5.0])
+        self.assertEqual(
+            [cases[i][5]["new_multiplier"]
+             for i in (7, 13, 15, 34, 47)],
+            [3.3, 10.0, 5.0, 6.25, 6.25])
+        self.assertEqual(
+            [cases[i][5][
+                "new_multiplier_effective_timestamp"]
+             for i in (7, 13, 15, 24, 32, 34, 47)],
+            [1015, 2015, 3024, 0, 0, 4025, 4025])
+        self.assertEqual(
+            [cases[i][5]["multiplier_authority"]
+             for i in (0, 34, 39, 40, 47)],
+            ["multisig", "multisig", "multisig", None,
+             None])
+        # The waits poll the clock past each boundary
+        # before the after-effective conversions, and
+        # no other case waits.
+        self.assertEqual(
+            [(i, cases[i][7]) for i in range(len(cases))
+             if cases[i][7] is not None],
+            [(10, 1015), (17, 2015), (18, 3024),
+             (42, 4025)])
+        final = cases[-1][5]
+        self.assertEqual(final["supply"], 1000007)
+        self.assertEqual(final["src_amount"], 899997)
+        self.assertEqual(final["dst_amount"], 100010)
+        # Scheduling is UpdateMultiplier [43, 1] plus
+        # the f64 and the i64 effective timestamp,
+        # accounts the mint writable, the multisig
+        # authority unsigned, then the member signer
+        # accounts; the refusal shapes name the
+        # far-future timestamp instead.
+        self.assertEqual(
+            cases[7][1][2],
+            bytes([43, 1]) + struct.pack("<dq", 3.3, 1015))
+        self.assertEqual(
+            cases[7][1][1],
+            [(addresses["mint"], False, True),
+             (addresses["multisig"], False, False),
+             (addresses["member_a"], True, False),
+             (addresses["member_b"], True, False)])
+        self.assertEqual(
+            cases[2][1][2],
+            bytes([43, 1])
+            + struct.pack("<dq", 3.3, 4102444800))
+        self.assertEqual(
+            cases[5][1][1],
+            [(addresses["mint"], False, True),
+             (addresses["multisig"], False, False),
+             (addresses["multisig"], False, False),
+             (addresses["member_a"], True, False)])
+        # The subnormal updates carry the exact f64
+        # bit patterns either side of the smallest
+        # normal, and the negative-timestamp update
+        # carries -1.
+        self.assertEqual(
+            cases[20][1][2],
+            bytes([43, 1])
+            + struct.pack("<dq", 5e-324, 0))
+        self.assertEqual(
+            cases[21][1][2][2:10].hex(),
+            "ffffffffffff0f00")
+        self.assertEqual(
+            cases[24][1][2][2:10].hex(),
+            "0000000000001000")
+        self.assertEqual(
+            cases[32][1][2],
+            bytes([43, 1]) + struct.pack("<dq", 5.0, -1))
+        # Clearing is SetAuthority type 15 with the
+        # COption tag alone, even with a schedule
+        # pending.
+        self.assertEqual(cases[40][1][2],
+                         bytes([6, 15, 0]))
+        # Conversions answer exact return bytes before
+        # and after each boundary, truncation included.
+        self.assertEqual(cases[8][6], b"2.5")
+        self.assertEqual(cases[10][6], b"3.3")
+        self.assertEqual(cases[11][6], b"2.96999")
+        self.assertEqual(cases[12][6],
+                         struct.pack("<Q", 899996))
+        self.assertEqual(cases[17][6], b"3.3")
+        self.assertEqual(cases[18][6], b"5")
+        self.assertEqual(cases[25][6], b"0")
+        self.assertEqual(cases[29][6], b"0.000001")
+        self.assertEqual(cases[30][6], b"0")
+        self.assertEqual(cases[41][6], b"5")
+        self.assertEqual(cases[42][6], b"6.25")
+        self.assertEqual(cases[47][6], b"5.624981")
+
+    def test_multisig_scaled_ui_amount_schedule_layout(
+            self):
+        addresses = \
+            self._multisig_scaled_ui_amount_schedule_addresses()
+        cases = \
+            self._multisig_scaled_ui_amount_schedule_cases()
+        pubkeys = {role: addresses[role] for role in
+                   ("multisig", "mint_key", "freeze_key")}
+
+        def mint_bytes(index):
+            return test_validator \
+                .scaled_ui_amount_mint_bytes(
+                    cases[index][5], pubkeys)
+
+        # Mint scheduled (7), overwritten (15), and
+        # cleared with the schedule pending (47): 226
+        # bytes, zero padding to the account-type byte
+        # at 165, then the ScaledUiAmount TLV.
+        for index in (7, 15, 47):
+            data = mint_bytes(index)
+            self.assertEqual(len(data), 226)
+            self.assertEqual(data[82:165], bytes(83))
+            self.assertEqual(data[165], 1)
+            self.assertEqual(
+                data[166:170],
+                struct.pack("<HH", 25, 56))
+        self.assertEqual(
+            test_validator.scaled_ui_amount_mint_decode(
+                mint_bytes(7)),
+            {"multiplier_authority":
+              addresses["multisig"],
+             "multiplier": 2.5,
+             "new_multiplier_effective_timestamp": 1015,
+             "new_multiplier": 3.3})
+        self.assertEqual(
+            test_validator.scaled_ui_amount_mint_decode(
+                mint_bytes(15)),
+            {"multiplier_authority":
+              addresses["multisig"],
+             "multiplier": 3.3,
+             "new_multiplier_effective_timestamp": 3024,
+             "new_multiplier": 5.0})
+        self.assertEqual(
+            test_validator.scaled_ui_amount_mint_decode(
+                mint_bytes(47)),
+            {"multiplier_authority": None,
+             "multiplier": 5.0,
+             "new_multiplier_effective_timestamp": 4025,
+             "new_multiplier": 6.25})
+        self.assertEqual(
+            mint_bytes(47)[165:].hex(),
+            "0119003800" + "00" * 32
+            + struct.pack("<dqd", 5.0, 4025, 6.25).hex())
+        decoded_mint = behavior.decode_mint(
+            mint_bytes(47))
+        self.assertEqual(decoded_mint["supply"], 1000007)
+        self.assertEqual(
+            decoded_mint["mint_authority"],
+            chain.b58encode(addresses["mint_key"]))
+
+    def _multisig_scaled_ui_amount_schedule_leg(self):
+        cases = \
+            self._multisig_scaled_ui_amount_schedule_cases()
+        missing = "MissingRequiredSignature"
+        kinds = [None] * 48
+        codes = [None] * 48
+        for i in (2, 3, 4, 5, 35, 36, 37, 38):
+            kinds[i] = missing
+        for i, code in ((6, 4), (20, 66), (21, 66),
+                        (22, 66), (23, 66), (39, 4),
+                        (44, 29), (45, 15)):
+            kinds[i] = "Custom"
+            codes[i] = code
+        kinds[27] = "InvalidArgument"
+        pending = {
+            "amount-to-ui-amount-pending": 1015,
+            "ui-amount-to-amount-pending": 1015,
+            "amount-to-ui-amount-overwritten-pending":
+                2015,
+            "amount-to-ui-amount-overwrite-pending":
+                3024,
+            "amount-to-ui-amount-after-overwritten-timestamp":
+                3024,
+            "amount-to-ui-amount-cleared-pending": 4025,
+        }
+        members = ["member-a", "member-b", "member-c"]
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "multisig_m": 2, "multisig_n": 3,
+            "members": members,
+            "multisig_account": "multisig",
+            "mint": "mint", "src": "src", "dst": "dst",
+            "mint_len": 226, "account_len": 165,
+            "src_owner": "holder", "dst_owner": "holder",
+            "holder_account": "holder",
+            "mint_authority_account": "mint-key",
+            "freeze_authority_account": "freeze-key",
+            "multiplier_authority_before": "multisig",
+            "multiplier_authority_after": None,
+            "multiplier_authority_decoded": None,
+            "initial_multiplier": 2.5,
+            "scheduled_multiplier": 3.3,
+            "overwritten_multiplier": 10.0,
+            "overwrite_multiplier": 5.0,
+            "cleared_multiplier": 6.25,
+            "tiny_multiplier": 1e-06,
+            "smallest_normal_multiplier":
+                2.2250738585072014e-308,
+            "largest_subnormal_multiplier":
+                2.225073858507201e-308,
+            "smallest_subnormal_multiplier": 5e-324,
+            "first_delay_seconds": 15,
+            "overwritten_delay_seconds": 15,
+            "overwrite_delay_seconds": 24,
+            "cleared_delay_seconds": 25,
+            "first_effective_timestamp": 1015,
+            "overwritten_effective_timestamp": 2015,
+            "overwrite_effective_timestamp": 3024,
+            "cleared_effective_timestamp": 4025,
+            "clock_at_start": 1000,
+            "clock_at_end": 4025,
+            "waits": [
+                {"label": label,
+                 "target_timestamp": target,
+                 "clock_before_wait": target - 1,
+                 "clock_after_wait": target}
+                for label, target in (
+                    ("amount-to-ui-amount-after-effective",
+                     1015),
+                    ("amount-to-ui-amount-after-overwritten-timestamp",
+                     2015),
+                    ("amount-to-ui-amount-after-overwrite-effective",
+                     3024),
+                    ("amount-to-ui-amount-cleared-after-effective",
+                     4025))],
+            "multiplier_after": 5.0,
+            "multiplier_decoded": 5.0,
+            "new_multiplier_after": 6.25,
+            "new_multiplier_decoded": 6.25,
+            "effective_timestamp_after": 4025,
+            "effective_timestamp_decoded": 4025,
+            "invalid_scale_error_code": 66,
+            "no_authority_error_code": 29,
+            "authority_not_supported_error_code": 15,
+            "transfer_amount": 100003,
+            "src_amount_before": 1000000,
+            "dst_amount_before": 7,
+            "supply_after": 1000007,
+            "src_amount_after": 899997,
+            "dst_amount_after": 100010,
+            "mint_tail_hex":
+                "0119003800" + "00" * 32
+                + struct.pack("<dqd", 5.0, 4025,
+                              6.25).hex(),
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind, "error_code": code,
+                 "signers": list(signers),
+                 "return_data_hex": (
+                     ret.hex() if ret is not None
+                     else None),
+                 "return_match": True,
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True,
+                 "clock_before_send": (
+                     wait if wait is not None
+                     else pending[label] - 1
+                     if label in pending else 0),
+                 "wait_until": wait,
+                 "model": model}
+                for (label, _ix, ok, _r, signers, model,
+                     ret, wait), kind, code in zip(
+                    cases, kinds, codes, strict=True)]}
+
+    def test_multisig_scaled_ui_amount_schedule_gate(
+            self):
+        gate = test_validator \
+            ._multisig_scaled_ui_amount_schedule_leg_ok
+        leg = self._multisig_scaled_ui_amount_schedule_leg()
+        self.assertTrue(gate(leg))
+        self.assertFalse(gate(
+            {**leg, "multiplier_after": 6.25}))
+        self.assertFalse(gate(
+            {**leg, "new_multiplier_after": 5.0}))
+        self.assertFalse(gate(
+            {**leg, "supply_after": 1000008}))
+        self.assertFalse(gate(
+            {**leg, "invalid_scale_error_code": 65}))
+        self.assertFalse(gate(
+            {**leg, "no_authority_error_code": 15}))
+        self.assertFalse(gate(
+            {**leg, "mint_len": 227}))
+        self.assertFalse(gate(
+            {**leg,
+             "overwrite_effective_timestamp": 2015}))
+        self.assertFalse(gate(
+            {**leg, "waits": leg["waits"][:3]}))
+
+    def test_multisig_scaled_ui_amount_schedule_mutations(
+            self):
+        gate = test_validator \
+            ._multisig_scaled_ui_amount_schedule_leg_ok
+        leg = self._multisig_scaled_ui_amount_schedule_leg()
+        # A below-threshold, wrong-authority, or
+        # invalid-multiplier schedule, update, or
+        # clear, the overflow conversion, and an update
+        # or rotate after the clear succeeding each
+        # fails.
+        for index in (2, 4, 6, 20, 21, 22, 23, 27, 35,
+                      37, 39, 44, 45):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None,
+                     "error_code": None}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ))
+        # A conversion before or after a boundary, a
+        # threshold schedule, the smallest-normal or
+        # tiny update, the clear with a schedule
+        # pending, or the raw transfer failing each
+        # fails.
+        for index in (0, 7, 8, 10, 13, 15, 17, 18, 24,
+                      28, 32, 34, 40, 42, 46, 47):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": False,
+                     "error_kind": "Custom",
+                     "error_code": 66}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ))
+        # The wrong-authority schedule reading as the
+        # cleared-authority refusal (Custom 29), the
+        # update after the clear reading as a wrong
+        # authority (Custom 4), a subnormal reading as
+        # already-in-use (Custom 6), a pending
+        # conversion answering at the scheduled
+        # multiplier, an after-effective conversion
+        # answering at the old one, a wait that starts
+        # past its boundary, a pending conversion sent
+        # at its boundary, or a refusal that moved
+        # state each fail.
+        for index, code in ((6, 29), (44, 4), (20, 6)):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "error_code": code}
+                    if i == index else case
+                    for i, case in enumerate(leg["cases"])]}
+            ))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "return_data_hex": "332e33"}
+                if i == 8 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "return_data_hex": "322e35"}
+                if i == 10 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+        self.assertFalse(gate(
+            {**leg, "waits": [
+                {**wait,
+                 "clock_before_wait":
+                     wait["target_timestamp"]}
+                if i == 0 else wait
+                for i, wait in enumerate(leg["waits"])]}
+        ))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "clock_before_send": 1015}
+                if i == 8 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 44 else case
+                for i, case in enumerate(leg["cases"])]}
+        ))
+
     def _multisig_pausable_default_state_addresses(self):
         roles = ("member_a", "member_b", "member_c",
                  "mallory", "holder", "mint_key",
