@@ -10470,6 +10470,358 @@ class TransactionShapeTest(unittest.TestCase):
         self.assertFalse(gate(
             {**leg, "wallet_lamports_after": 0}))
 
+
+    def _multisig_memo_transfer_fee_addresses(self):
+        roles = ("member_a", "member_b", "member_c",
+                 "mallory", "holder", "payer", "multisig",
+                 "mint", "src", "dst", "fee_dst")
+        return {role: bytes([n]) * 32
+                for n, role in enumerate(roles, start=140)}
+
+    def test_multisig_memo_transfer_fee_shapes(self):
+        addresses = \
+            self._multisig_memo_transfer_fee_addresses()
+        cases = test_validator \
+            .multisig_memo_transfer_fee_cases(addresses)
+        self.assertEqual(len(cases), 31)
+        self.assertEqual(
+            [ok for _l, _ix, ok, _r, _s, _m in cases],
+            [False,
+            False,
+            False,
+            False,
+            True,
+            True,
+            True,
+            False,
+            False,
+            False,
+            False,
+            True,
+            False,
+            False,
+            False,
+            False,
+            True,
+            True,
+            True,
+            False,
+            True,
+            False,
+            True,
+            False,
+            True,
+            True,
+            False,
+            True,
+            True,
+            True,
+            True])
+        # MemoTransfer enable/disable data [30, 0/1] on
+        # the multisig-owned destination; the empty memo
+        # immediately before the capped transfer, the
+        # zero-account memo before the with-fee transfer,
+        # and the plain transfer data [3] plus amount.
+        self.assertEqual(cases[4][1][0][2], bytes([30, 0]))
+        self.assertEqual(cases[27][1][0][2], bytes([30, 1]))
+        memo_id = chain.b58decode(
+            memo_bridge.MEMO_PROGRAM_ID)
+        self.assertEqual(cases[11][1][0][0], memo_id)
+        self.assertEqual(cases[11][1][0][2], b"")
+        self.assertEqual(cases[16][1][0][0], memo_id)
+        self.assertEqual(cases[16][1][0][1], [])
+        self.assertEqual(
+            cases[16][1][1][2],
+            bytes([26, 1])
+            + struct.pack(
+                "<Q", test_validator.MTF_WITH_FEE_TRANSFER)
+            + bytes([behavior.DECIMALS])
+            + struct.pack(
+                "<Q", test_validator.MTF_WITH_FEE_FEE))
+        self.assertEqual(cases[12][1][0][2][0], 3)
+        self.assertEqual(cases[13][1][0][0], memo_id)
+        self.assertEqual(cases[13][1][1][2][0], 3)
+        # Harvest data [26, 4] with no authority account,
+        # withdraw-from-mint [26, 2], and
+        # withdraw-from-accounts [26, 3, 1].
+        self.assertEqual(cases[20][1][0][2], bytes([26, 4]))
+        self.assertEqual(
+            [account for account, _s, _w
+             in cases[20][1][0][1]],
+            [addresses["mint"], addresses["dst"]])
+        self.assertEqual(cases[22][1][0][2], bytes([26, 2]))
+        self.assertEqual(
+            cases[24][1][0][2], bytes([26, 3, 1]))
+        # The fees are the extension leg's rate: the cap
+        # binds the first transfer, the basis points
+        # price the rest.
+        for amount, fee in (
+                (test_validator.MTF_CAPPED_TRANSFER,
+                 test_validator.MTF_CAPPED_FEE),
+                (test_validator.MTF_WITH_FEE_TRANSFER,
+                 test_validator.MTF_WITH_FEE_FEE),
+                (test_validator.MTF_TRANSFER_OUT,
+                 test_validator.MTF_TRANSFER_OUT_FEE),
+                (test_validator.MTF_AFTER_DISABLE_TRANSFER,
+                 test_validator.MTF_AFTER_DISABLE_FEE)):
+            self.assertEqual(
+                test_validator.extension_fee(amount), fee)
+        # Refusals leave the model untouched, withheld
+        # fees included; the gated harvest and withdraws
+        # move the exact totals with no memo, and only
+        # the post-disable fee stays withheld.
+        for (_l, _ix, ok, _r, _s, model), prev in zip(
+                cases[1:], cases, strict=False):
+            if not ok:
+                self.assertEqual(model, prev[5])
+        self.assertEqual(cases[11][5]["dst_withheld"], 4000)
+        self.assertEqual(cases[16][5]["dst_withheld"], 6500)
+        self.assertEqual(cases[17][5]["dst_withheld"], 6500)
+        self.assertEqual(cases[18][5]["src_withheld"], 1000)
+        self.assertEqual(cases[20][5]["mint_withheld"], 6500)
+        self.assertEqual(cases[20][5]["dst_withheld"], 0)
+        self.assertEqual(
+            cases[22][5]["fee_dst_amount"], 6513)
+        self.assertEqual(cases[24][5]["src_withheld"], 0)
+        self.assertEqual(
+            cases[24][5]["fee_dst_amount"], 7513)
+        self.assertEqual(
+            cases[24][5]["fee_dst_withheld"], 0)
+        final = cases[-1][5]
+        self.assertEqual(final["supply"], 1000520)
+        self.assertEqual(final["src_amount"], 729000)
+        self.assertEqual(final["dst_amount"], 263757)
+        self.assertEqual(final["dst_withheld"], 250)
+        self.assertEqual(final["fee_dst_amount"], 7513)
+        self.assertEqual(final["mint_withheld"], 0)
+        self.assertIs(final["memo_dst"], False)
+        self.assertIs(final["memo_fee_dst"], False)
+
+    def test_multisig_memo_transfer_fee_layout(self):
+        addresses = \
+            self._multisig_memo_transfer_fee_addresses()
+        mint, multisig = (addresses["mint"],
+                          addresses["multisig"])
+        # Before the first enable the 183-byte account
+        # is the TransferFeeAmount TLV and zero padding;
+        # enabling writes the MemoTransfer TLV after it.
+        before = test_validator \
+            .memo_transfer_fee_account_bytes(
+                mint, multisig, 7, 0, None)
+        self.assertEqual(
+            len(before), test_validator.MTF_ACCOUNT_LEN)
+        self.assertEqual(
+            before[behavior.ACCOUNT_LEN:].hex(),
+            "02020008000000000000000000" + "00" * 5)
+        gated = test_validator \
+            .memo_transfer_fee_account_bytes(
+                mint, multisig, 263757, 250, False)
+        self.assertEqual(
+            gated[behavior.ACCOUNT_LEN:].hex(),
+            "0202000800fa000000000000000800010000")
+        decoded = behavior.decode_account(gated)
+        self.assertEqual(decoded["amount"], 263757)
+        self.assertEqual(decoded["owner"],
+                         chain.b58encode(multisig))
+        # The mint is the lifecycle leg's 278-byte
+        # TransferFeeConfig-only shape, both authorities
+        # the multisig.
+        fee = (0, test_validator.EXT_FEE_MAXIMUM,
+               test_validator.EXT_FEE_BASIS_POINTS)
+        mint_bytes = test_validator \
+            .transfer_fee_lifecycle_mint_bytes(
+                addresses["payer"], multisig, 1000520, 0,
+                fee, fee)
+        self.assertEqual(
+            len(mint_bytes), test_validator.MTF_MINT_LEN)
+        config = test_validator.transfer_fee_config_decode(
+            mint_bytes)
+        self.assertEqual(
+            config["config_authority"], multisig)
+        self.assertEqual(
+            config["withdraw_authority"], multisig)
+        self.assertEqual(config["withheld"], 0)
+        self.assertEqual(config["older"], fee)
+        self.assertEqual(config["newer"], fee)
+
+    def _multisig_memo_transfer_fee_leg(self):
+        cases = test_validator \
+            .multisig_memo_transfer_fee_cases(
+                self._multisig_memo_transfer_fee_addresses())
+        kinds = ['MissingRequiredSignature',
+                'MissingRequiredSignature',
+                'MissingRequiredSignature',
+                'Custom',
+                None,
+                None,
+                None,
+                'Custom',
+                'Custom',
+                'Custom',
+                'Custom',
+                None,
+                'Custom',
+                'Custom',
+                'Custom',
+                'Custom',
+                None,
+                None,
+                None,
+                'Custom',
+                None,
+                'MissingRequiredSignature',
+                None,
+                'MissingRequiredSignature',
+                None,
+                None,
+                'MissingRequiredSignature',
+                None,
+                None,
+                None,
+                None]
+        codes = [None,
+                None,
+                None,
+                4,
+                None,
+                None,
+                None,
+                36,
+                36,
+                36,
+                36,
+                None,
+                31,
+                31,
+                36,
+                32,
+                None,
+                None,
+                None,
+                1,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None]
+        members = [chain.b58encode(bytes([n]) * 32)
+                   for n in (140, 141, 142)]
+        multisig = chain.b58encode(bytes([146]) * 32)
+        return {
+            "all_agree": True, "pre_state_match": True,
+            "token_program_id":
+                behavior.TOKEN_2022_PROGRAM_ID,
+            "memo_program_id": memo_bridge.MEMO_PROGRAM_ID,
+            "multisig_len": test_validator.MULTISIG_LEN,
+            "members": members,
+            "multisig_account": multisig,
+            "mint_len": 278, "src_len": 178,
+            "account_len": 183,
+            "fee_basis_points": 250, "fee_maximum": 4000,
+            "fee_epoch": 0, "epoch_after": 0,
+            "supply_after": 1000520,
+            "src_amount_after": 729000,
+            "src_withheld_after": 0,
+            "dst_amount_after": 263757,
+            "dst_withheld_after": 250,
+            "fee_dst_amount_after": 7513,
+            "fee_dst_withheld_after": 0,
+            "mint_withheld_after": 0,
+            "memo_dst_after": False,
+            "memo_fee_dst_after": False,
+            "dst_tail_hex":
+                "0202000800fa000000000000000800010000",
+            "fee_dst_tail_hex":
+                "020200080000000000000000000800010000",
+            "src_tail_hex":
+                "02020008000000000000000000",
+            "config_authority_after": multisig,
+            "withdraw_authority_after": multisig,
+            "mint_withheld_decoded": 0,
+            "cases": [
+                {"label": label, "actual_ok": ok,
+                 "error_kind": kind, "error_code": code,
+                 "signers": list(signers),
+                 "instruction_count": len(instructions),
+                 "unchanged": not ok,
+                 "state_match": True,
+                 "lamports_match": True}
+                for (label, instructions, ok, _r, signers,
+                     _m), kind, code
+                in zip(cases, kinds, codes, strict=True)],
+            "bytes_match": {f"role-{i}": True
+                            for i in range(7)},
+            "mint_decoded": {
+                "supply": 1000520, "decimals": 6,
+                "freeze_authority": None},
+            "src_decoded": {"amount": 729000},
+            "dst_decoded": {"amount": 263757,
+                            "owner": multisig},
+            "fee_dst_decoded": {"amount": 7513,
+                                "owner": multisig}}
+
+    def test_multisig_memo_transfer_fee_gate(self):
+        leg = self._multisig_memo_transfer_fee_leg()
+        gate = test_validator \
+            ._multisig_memo_transfer_fee_leg_ok
+        self.assertTrue(gate(leg))
+        self.assertFalse(gate(
+            {**leg, "token_program_id":
+             behavior.TOKEN_PROGRAM_ID}))
+        self.assertFalse(gate(
+            {**leg, "memo_dst_after": True}))
+        self.assertFalse(gate(
+            {**leg, "dst_withheld_after": 0}))
+        self.assertFalse(gate(
+            {**leg, "epoch_after": 1}))
+
+    def test_multisig_memo_transfer_fee_mutations(self):
+        leg = self._multisig_memo_transfer_fee_leg()
+        gate = test_validator \
+            ._multisig_memo_transfer_fee_leg_ok
+        # A memo refusal landing, the plain transfer
+        # landing with a memo, the wrong stated fee
+        # landing, or a threshold refusal landing each
+        # fail.
+        for index in (7, 8, 9, 10, 13, 14, 15, 21):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": True,
+                     "error_kind": None,
+                     "error_code": None}
+                    if i == index else case
+                    for i, case in
+                    enumerate(leg["cases"])]}))
+        # The gated harvest or either gated withdraw
+        # failing, a refusal that moved state, a tail
+        # drift, or a withheld drift each fail.
+        for index in (20, 22, 24):
+            self.assertFalse(gate(
+                {**leg, "cases": [
+                    {**case, "actual_ok": False,
+                     "error_kind": "Custom",
+                     "error_code": 36}
+                    if i == index else case
+                    for i, case in
+                    enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg, "cases": [
+                {**case, "unchanged": False}
+                if i == 8 else case
+                for i, case in enumerate(leg["cases"])]}))
+        self.assertFalse(gate(
+            {**leg,
+             "dst_tail_hex":
+             "0202000800fa000000000000000800010001"}))
+        self.assertFalse(gate(
+            {**leg, "fee_dst_amount_after": 6513}))
+
     def test_token_2022_extension_model_layout(self):
         payer = bytes([11]) * 32
         mallory = bytes([12]) * 32

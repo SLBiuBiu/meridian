@@ -765,8 +765,41 @@ ATA program's transfer CPI and the nested balance stays
 stranded until the wallet disables the memo gate, after
 which the same recovery lands. Every refusal leaves
 every watched account's bytes and lamports unchanged,
-exact modeled bytes after every case. A memo-gated destination carrying a transfer
-fee or a default-state freeze is not exercised.
+exact modeled bytes after every case. A memo-gated
+destination carrying a transfer fee is the next leg; a
+default-state freeze is not exercised.
+
+Then the Token-2022 memo-transfer / transfer-fee leg:
+one 2-of-3 multisig owns the 183-byte destination and
+fee destination and is both transfer-fee authorities
+of a 278-byte TransferFeeConfig-only mint, so each
+gated account carries the TransferFeeAmount tail and
+the MemoTransfer tail at once. Required memos enable
+and disable only at two distinct members; while on,
+checked and with-fee transfers in are refused with no
+memo, a memo after the transfer, and a memo separated
+from it, and land with an empty memo and a
+zero-account memo immediately before it, withholding
+the capped and the basis-points fee exactly. A plain
+transfer is refused with and without a memo, and a
+with-fee transfer stating the wrong fee is refused
+even with one. MintTo in is not gated and withholds
+nothing, transferring out needs no memo and withholds
+in the source, and the available balance plus the
+withheld fee is not spendable. Harvesting the gated
+destination's withheld fee to the mint, withdrawing
+the harvested total from the mint into the gated fee
+destination, and withdrawing the source's withheld
+fee directly into it all land with no memo at
+threshold, the fee destination's gate first proved
+live by a direct transfer in refused without a memo:
+the gate guards transfers in, not withheld-fee
+movement. Every refusal leaves every watched
+account's bytes and lamports unchanged, exact modeled
+bytes after every case. A memo-gated destination on a
+default-state mint, delegate transfers into the gated
+fee destination, and RecoverNested into a gated fee
+destination are not exercised.
 
 Then the Token-2022 group/member multisig leg: one
 mint carries GroupPointer and TokenGroup, two member
@@ -1954,6 +1987,7 @@ LEG_NAMES = (
     "token_2022_multisig_memo_cpi_guard",
     "token_2022_multisig_cpi_guard_freeze_close",
     "token_2022_memo_destination",
+    "token_2022_multisig_memo_transfer_fee",
     "token_2022_multisig_group_member",
     "token_2022_multisig_group_member_init",
     "token_2022_multisig_transfer_fee_lifecycle",
@@ -2047,6 +2081,8 @@ LEG_RESULT_VARS = {
     "token_2022_multisig_cpi_guard_freeze_close":
         "multisig_cpi_guard_freeze_close",
     "token_2022_memo_destination": "memo_destination",
+    "token_2022_multisig_memo_transfer_fee":
+        "multisig_memo_transfer_fee",
     "token_2022_multisig_group_member":
         "multisig_group_member",
     "token_2022_multisig_group_member_init":
@@ -23475,6 +23511,650 @@ def _memo_destination_leg(url, payer):
     return leg
 
 
+# --- pinned Token-2022 memo-transfer / transfer-fee leg ----------
+# The memo legs ran extension-free mints and the transfer-fee
+# legs ran ungated destinations; this leg is the interaction
+# the memo-destination leg left unexercised. One 2-of-3
+# multisig owns the destination and the fee destination and
+# is both transfer-fee authorities of a 278-byte
+# TransferFeeConfig-only mint (250 basis points, 4000
+# maximum fee, as in the extension leg). The source is the
+# usual 178-byte fee account; the destination and fee
+# destination are 183 bytes -- 165 base, account type 2,
+# the TransferFeeAmount TLV the mint requires, and room
+# for the MemoTransfer TLV (type 8) the multisig enables
+# on both, so each account carries a withheld fee and a
+# memo gate at once. With the gate on, checked and
+# with-fee transfers in are refused with no memo, a memo
+# after the transfer, and a memo separated from it, and
+# land with an empty memo and a zero-account memo
+# immediately before it, withholding the capped and the
+# basis-points fee exactly; a plain transfer is refused
+# with and without a memo, because it names no mint to
+# charge; a with-fee transfer stating the wrong fee is
+# refused even with a memo. MintTo in is not gated and
+# withholds nothing, transferring out needs no memo and
+# withholds in the source, and the destination's
+# available balance plus its withheld fee is not
+# spendable. Harvesting the gated destination's withheld
+# fee to the mint, withdrawing the harvested total from
+# the mint into the gated fee destination, and
+# withdrawing the source's withheld fee directly into
+# it all land with no memo at threshold -- the gate
+# guards transfers in, not withheld-fee movement -- and
+# the fee destination's own gate is first proved live by
+# a direct transfer in refused without a memo. Exact
+# modeled bytes and lamports after every case, refusals
+# unchanged. A memo-gated destination on a default-state
+# mint, delegate transfers into the gated fee
+# destination, and RecoverNested into a gated fee
+# destination are not exercised.
+MTF_MINT_LEN = 278
+MTF_SRC_LEN = 178
+MTF_ACCOUNT_LEN = 183
+MTF_SRC_AMOUNT = 1_000_000
+MTF_DST_AMOUNT_BEFORE = 7
+MTF_FEE_DST_AMOUNT_BEFORE = 13
+MTF_REFUSAL_AMOUNT = 111_111
+MTF_CAPPED_TRANSFER = 200_000
+MTF_CAPPED_FEE = 4_000
+MTF_WITH_FEE_TRANSFER = 100_000
+MTF_WITH_FEE_FEE = 2_500
+MTF_WITH_FEE_WRONG_FEE = 3_000
+MTF_MINT_TO_AMOUNT = 500
+MTF_TRANSFER_OUT = 40_000
+MTF_TRANSFER_OUT_FEE = 1_000
+MTF_AFTER_DISABLE_TRANSFER = 10_000
+MTF_AFTER_DISABLE_FEE = 250
+
+
+def memo_transfer_fee_account_bytes(mint, owner, amount,
+                                    withheld, memo):
+    """Exact modeled bytes of a 183-byte gated fee
+    account. Pure. The 165-byte base account, account
+    type 2, the TransferFeeAmount TLV written at
+    initialization, then the MemoTransfer TLV once the
+    gate is first enabled (memo None before that),
+    zero-padded to 183 bytes."""
+    out = (behavior.encode_account({
+               "initialized": True, "mint": mint,
+               "owner": owner, "amount": amount,
+               "delegate": None, "state": 1,
+               "is_native": None, "delegated_amount": 0,
+               "close_authority": None})
+           + bytes([2]) + struct.pack("<HH", 2, 8)
+           + struct.pack("<Q", withheld))
+    if memo is not None:
+        out += (struct.pack("<HH", 8, 1)
+                + bytes([1 if memo else 0]))
+    return out + bytes(MTF_ACCOUNT_LEN - len(out))
+
+
+def multisig_memo_transfer_fee_cases(addresses):
+    """(label, instructions, expect_ok, reason, signers,
+    model) rows. Pure. instructions is a tuple sent as
+    one signed transaction, because the memo cases are
+    about what precedes the transfer inside the
+    transaction. addresses carries member_a..c, mallory,
+    holder, payer, multisig, mint, src, dst, and
+    fee_dst. The multisig is already initialized 2-of-3,
+    owns dst and fee_dst, and is both fee authorities;
+    holder owns the funded source. Model is the exact
+    state after the case: supply, each amount and
+    withheld fee, the mint's harvested withheld total,
+    and the two memo flags (None before the first
+    enable writes the TLV). Each refusal differs from a
+    succeeding instruction in one respect -- threshold,
+    repetition, signer set, authority account, memo
+    placement, instruction form, the stated fee, or the
+    spendable balance."""
+    a, b, c = (addresses[role] for role in
+               ("member_a", "member_b", "member_c"))
+    multisig, mint = addresses["multisig"], addresses["mint"]
+    src, dst = addresses["src"], addresses["dst"]
+    fee_dst = addresses["fee_dst"]
+    holder, mallory = addresses["holder"], addresses["mallory"]
+    payer = addresses["payer"]
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+
+    before = {
+        "supply": (MTF_SRC_AMOUNT + MTF_DST_AMOUNT_BEFORE
+                   + MTF_FEE_DST_AMOUNT_BEFORE),
+        "src_amount": MTF_SRC_AMOUNT, "src_withheld": 0,
+        "dst_amount": MTF_DST_AMOUNT_BEFORE,
+        "dst_withheld": 0,
+        "fee_dst_amount": MTF_FEE_DST_AMOUNT_BEFORE,
+        "fee_dst_withheld": 0, "mint_withheld": 0,
+        "memo_dst": None, "memo_fee_dst": None}
+    memo_on = {**before, "memo_dst": True}
+    both_on = {**memo_on, "memo_fee_dst": True}
+    after_capped = {
+        **both_on,
+        "src_amount": MTF_SRC_AMOUNT - MTF_CAPPED_TRANSFER,
+        "dst_amount": MTF_DST_AMOUNT_BEFORE
+                      + MTF_CAPPED_TRANSFER - MTF_CAPPED_FEE,
+        "dst_withheld": MTF_CAPPED_FEE}
+    after_with_fee = {
+        **after_capped,
+        "src_amount": after_capped["src_amount"]
+                      - MTF_WITH_FEE_TRANSFER,
+        "dst_amount": after_capped["dst_amount"]
+                      + MTF_WITH_FEE_TRANSFER
+                      - MTF_WITH_FEE_FEE,
+        "dst_withheld": MTF_CAPPED_FEE + MTF_WITH_FEE_FEE}
+    after_mint_to = {
+        **after_with_fee,
+        "supply": after_with_fee["supply"]
+                  + MTF_MINT_TO_AMOUNT,
+        "dst_amount": after_with_fee["dst_amount"]
+                      + MTF_MINT_TO_AMOUNT}
+    after_out = {
+        **after_mint_to,
+        "dst_amount": after_mint_to["dst_amount"]
+                      - MTF_TRANSFER_OUT,
+        "src_amount": after_mint_to["src_amount"]
+                      + MTF_TRANSFER_OUT
+                      - MTF_TRANSFER_OUT_FEE,
+        "src_withheld": MTF_TRANSFER_OUT_FEE}
+    after_harvest = {
+        **after_out, "dst_withheld": 0,
+        "mint_withheld": MTF_CAPPED_FEE + MTF_WITH_FEE_FEE}
+    after_withdraw_mint = {
+        **after_harvest, "mint_withheld": 0,
+        "fee_dst_amount": MTF_FEE_DST_AMOUNT_BEFORE
+                          + MTF_CAPPED_FEE
+                          + MTF_WITH_FEE_FEE}
+    after_withdraw_src = {
+        **after_withdraw_mint, "src_withheld": 0,
+        "fee_dst_amount": after_withdraw_mint[
+                              "fee_dst_amount"]
+                          + MTF_TRANSFER_OUT_FEE}
+    memo_off = {**after_withdraw_src, "memo_dst": False}
+    after_disable = {
+        **memo_off,
+        "src_amount": memo_off["src_amount"]
+                      - MTF_AFTER_DISABLE_TRANSFER,
+        "dst_amount": memo_off["dst_amount"]
+                      + MTF_AFTER_DISABLE_TRANSFER
+                      - MTF_AFTER_DISABLE_FEE,
+        "dst_withheld": MTF_AFTER_DISABLE_FEE}
+    fee_memo_off = {**after_disable, "memo_fee_dst": False}
+
+    def memo_ix(account, enable, signer_accounts):
+        return memo_transfer_instruction(
+            account, multisig, signer_accounts, enable)
+
+    def into_dst(amount):
+        return extension_transfer_checked_instruction(
+            src, mint, dst, holder, [], amount,
+            authority_signer=True)
+
+    def with_fee(amount, fee):
+        return transfer_checked_with_fee_instruction(
+            src, mint, dst, holder, [], amount, fee,
+            authority_signer=True)
+
+    def plain(amount):
+        return (token_key,
+                [(src, False, True), (dst, False, True),
+                 (holder, True, False)],
+                bytes([3]) + struct.pack("<Q", amount))
+
+    threshold = "one member is below the 2-of-3 threshold"
+    duplicate = ("one member listed twice is still one "
+                 "distinct member")
+    nonmember = ("a nonmember signature does not count "
+                 "toward the threshold")
+    no_memo = ("the destination requires an immediately "
+               "preceding memo instruction")
+    return [
+        ("enable-memo-dst-one-member",
+         (memo_ix(dst, True, [(a, True)]),),
+         False, threshold, ("member_a",), before),
+        ("enable-memo-dst-duplicate-member",
+         (memo_ix(dst, True, [(a, True), (a, True)]),),
+         False, duplicate, ("member_a",), before),
+        ("enable-memo-dst-member-and-nonmember",
+         (memo_ix(dst, True, [(a, True), (mallory, True)]),),
+         False, nonmember, ("member_a", "mallory"), before),
+        ("enable-memo-dst-wrong-authority",
+         (memo_transfer_instruction(
+             dst, mallory, [], True,
+             authority_signer=True),),
+         False, "the signer is not the account owner",
+         ("mallory",), before),
+        ("enable-memo-dst-two-members",
+         (memo_ix(dst, True, [(a, True), (b, True)]),),
+         True, None, ("member_a", "member_b"), memo_on),
+        ("enable-memo-fee-dst-two-members",
+         (memo_ix(fee_dst, True, [(b, True), (c, True)]),),
+         True, None, ("member_b", "member_c"), both_on),
+        ("enable-memo-dst-again-other-pair",
+         (memo_ix(dst, True, [(a, True), (c, True)]),),
+         True, None, ("member_a", "member_c"), both_on),
+        ("transfer-checked-into-memo-fee-dst-no-memo",
+         (extension_transfer_checked_instruction(
+             src, mint, fee_dst, holder, [],
+             MTF_AFTER_DISABLE_TRANSFER,
+             authority_signer=True),),
+         False, no_memo, ("holder",), both_on),
+        ("transfer-checked-no-memo",
+         (into_dst(MTF_REFUSAL_AMOUNT),),
+         False, no_memo, ("holder",), both_on),
+        ("transfer-checked-memo-after",
+         (into_dst(MTF_REFUSAL_AMOUNT),
+          memo_instruction(b"too late", [(holder, True)])),
+         False, no_memo, ("holder",), both_on),
+        ("transfer-checked-memo-not-immediate",
+         (memo_instruction(b"separated", [(holder, True)]),
+          (chain.b58decode(SYSTEM_PROGRAM),
+           [(payer, True, True), (mallory, False, True)],
+           struct.pack("<IQ", 2, 1)),
+          into_dst(MTF_REFUSAL_AMOUNT)),
+         False, no_memo, ("holder",), both_on),
+        ("transfer-checked-empty-memo-capped-fee",
+         (memo_instruction(b"", [(holder, True)]),
+          into_dst(MTF_CAPPED_TRANSFER)),
+         True, None, ("holder",), after_capped),
+        ("plain-transfer-no-memo",
+         (plain(MTF_REFUSAL_AMOUNT),),
+         False, "plain Transfer names no mint, so the "
+                "fee cannot be charged",
+         ("holder",), after_capped),
+        ("plain-transfer-with-memo",
+         (memo_instruction(b"plain", [(holder, True)]),
+          plain(MTF_REFUSAL_AMOUNT)),
+         False, "a memo satisfies the gate but plain "
+                "Transfer still names no mint to charge",
+         ("holder",), after_capped),
+        ("transfer-checked-with-fee-no-memo",
+         (with_fee(MTF_WITH_FEE_TRANSFER,
+                   MTF_WITH_FEE_FEE),),
+         False, no_memo, ("holder",), after_capped),
+        ("transfer-checked-with-fee-wrong-fee-with-memo",
+         (memo_instruction(b"wrong fee", [(holder, True)]),
+          with_fee(MTF_WITH_FEE_TRANSFER,
+                   MTF_WITH_FEE_WRONG_FEE)),
+         False, "the stated fee is not the fee the "
+                "mint charges",
+         ("holder",), after_capped),
+        ("transfer-checked-with-fee-zero-account-memo",
+         (memo_instruction(b"incoming"),
+          with_fee(MTF_WITH_FEE_TRANSFER,
+                   MTF_WITH_FEE_FEE)),
+         True, None, ("holder",), after_with_fee),
+        ("mint-to-memo-dst-no-memo",
+         ((token_key,
+           [(mint, False, True), (dst, False, True),
+            (payer, True, False)],
+           bytes([7]) + struct.pack(
+               "<Q", MTF_MINT_TO_AMOUNT)),),
+         True, None, (), after_mint_to),
+        ("transfer-out-of-memo-dst-no-memo",
+         (extension_transfer_checked_instruction(
+             dst, mint, src, multisig,
+             [(a, True), (b, True)], MTF_TRANSFER_OUT),),
+         True, None, ("member_a", "member_b"), after_out),
+        ("transfer-out-exceeds-available-withheld",
+         (extension_transfer_checked_instruction(
+             dst, mint, src, multisig,
+             [(a, True), (b, True)],
+             after_out["dst_amount"]
+             + after_out["dst_withheld"]),),
+         False, "the available balance plus the withheld "
+                "fee exceeds what the account can spend",
+         ("member_a", "member_b"), after_out),
+        ("harvest-memo-dst-withheld-to-mint-no-memo",
+         (harvest_withheld_instruction(mint, [dst]),),
+         True, None, (), after_harvest),
+        ("withdraw-from-mint-one-member",
+         (withdraw_withheld_from_mint_instruction(
+             mint, fee_dst, multisig, [(a, True)]),),
+         False, threshold, ("member_a",), after_harvest),
+        ("withdraw-from-mint-to-memo-fee-dst-no-memo",
+         (withdraw_withheld_from_mint_instruction(
+             mint, fee_dst, multisig,
+             [(a, True), (b, True)]),),
+         True, None, ("member_a", "member_b"),
+         after_withdraw_mint),
+        ("withdraw-src-withheld-one-member",
+         (withdraw_withheld_instruction(
+             mint, fee_dst, multisig, [src], [(c, True)]),),
+         False, threshold, ("member_c",),
+         after_withdraw_mint),
+        ("withdraw-src-withheld-to-memo-fee-dst-no-memo",
+         (withdraw_withheld_instruction(
+             mint, fee_dst, multisig, [src],
+             [(b, True), (c, True)]),),
+         True, None, ("member_b", "member_c"),
+         after_withdraw_src),
+        ("harvest-again-zero",
+         (harvest_withheld_instruction(mint, [dst, src]),),
+         True, None, (), after_withdraw_src),
+        ("disable-memo-dst-one-member",
+         (memo_ix(dst, False, [(c, True)]),),
+         False, threshold, ("member_c",),
+         after_withdraw_src),
+        ("disable-memo-dst-two-members",
+         (memo_ix(dst, False, [(a, True), (c, True)]),),
+         True, None, ("member_a", "member_c"), memo_off),
+        ("transfer-checked-no-memo-after-disable",
+         (into_dst(MTF_AFTER_DISABLE_TRANSFER),),
+         True, None, ("holder",), after_disable),
+        ("disable-memo-fee-dst-two-members",
+         (memo_ix(fee_dst, False, [(a, True), (b, True)]),),
+         True, None, ("member_a", "member_b"),
+         fee_memo_off),
+        ("disable-memo-dst-again-two-members",
+         (memo_ix(dst, False, [(b, True), (c, True)]),),
+         True, None, ("member_b", "member_c"),
+         fee_memo_off),
+    ]
+
+
+def _multisig_memo_transfer_fee_leg(url, payer):
+    """Token-2022 MemoTransfer on a transfer-fee mint
+    under a 2-of-3 multisig.
+
+    Setup creates and initializes the multisig, creates
+    the 278-byte TransferFeeConfig-only mint naming the
+    multisig as both fee authorities before
+    InitializeMint2 (the validator payer is mint
+    authority, no freeze authority), creates the
+    178-byte source and the 183-byte destination and
+    fee destination, and funds each with a distinct
+    modeled balance. The
+    multisig_memo_transfer_fee_cases sequence then runs
+    as signed transactions with the validator payer as
+    fee payer; bytes and lamports of every watched
+    account are read back after every case and compared
+    to the exact modeled state, refusals included. The
+    fee fields are stamped with the epoch read before
+    the mint initializes and the epoch is read again
+    after the last case. Genesis preload of the pinned
+    Token-2022 and Memo bytes, as in the other legs;
+    not an audit."""
+    token_key = chain.b58decode(behavior.TOKEN_2022_PROGRAM_ID)
+    system_key = chain.b58decode(SYSTEM_PROGRAM)
+
+    def throwaway(name):
+        return Keypair(hashlib.sha256(
+            f"meridian-multisig-memo-transfer-fee-{name}"
+            .encode()).digest())
+
+    member_kps = {role: throwaway(role.replace("_", "-"))
+                  for role in ("member_a", "member_b",
+                               "member_c")}
+    holder = throwaway("holder")
+    mallory = throwaway("mallory")
+    account_kps = {
+        role: throwaway(role.replace("_", "-"))
+        for role in ("multisig", "mint", "src", "dst",
+                     "fee_dst")}
+    multisig = account_kps["multisig"].pubkey
+    mint = account_kps["mint"].pubkey
+    src = account_kps["src"].pubkey
+    dst = account_kps["dst"].pubkey
+    fee_dst = account_kps["fee_dst"].pubkey
+    members = [member_kps[role].pubkey for role in
+               ("member_a", "member_b", "member_c")]
+    setup = []
+
+    def send_step(step, signers, instructions):
+        sig, status = _send(url, payer, signers, instructions)
+        setup.append({"step": step, "sig": sig,
+                      "err": status.get("err")})
+        return status.get("err")
+
+    spaces = {"multisig": MULTISIG_LEN, "mint": MTF_MINT_LEN,
+              "src": MTF_SRC_LEN, "dst": MTF_ACCOUNT_LEN,
+              "fee_dst": MTF_ACCOUNT_LEN}
+    rents = {}
+    for role, kp in account_kps.items():
+        rent = _rpc(url, "getMinimumBalanceForRentExemption",
+                    [spaces[role]])
+        rents[role] = rent
+        send_step(f"create-{role}", [payer, kp], [(
+            system_key,
+            [(payer.pubkey, True, True), (kp.pubkey, True, True)],
+            struct.pack("<IQQ", 0, rent, spaces[role])
+            + token_key)])
+    send_step("initialize-multisig", [payer], [
+        initialize_multisig_instruction(
+            multisig, members, MULTISIG_M,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    epoch = _rpc(url, "getEpochInfo", [])["epoch"]
+    send_step("initialize-transfer-fee-config", [payer], [
+        initialize_transfer_fee_config_instruction(
+            mint, multisig, multisig)])
+    send_step("initialize-mint", [payer], [
+        initialize_mint2_instruction(
+            mint, behavior.DECIMALS, payer.pubkey, None,
+            behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, account, owner in (
+            ("initialize-src", src, holder.pubkey),
+            ("initialize-dst", dst, multisig),
+            ("initialize-fee-dst", fee_dst, multisig)):
+        send_step(step, [payer], [
+            initialize_account3_instruction(
+                account, mint, owner,
+                behavior.TOKEN_2022_PROGRAM_ID)])
+    for step, dest, amount in (
+            ("mint-src-amount", src, MTF_SRC_AMOUNT),
+            ("mint-dst-amount", dst, MTF_DST_AMOUNT_BEFORE),
+            ("mint-fee-dst-amount", fee_dst,
+             MTF_FEE_DST_AMOUNT_BEFORE)):
+        send_step(step, [payer], [(
+            token_key,
+            [(mint, False, True), (dest, False, True),
+             (payer.pubkey, True, False)],
+            bytes([7]) + struct.pack("<Q", amount))])
+
+    def modeled_state(model):
+        fee = (epoch, EXT_FEE_MAXIMUM, EXT_FEE_BASIS_POINTS)
+        return {
+            "multisig": multisig_bytes(MULTISIG_M, members),
+            "mint": transfer_fee_lifecycle_mint_bytes(
+                payer.pubkey, multisig, model["supply"],
+                model["mint_withheld"], fee, fee),
+            "src": extension_account_bytes(
+                mint, holder.pubkey, model["src_amount"],
+                model["src_withheld"]),
+            "dst": memo_transfer_fee_account_bytes(
+                mint, multisig, model["dst_amount"],
+                model["dst_withheld"], model["memo_dst"]),
+            "fee_dst": memo_transfer_fee_account_bytes(
+                mint, multisig, model["fee_dst_amount"],
+                model["fee_dst_withheld"],
+                model["memo_fee_dst"]),
+            "holder": None,
+            "mallory": None,
+        }
+
+    def modeled_lamports(model):
+        return {**rents, "holder": 0, "mallory": 0}
+
+    watched = {"multisig": multisig, "mint": mint,
+               "src": src, "dst": dst, "fee_dst": fee_dst,
+               "holder": holder.pubkey,
+               "mallory": mallory.pubkey}
+
+    def snapshot():
+        return {role: _read_account(url, pubkey)
+                for role, pubkey in watched.items()}
+
+    addresses = {
+        **watched, "payer": payer.pubkey,
+        **{role: kp.pubkey for role, kp in member_kps.items()}}
+    signer_kps = {**member_kps, "holder": holder,
+                  "mallory": mallory}
+    cases = multisig_memo_transfer_fee_cases(addresses)
+    pre_model = cases[0][5]
+    previous = snapshot()
+    pre_state_match = all(
+        previous[role]
+        == (modeled_lamports(pre_model)[role],
+            modeled_state(pre_model)[role])
+        for role in watched)
+    rows = []
+    final_model = pre_model
+    for label, instructions, expect_ok, reason, signers, \
+            model in cases:
+        sig, status = _send(
+            url, payer,
+            [payer] + [signer_kps[role] for role in signers],
+            list(instructions))
+        err = status.get("err")
+        after = snapshot()
+        expected = modeled_state(model)
+        expected_lamports = modeled_lamports(model)
+        rows.append({
+            "label": label,
+            "expect_ok": expect_ok,
+            "expect_reason": reason,
+            "signers": list(signers),
+            "instruction_count": len(instructions),
+            "sig": sig,
+            "err": err,
+            "error_kind": instruction_error_kind(err),
+            "error_code": instruction_error_code(err),
+            "actual_ok": err is None,
+            "unchanged": after == previous,
+            "state_match": all(
+                after[role][1] == expected[role]
+                for role in watched),
+            "lamports_match": all(
+                after[role][0] == expected_lamports[role]
+                for role in watched),
+            "model": model,
+            "evidence": _tx_evidence(url, sig),
+        })
+        previous = after
+        final_model = model
+    final = previous
+    epoch_after = _rpc(url, "getEpochInfo", [])["epoch"]
+    decoded = transfer_fee_config_decode(
+        final["mint"][1]) or {}
+
+    def b58_or_none(pubkey):
+        return (None if pubkey is None
+                else chain.b58encode(pubkey))
+
+    leg = {
+        "note": "pinned Token-2022 and Memo bytes "
+                "preloaded at their canonical ids, as in "
+                "the token legs; one 2-of-3 multisig "
+                "owns the 183-byte destination and fee "
+                "destination and is both transfer-fee "
+                "authorities of a 278-byte "
+                "TransferFeeConfig-only mint, so each "
+                "gated account carries the "
+                "TransferFeeAmount tail and the "
+                "MemoTransfer (type 8) tail at once. "
+                "Required memos enable and disable only "
+                "at two distinct members; while on, "
+                "checked and with-fee transfers in are "
+                "refused with no memo, a memo after the "
+                "transfer, and a memo separated from "
+                "it, and land with an empty memo and a "
+                "zero-account memo immediately before "
+                "it, withholding the capped and the "
+                "basis-points fee exactly in the "
+                "destination. A plain transfer is "
+                "refused with and without a memo and a "
+                "with-fee transfer stating the wrong "
+                "fee is refused even with one. MintTo "
+                "in is not gated and withholds nothing, "
+                "transferring out needs no memo and "
+                "withholds in the source, and the "
+                "available balance plus the withheld "
+                "fee is not spendable. Harvesting the "
+                "gated destination's withheld fee to "
+                "the mint, withdrawing the harvested "
+                "total from the mint into the gated "
+                "fee destination, and withdrawing the "
+                "source's withheld fee directly into "
+                "it all land with no memo at "
+                "threshold, the fee destination's gate "
+                "first proved live by a direct "
+                "transfer in refused without a memo: "
+                "the gate guards transfers in, not "
+                "withheld-fee movement. Every refusal "
+                "leaves every watched account "
+                "unchanged, exact modeled bytes and "
+                "lamports after every case. A "
+                "memo-gated destination on a "
+                "default-state mint, delegate "
+                "transfers into the gated fee "
+                "destination, and RecoverNested into "
+                "a gated fee destination are not "
+                "exercised; not an audit",
+        "token_program_id": behavior.TOKEN_2022_PROGRAM_ID,
+        "memo_program_id": memo_bridge.MEMO_PROGRAM_ID,
+        "multisig_len": MULTISIG_LEN,
+        "members": [chain.b58encode(m) for m in members],
+        "multisig_account": chain.b58encode(multisig),
+        "mint": chain.b58encode(mint),
+        "src": chain.b58encode(src),
+        "dst": chain.b58encode(dst),
+        "fee_dst": chain.b58encode(fee_dst),
+        "mint_len": MTF_MINT_LEN,
+        "src_len": MTF_SRC_LEN,
+        "account_len": MTF_ACCOUNT_LEN,
+        "fee_basis_points": EXT_FEE_BASIS_POINTS,
+        "fee_maximum": EXT_FEE_MAXIMUM,
+        "fee_epoch": epoch,
+        "epoch_after": epoch_after,
+        "supply_after": final_model["supply"],
+        "src_amount_after": final_model["src_amount"],
+        "src_withheld_after": final_model["src_withheld"],
+        "dst_amount_after": final_model["dst_amount"],
+        "dst_withheld_after": final_model["dst_withheld"],
+        "fee_dst_amount_after":
+            final_model["fee_dst_amount"],
+        "fee_dst_withheld_after":
+            final_model["fee_dst_withheld"],
+        "mint_withheld_after": final_model["mint_withheld"],
+        "memo_dst_after": final_model["memo_dst"],
+        "memo_fee_dst_after": final_model["memo_fee_dst"],
+        "dst_tail_hex": (final["dst"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "fee_dst_tail_hex": (final["fee_dst"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "src_tail_hex": (final["src"][1] or b"")[
+            behavior.ACCOUNT_LEN:].hex(),
+        "config_authority_after": b58_or_none(
+            decoded.get("config_authority")),
+        "withdraw_authority_after": b58_or_none(
+            decoded.get("withdraw_authority")),
+        "mint_withheld_decoded": decoded.get("withheld"),
+        "setup": setup,
+        "pre_state_match": pre_state_match,
+        "cases": rows,
+        "bytes_match": {
+            role: final[role][1]
+            == modeled_state(final_model)[role]
+            for role in watched},
+        "multisig_decoded":
+            multisig_decode(final["multisig"][1]),
+        "mint_decoded": behavior.decode_mint(final["mint"][1]),
+        "src_decoded": behavior.decode_account(final["src"][1]),
+        "dst_decoded": behavior.decode_account(final["dst"][1]),
+        "fee_dst_decoded":
+            behavior.decode_account(final["fee_dst"][1]),
+    }
+    leg["all_agree"] = bool(
+        all(s["err"] is None for s in setup)
+        and pre_state_match
+        and epoch_after == epoch
+        and all(r["actual_ok"] == r["expect_ok"]
+                and r["state_match"]
+                and r["lamports_match"] for r in rows)
+        and all(r["unchanged"] for r in rows
+                if not r["actual_ok"])
+        and all(leg["bytes_match"].values()))
+    return leg
+
 
 # --- pinned RecoverNested extension-mint leg ----------------------
 # The RecoverNested legs above run extension-free mints; this
@@ -28032,6 +28712,13 @@ def run(elf_path=None, cap=1_000_000, settle_to=400_000,
                 memo_destination = _memo_destination_leg(
                     url, payer)
                 memo_destination["preload"] = preload
+            if "token_2022_multisig_memo_transfer_fee" \
+                    in selected:
+                multisig_memo_transfer_fee = \
+                    _multisig_memo_transfer_fee_leg(
+                        url, payer)
+                multisig_memo_transfer_fee["preload"] = \
+                    preload
             if "token_2022_multisig_group_member" \
                     in selected:
                 multisig_group_member = \
@@ -32318,7 +33005,8 @@ def _multisig_memo_cpi_guard_leg_ok(leg):
              False,
              True,
              False]
-        and [c.get("error_kind") for c in cases] == ['MissingRequiredSignature',
+        and [c.get("error_kind") for c in cases] == [
+             'MissingRequiredSignature',
              'MissingRequiredSignature',
              'MissingRequiredSignature',
              'Custom',
@@ -32918,6 +33606,267 @@ def _memo_destination_leg_ok(leg):
         and mint.get("freeze_authority") is None
         and src.get("amount") == 977658
         and dest.get("amount") == 446591)
+
+
+def _multisig_memo_transfer_fee_leg_ok(leg):
+    """Main-gate shape for the Token-2022 memo-transfer /
+    transfer-fee multisig leg. Pure. The 183-byte
+    destination and fee destination end with their memo
+    gates disabled (both TLVs present, false), the
+    destination still withholding the post-disable
+    transfer's fee, the fee destination holding both
+    withdrawn totals with nothing withheld of its own,
+    and the mint's harvested total back at zero. The
+    memo refusals carry Custom 36, the plain transfers
+    Custom 31 with and without a memo, and the wrong
+    stated fee Custom 32."""
+    cases = leg.get("cases") or []
+    members = leg.get("members") or []
+    mint = leg.get("mint_decoded") or {}
+    src = leg.get("src_decoded") or {}
+    dst = leg.get("dst_decoded") or {}
+    fee_dst = leg.get("fee_dst_decoded") or {}
+    return bool(
+        leg.get("all_agree")
+        and leg.get("pre_state_match")
+        and leg.get("token_program_id")
+            == behavior.TOKEN_2022_PROGRAM_ID
+        and leg.get("memo_program_id")
+            == memo_bridge.MEMO_PROGRAM_ID
+        and leg.get("multisig_len") == MULTISIG_LEN
+        and len(members) == 3
+        and len(set(members)) == 3
+        and leg.get("mint_len") == MTF_MINT_LEN
+        and leg.get("src_len") == MTF_SRC_LEN
+        and leg.get("account_len") == MTF_ACCOUNT_LEN
+        and leg.get("fee_basis_points")
+            == EXT_FEE_BASIS_POINTS
+        and leg.get("fee_maximum") == EXT_FEE_MAXIMUM
+        and isinstance(leg.get("fee_epoch"), int)
+        and leg.get("epoch_after") == leg.get("fee_epoch")
+        and leg.get("supply_after") == 1000520
+        and leg.get("src_amount_after") == 729000
+        and leg.get("src_withheld_after") == 0
+        and leg.get("dst_amount_after") == 263757
+        and leg.get("dst_withheld_after") == 250
+        and leg.get("fee_dst_amount_after") == 7513
+        and leg.get("fee_dst_withheld_after") == 0
+        and leg.get("mint_withheld_after") == 0
+        and leg.get("memo_dst_after") is False
+        and leg.get("memo_fee_dst_after") is False
+        and leg.get("dst_tail_hex")
+            == "0202000800fa000000000000000800010000"
+        and leg.get("fee_dst_tail_hex")
+            == "020200080000000000000000000800010000"
+        and leg.get("src_tail_hex")
+            == "02020008000000000000000000"
+        and leg.get("config_authority_after")
+            == leg.get("multisig_account")
+        and leg.get("withdraw_authority_after")
+            == leg.get("multisig_account")
+        and leg.get("mint_withheld_decoded") == 0
+        and [c.get("label") for c in cases] == ['enable-memo-dst-one-member',
+             'enable-memo-dst-duplicate-member',
+             'enable-memo-dst-member-and-nonmember',
+             'enable-memo-dst-wrong-authority',
+             'enable-memo-dst-two-members',
+             'enable-memo-fee-dst-two-members',
+             'enable-memo-dst-again-other-pair',
+             'transfer-checked-into-memo-fee-dst-no-memo',
+             'transfer-checked-no-memo',
+             'transfer-checked-memo-after',
+             'transfer-checked-memo-not-immediate',
+             'transfer-checked-empty-memo-capped-fee',
+             'plain-transfer-no-memo',
+             'plain-transfer-with-memo',
+             'transfer-checked-with-fee-no-memo',
+             'transfer-checked-with-fee-wrong-fee-with-memo',
+             'transfer-checked-with-fee-zero-account-memo',
+             'mint-to-memo-dst-no-memo',
+             'transfer-out-of-memo-dst-no-memo',
+             'transfer-out-exceeds-available-withheld',
+             'harvest-memo-dst-withheld-to-mint-no-memo',
+             'withdraw-from-mint-one-member',
+             'withdraw-from-mint-to-memo-fee-dst-no-memo',
+             'withdraw-src-withheld-one-member',
+             'withdraw-src-withheld-to-memo-fee-dst-no-memo',
+             'harvest-again-zero',
+             'disable-memo-dst-one-member',
+             'disable-memo-dst-two-members',
+             'transfer-checked-no-memo-after-disable',
+             'disable-memo-fee-dst-two-members',
+             'disable-memo-dst-again-two-members']
+        and [c.get("actual_ok") for c in cases] == [False,
+             False,
+             False,
+             False,
+             True,
+             True,
+             True,
+             False,
+             False,
+             False,
+             False,
+             True,
+             False,
+             False,
+             False,
+             False,
+             True,
+             True,
+             True,
+             False,
+             True,
+             False,
+             True,
+             False,
+             True,
+             True,
+             False,
+             True,
+             True,
+             True,
+             True]
+        and [c.get("error_kind") for c in cases] == ['MissingRequiredSignature',
+             'MissingRequiredSignature',
+             'MissingRequiredSignature',
+             'Custom',
+             None,
+             None,
+             None,
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             None,
+             'Custom',
+             'Custom',
+             'Custom',
+             'Custom',
+             None,
+             None,
+             None,
+             'Custom',
+             None,
+             'MissingRequiredSignature',
+             None,
+             'MissingRequiredSignature',
+             None,
+             None,
+             'MissingRequiredSignature',
+             None,
+             None,
+             None,
+             None]
+        and [c.get("error_code") for c in cases] == [None,
+             None,
+             None,
+             4,
+             None,
+             None,
+             None,
+             36,
+             36,
+             36,
+             36,
+             None,
+             31,
+             31,
+             36,
+             32,
+             None,
+             None,
+             None,
+             1,
+             None,
+             None,
+             None,
+             None,
+             None,
+             None,
+             None,
+             None,
+             None,
+             None,
+             None]
+        and [c.get("signers") for c in cases] == [['member_a'],
+             ['member_a'],
+             ['member_a', 'mallory'],
+             ['mallory'],
+             ['member_a', 'member_b'],
+             ['member_b', 'member_c'],
+             ['member_a', 'member_c'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             ['holder'],
+             [],
+             ['member_a', 'member_b'],
+             ['member_a', 'member_b'],
+             [],
+             ['member_a'],
+             ['member_a', 'member_b'],
+             ['member_c'],
+             ['member_b', 'member_c'],
+             [],
+             ['member_c'],
+             ['member_a', 'member_c'],
+             ['holder'],
+             ['member_a', 'member_b'],
+             ['member_b', 'member_c']]
+        and [c.get("instruction_count") for c in cases]
+            == [1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             2,
+             3,
+             2,
+             1,
+             2,
+             1,
+             2,
+             2,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1,
+             1]
+        and all(c.get("state_match")
+                and c.get("lamports_match") for c in cases)
+        and all(c.get("unchanged") for c in cases
+                if not c.get("actual_ok"))
+        and all((leg.get("bytes_match") or {}).values())
+        and len(leg.get("bytes_match") or {}) == 7
+        and mint.get("supply") == 1000520
+        and mint.get("decimals") == behavior.DECIMALS
+        and mint.get("freeze_authority") is None
+        and src.get("amount") == 729000
+        and dst.get("amount") == 263757
+        and dst.get("owner") == leg.get("multisig_account")
+        and fee_dst.get("amount") == 7513
+        and fee_dst.get("owner")
+            == leg.get("multisig_account"))
 
 
 def _multisig_transfer_fee_lifecycle_leg_ok(leg):
@@ -34579,6 +35528,11 @@ def _run_ok(out):
             lambda: _memo_destination_leg_ok(
                 out.get("token_2022_memo_destination")
                 or {}),
+        "token_2022_multisig_memo_transfer_fee":
+            lambda: _multisig_memo_transfer_fee_leg_ok(
+                out.get(
+                    "token_2022_multisig"
+                    "_memo_transfer_fee") or {}),
         "token_2022_multisig_group_member":
             lambda: _multisig_group_member_leg_ok(
                 out.get(

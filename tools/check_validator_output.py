@@ -3719,6 +3719,292 @@ def check_token_2022_memo_destination(out):
     ), md
 
 
+def check_token_2022_multisig_memo_transfer_fee(out):
+    mt = out["token_2022_multisig_memo_transfer_fee"]
+    assert (
+        mt["preload"] == "agave genesis --bpf-program"
+    ), mt
+    assert mt["all_agree"] and mt["pre_state_match"], mt
+    assert (
+        mt["token_program_id"] ==
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        and mt["memo_program_id"] ==
+        "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+    ), mt
+    assert (
+        mt["multisig_len"] == 355
+        and len(set(mt["members"])) == 3
+        and mt["mint_len"] == 278
+        and mt["src_len"] == 178
+        and mt["account_len"] == 183
+        and mt["fee_basis_points"] == 250
+        and mt["fee_maximum"] == 4000
+        and mt["epoch_after"] == mt["fee_epoch"]
+    ), mt
+    assert (
+        mt["supply_after"] == 1000520
+        and mt["src_amount_after"] == 729000
+        and mt["src_withheld_after"] == 0
+        and mt["dst_amount_after"] == 263757
+        and mt["dst_withheld_after"] == 250
+        and mt["fee_dst_amount_after"] == 7513
+        and mt["fee_dst_withheld_after"] == 0
+        and mt["mint_withheld_after"] == 0
+        and mt["mint_withheld_decoded"] == 0
+    ), mt
+    assert (
+        mt["memo_dst_after"] is False
+        and mt["memo_fee_dst_after"] is False
+        and mt["dst_tail_hex"] ==
+        "0202000800fa000000000000000800010000"
+        and mt["fee_dst_tail_hex"] ==
+        "020200080000000000000000000800010000"
+        and mt["src_tail_hex"] ==
+        "02020008000000000000000000"
+        and mt["config_authority_after"] ==
+        mt["multisig_account"]
+        and mt["withdraw_authority_after"] ==
+        mt["multisig_account"]
+    ), mt
+    assert (
+        [c["label"] for c in mt["cases"]] ==
+        ['enable-memo-dst-one-member',
+          'enable-memo-dst-duplicate-member',
+          'enable-memo-dst-member-and-nonmember',
+          'enable-memo-dst-wrong-authority',
+          'enable-memo-dst-two-members',
+          'enable-memo-fee-dst-two-members',
+          'enable-memo-dst-again-other-pair',
+          'transfer-checked-into-memo-fee-dst-no-memo',
+          'transfer-checked-no-memo',
+          'transfer-checked-memo-after',
+          'transfer-checked-memo-not-immediate',
+          'transfer-checked-empty-memo-capped-fee',
+          'plain-transfer-no-memo',
+          'plain-transfer-with-memo',
+          'transfer-checked-with-fee-no-memo',
+          'transfer-checked-with-fee-wrong-fee-with-memo',
+          'transfer-checked-with-fee-zero-account-memo',
+          'mint-to-memo-dst-no-memo',
+          'transfer-out-of-memo-dst-no-memo',
+          'transfer-out-exceeds-available-withheld',
+          'harvest-memo-dst-withheld-to-mint-no-memo',
+          'withdraw-from-mint-one-member',
+          'withdraw-from-mint-to-memo-fee-dst-no-memo',
+          'withdraw-src-withheld-one-member',
+          'withdraw-src-withheld-to-memo-fee-dst-no-memo',
+          'harvest-again-zero',
+          'disable-memo-dst-one-member',
+          'disable-memo-dst-two-members',
+          'transfer-checked-no-memo-after-disable',
+          'disable-memo-fee-dst-two-members',
+          'disable-memo-dst-again-two-members']
+    ), mt
+    assert (
+        [c["actual_ok"] for c in mt["cases"]] ==
+        [False,
+          False,
+          False,
+          False,
+          True,
+          True,
+          True,
+          False,
+          False,
+          False,
+          False,
+          True,
+          False,
+          False,
+          False,
+          False,
+          True,
+          True,
+          True,
+          False,
+          True,
+          False,
+          True,
+          False,
+          True,
+          True,
+          False,
+          True,
+          True,
+          True,
+          True]
+    ), mt
+    assert (
+        [c["error_kind"] for c in mt["cases"]] ==
+        ['MissingRequiredSignature',
+          'MissingRequiredSignature',
+          'MissingRequiredSignature',
+          'Custom',
+          None,
+          None,
+          None,
+          'Custom',
+          'Custom',
+          'Custom',
+          'Custom',
+          None,
+          'Custom',
+          'Custom',
+          'Custom',
+          'Custom',
+          None,
+          None,
+          None,
+          'Custom',
+          None,
+          'MissingRequiredSignature',
+          None,
+          'MissingRequiredSignature',
+          None,
+          None,
+          'MissingRequiredSignature',
+          None,
+          None,
+          None,
+          None]
+    ), mt
+    # Custom 36 is the memo-required refusal (no memo,
+    # memo after, memo separated, with-fee without a
+    # memo, and the fee destination's direct transfer
+    # in); Custom 31 is the plain transfer on a fee
+    # mint, with and without a memo; Custom 32 is the
+    # wrong stated fee; Custom 1 is the spend beyond
+    # the available balance; Custom 4 is the wrong
+    # owner. Harvesting and both withdraws into the
+    # gated fee destination land with no memo.
+    assert (
+        [c["error_code"] for c in mt["cases"]] ==
+        [None,
+          None,
+          None,
+          4,
+          None,
+          None,
+          None,
+          36,
+          36,
+          36,
+          36,
+          None,
+          31,
+          31,
+          36,
+          32,
+          None,
+          None,
+          None,
+          1,
+          None,
+          None,
+          None,
+          None,
+          None,
+          None,
+          None,
+          None,
+          None,
+          None,
+          None]
+    ), mt
+    assert (
+        [c["signers"] for c in mt["cases"]] ==
+        [['member_a'],
+          ['member_a'],
+          ['member_a', 'mallory'],
+          ['mallory'],
+          ['member_a', 'member_b'],
+          ['member_b', 'member_c'],
+          ['member_a', 'member_c'],
+          ['holder'],
+          ['holder'],
+          ['holder'],
+          ['holder'],
+          ['holder'],
+          ['holder'],
+          ['holder'],
+          ['holder'],
+          ['holder'],
+          ['holder'],
+          [],
+          ['member_a', 'member_b'],
+          ['member_a', 'member_b'],
+          [],
+          ['member_a'],
+          ['member_a', 'member_b'],
+          ['member_c'],
+          ['member_b', 'member_c'],
+          [],
+          ['member_c'],
+          ['member_a', 'member_c'],
+          ['holder'],
+          ['member_a', 'member_b'],
+          ['member_b', 'member_c']]
+    ), mt
+    assert (
+        [c["instruction_count"] for c in mt["cases"]] ==
+        [1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          2,
+          3,
+          2,
+          1,
+          2,
+          1,
+          2,
+          2,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1]
+    ), mt
+    assert all(
+        c["state_match"] and c["lamports_match"]
+        for c in mt["cases"]
+    ), mt
+    assert all(
+        c["unchanged"] for c in mt["cases"]
+        if not c["actual_ok"]
+    ), mt
+    assert (
+        len(mt["bytes_match"]) == 7
+        and all(mt["bytes_match"].values())
+    ), mt
+    assert (
+        mt["mint_decoded"]["supply"] == 1000520
+        and mt["mint_decoded"]["decimals"] == 6
+        and mt["mint_decoded"]["freeze_authority"] is None
+        and mt["src_decoded"]["amount"] == 729000
+        and mt["dst_decoded"]["amount"] == 263757
+        and mt["dst_decoded"]["owner"] ==
+        mt["multisig_account"]
+        and mt["fee_dst_decoded"]["amount"] == 7513
+        and mt["fee_dst_decoded"]["owner"] ==
+        mt["multisig_account"]
+    ), mt
+
+
 def check_token_2022_multisig_group_member(out):
     gm = out["token_2022_multisig_group_member"]
     assert (
@@ -6410,6 +6696,8 @@ SECTION_CHECKS = {
         check_token_2022_multisig_cpi_guard_freeze_close,
     "token_2022_memo_destination":
         check_token_2022_memo_destination,
+    "token_2022_multisig_memo_transfer_fee":
+        check_token_2022_multisig_memo_transfer_fee,
     "token_2022_multisig_group_member":
         check_token_2022_multisig_group_member,
     "token_2022_multisig_group_member_init":
