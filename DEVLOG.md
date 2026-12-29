@@ -1448,3 +1448,19 @@ official-links, off-curve PDA authority, no verified build
 record, IDL/security absent, behavior unchecked, verified
 fresh, not an audit.
 999 tests.
+
+## 2026-12-29 iteration 49
+Validator: Pausable authority multisig leg 37 cases exact bytes
+refusals unchanged. Rotate while paused at threshold does not
+unpause, former multisig refused, new resumes only at own
+threshold. Clear while unpaused terminal, pause resume rotate
+re-clear Custom 15, mint unpaused so transfer MintTo burn land.
+Bridge: guard decode exact in Lean both layers, hypothesis
+shrunk to opcode condition, entrypoint slice guard discharged,
+204 failing sites pinned, census 3358/7024 47.8% 122 executions
+jumps165/629 opcode 0xaf and 65/67 abort sites unvisited
+equivalence not proved. Receipt Circle CCTP
+TokenMessengerMinterV2 fifty-second, ID official Circle docs,
+on-curve authority, no verified build record, IDL/security
+absent, behavior unchecked, verified fresh, not an audit.
+1014 tests.

@@ -77,6 +77,10 @@ _TEENS = {10: "ten", 11: "eleven", 12: "twelve", 13: "thirteen",
 
 
 def words(n):
+    if n >= 1000:
+        thousands, rest = divmod(n, 1000)
+        head = words(thousands) + " thousand"
+        return head + (" " + words(rest) if rest else "")
     if n >= 100:
         hundreds, rest = divmod(n, 100)
         head = _ONES[hundreds] + " hundred"
@@ -96,7 +100,10 @@ def _parse_spelled(s):
     values.update({w: k for k, w in _TEENS.items()})
     values.update({w: k * 10 for k, w in _TENS.items()})
     for token in s.split():
-        if token == "hundred":
+        if token == "thousand":
+            total += max(current, 1) * 1000
+            current = 0
+        elif token == "hundred":
             current = max(current, 1) * 100
         elif token in values:
             current += values[token]
@@ -125,7 +132,7 @@ def stamp(text, tests, receipts, full=True):
             spelled = spelled.capitalize()
         return spelled + " tests"
     text = re.sub(
-        r"\b([A-Za-z]+ hundred(?: [a-z]+(?:-[a-z]+)?)?) tests\b",
+        r"\b([A-Za-z]+ (?:thousand|hundred)(?: [a-z]+(?: [a-z]+)?(?:-[a-z]+)?)?) tests\b",
         _spelled, text)
     return text
 
