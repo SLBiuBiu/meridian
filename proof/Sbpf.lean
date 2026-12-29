@@ -13680,6 +13680,1159 @@ theorem serEntry_wholeSlice_checkpoint_fault
     hlogs, hguardNot⟩
 
 
+/- Guard fault, characterized exactly, and the slice
+   hypothesis composed away. The guard discharge
+   (`wholeSlice_guard_not_mem_iff_ne_guard_fault`)
+   says whole-text trajectory agreement is exactly
+   the outcome not being the guard pcOutOfText
+   fault, and the fault characterization
+   (`serEntry_wholeSlice_fault_characterization`)
+   says that fault is the exact exception to slice
+   correspondence. This section characterizes the
+   guard fault itself: at a step it is exactly
+   stepping from the guard pc, state unchanged
+   (`step_guard_fault_iff` / `fStep_guard_fault_iff`);
+   at a fuel bound it is exactly a running prefix
+   reaching a state at the guard pc, the guard pc
+   occurring once, as the last trace pc, appended
+   to the guard-free prefix trace
+   (`runFuel_guard_fault_characterization` /
+   `runFastTraceFuel_guard_fault_characterization`).
+   The whole-text slice agrees with the whole
+   program on that whole prefix and diverges
+   exactly at the guard step, where it steps its
+   decoded guard slot instead of faulting
+   (`wholeSlice_guard_divergence`). For a proper
+   first-N slice the remaining trace hypothesis
+   shrinks to the in-text pcs alone: an
+   out-of-text trace pc is the pcOutOfText fault
+   pc, so the only out-of-text obstruction is that
+   fault landing inside the slice slots, and
+   excluding exactly that outcome discharges the
+   rest (`serEntry_fpSlice_outcome_trace_of_inText_bound`);
+   given the in-text bound the correspondence is
+   therefore a dichotomy with no further
+   hypothesis (`serEntry_fpSlice_dichotomy_of_inText_bound`).
+   At base 0, N = slotCount the in-text bound is
+   automatic, so the serialized whole-text
+   statement is unconditional: either the
+   non-guard correspondence holds outright, or the
+   guard fault occurs with the exact divergence
+   above (`serEntry_wholeSlice_unconditional`),
+   and across a running checkpoint chain only the
+   continuation decides which
+   (`serEntry_wholeSlice_checkpoint_unconditional`).
+   What remains assumed, plainly: for a proper
+   slice, that every in-text pc of the trace lies
+   in [base, base + N); no theorem here shows a
+   trace stays in a proper slice (the decided
+   traces leave the 512-slot entrypoint slice at
+   step 4). This characterizes the guard fault in
+   the model; it does not prove the model matches
+   the ELF, the interpreter or Agave on any input,
+   unvisited does not mean unreachable, and
+   whole-program equivalence is not proved.
+   proof/sbpf_guard_fault.py kernel-decides the
+   census over one hundred seven executions. -/
+
+/-- A fast pcOutOfText step fault identifies its pc:
+    it is the stepping state's pc, the fault state
+    is that state, and there is no instruction
+    there. Fast form of `step_pcOutOfText`. -/
+theorem fStep_pcOutOfText {fp : FProg}
+    {s s' : FState} {pc : Nat}
+    (hstep : fStep fp s
+      = .fault (.pcOutOfText pc) s') :
+    pc = s.pc ∧ s' = s
+      ∧ fInsnAt fp pc = none := by
+  cases hinsn : fInsnAt fp s.pc with
+  | none =>
+      have h1 : fStep fp s
+          = .fault (.pcOutOfText s.pc) s := by
+        unfold fStep; rw [hinsn]
+      rw [h1] at hstep
+      injection hstep with hf hs
+      injection hf with hpc
+      exact ⟨hpc.symm, hs.symm, by rw [← hpc, hinsn]⟩
+  | some insn =>
+      exfalso
+      cases insn <;>
+        simp [fStep, hinsn, fLoadStep, fStoreStep,
+          fSyscallStep, fCallTo] at hstep <;>
+        (try split at hstep) <;> (try split at hstep) <;>
+        (try split at hstep) <;> (try split at hstep) <;>
+        (try split at hstep) <;> (try split at hstep) <;>
+        cases hstep
+
+/-- The guard fault at a step, exactly: stepping
+    the whole program faults with the guard
+    pcOutOfText fault in `s'` iff the stepping
+    state is at the guard pc and `s'` is that
+    state unchanged. No other pc, and no changed
+    state, produces it. -/
+theorem step_guard_fault_iff {fp : FProg}
+    {s s' : State} :
+    step (absProg fp) s
+        = .fault (.pcOutOfText fp.slotCount) s'
+      ↔ s.pc = fp.slotCount ∧ s' = s := by
+  constructor
+  · intro hstep
+    obtain ⟨hpc, -, -⟩ := step_pcOutOfText hstep
+    exact ⟨hpc.symm, (step_fault_state_eq hstep).1⟩
+  · rintro ⟨hpc, hs'⟩
+    rw [hs']
+    unfold step
+    have hnone : (absProg fp).insnAt s.pc = none := by
+      rw [hpc]
+      simp [absProg, fInsnAt]
+    rw [hnone, hpc]
+
+/-- Fast form of the guard step fault: exactly
+    stepping from the guard pc, state unchanged. -/
+theorem fStep_guard_fault_iff {fp : FProg}
+    {s s' : FState} :
+    fStep fp s
+        = .fault (.pcOutOfText fp.slotCount) s'
+      ↔ s.pc = fp.slotCount ∧ s' = s := by
+  constructor
+  · intro hstep
+    obtain ⟨hpc, hs, -⟩ := fStep_pcOutOfText hstep
+    exact ⟨hpc.symm, hs⟩
+  · rintro ⟨hpc, hs'⟩
+    rw [hs']
+    unfold fStep
+    rw [fInsnAt_none (by omega), hpc]
+
+/-- The guard fault at a fuel bound, exactly: the
+    whole-program execution faults with the guard
+    pcOutOfText fault in `s'` iff some running
+    prefix of `m < n` steps reaches a state `t` at
+    the guard pc with `s' = t`, the prefix trace
+    avoids the guard pc, and the whole trace is
+    that prefix trace with the guard pc appended
+    once, as its last pc. The guard pc therefore
+    occurs in a guard-faulting trace exactly once,
+    at the end, and the fault state, pc and logs
+    are the prefix state's. -/
+theorem runFuel_guard_fault_characterization
+    {fp : FProg} {n : Nat} {s s' : State} :
+    runFuel (absProg fp) n s
+        = .fault (.pcOutOfText fp.slotCount) s'
+      ↔ ∃ m t, m < n
+          ∧ runFuel (absProg fp) m s = .running t
+          ∧ t.pc = fp.slotCount
+          ∧ s' = t
+          ∧ fp.slotCount
+              ∉ traceFuel (absProg fp) m s
+          ∧ traceFuel (absProg fp) n s
+              = traceFuel (absProg fp) m s
+                ++ [fp.slotCount]
+          ∧ (traceFuel (absProg fp) n s).length
+              = m + 1
+          ∧ (traceFuel (absProg fp) n s).getLast?
+              = some fp.slotCount := by
+  constructor
+  · intro hrun
+    obtain ⟨m, t, hm, hpre, hlast, hs', hlen,
+      hget⟩ := runFuel_fault_last_step hrun
+    have htpc : t.pc = fp.slotCount :=
+      (step_guard_fault_iff.mp hlast).1
+    have hguardNot : fp.slotCount
+        ∉ traceFuel (absProg fp) m s := by
+      intro hmem
+      obtain ⟨u, hu⟩ := guard_mem_trace_fault m s hmem
+      rw [hpre] at hu
+      cases hu
+    have htrace : traceFuel (absProg fp) n s
+        = traceFuel (absProg fp) m s
+          ++ [fp.slotCount] := by
+      obtain ⟨k, hk⟩ : ∃ k, n = m + (k + 1) :=
+        ⟨n - m - 1, by omega⟩
+      rw [hk, traceFuel_append_running _ m (k + 1)
+        s t hpre]
+      have hstep : step (absProg fp) t
+          = .fault (.pcOutOfText fp.slotCount) t :=
+        step_guard_fault_iff.mpr ⟨htpc, rfl⟩
+      rw [traceFuel_succ, hstep]
+      simp [htpc]
+    exact ⟨m, t, hm, hpre, htpc, hs', hguardNot,
+      htrace, hlen, by
+        rw [hget]
+        exact congrArg some htpc⟩
+  · rintro ⟨m, t, hm, hpre, htpc, hs', -, -, -, -⟩
+    rw [hs']
+    obtain ⟨k, hk⟩ : ∃ k, n = m + (k + 1) :=
+      ⟨n - m - 1, by omega⟩
+    rw [hk, runFuel_append, hpre]
+    show runFuel (absProg fp) (k + 1) t = _
+    have hstep : step (absProg fp) t
+        = .fault (.pcOutOfText fp.slotCount) t :=
+      step_guard_fault_iff.mpr ⟨htpc, rfl⟩
+    show (match step (absProg fp) t with
+          | .running u => runFuel (absProg fp) k u
+          | o => o) = _
+    rw [hstep]
+
+/-- Fast form of the guard fault characterization:
+    a running prefix reaching the guard pc, the
+    guard pc appended once to the guard-free
+    prefix trace, fault state the prefix state. -/
+theorem runFastTraceFuel_guard_fault_characterization
+    {fp : FProg} {n : Nat} {s s' : FState} :
+    (runFastTraceFuel fp n s).1
+        = .fault (.pcOutOfText fp.slotCount) s'
+      ↔ ∃ m t, m < n
+          ∧ (runFastTraceFuel fp m s).1 = .running t
+          ∧ t.pc = fp.slotCount
+          ∧ s' = t
+          ∧ fp.slotCount
+              ∉ (runFastTraceFuel fp m s).2
+          ∧ (runFastTraceFuel fp n s).2
+              = (runFastTraceFuel fp m s).2
+                ++ [fp.slotCount]
+          ∧ (runFastTraceFuel fp n s).2.length
+              = m + 1
+          ∧ (runFastTraceFuel fp n s).2.getLast?
+              = some fp.slotCount := by
+  constructor
+  · intro hrun
+    obtain ⟨m, t, hm, hpre, hlast, hs', hlen,
+      hget⟩ := runFastTraceFuel_fault_last_step hrun
+    have htpc : t.pc = fp.slotCount :=
+      (fStep_guard_fault_iff.mp hlast).1
+    have hguardNot : fp.slotCount
+        ∉ (runFastTraceFuel fp m s).2 := by
+      intro hmem
+      obtain ⟨u, hu, -⟩ :=
+        mem_runFastTraceFuel_none_fault m s
+          fp.slotCount hmem (by omega)
+      rw [hpre] at hu
+      cases hu
+    have htrace : (runFastTraceFuel fp n s).2
+        = (runFastTraceFuel fp m s).2
+          ++ [fp.slotCount] := by
+      obtain ⟨k, hk⟩ : ∃ k, n = m + (k + 1) :=
+        ⟨n - m - 1, by omega⟩
+      have hsplit := runFastTraceFuel_append_running
+        fp m (k + 1) s t hpre
+      have hstep : fStep fp t
+          = .fault (.pcOutOfText fp.slotCount) t :=
+        fStep_guard_fault_iff.mpr ⟨htpc, rfl⟩
+      have htail : runFastTraceFuel fp (k + 1) t
+          = (.fault (.pcOutOfText fp.slotCount) t,
+              [fp.slotCount]) := by
+        simp [runFastTraceFuel, hstep, htpc]
+      rw [hk]
+      have htr := congrArg Prod.snd hsplit
+      simp only [] at htr
+      rw [htr, htail]
+    exact ⟨m, t, hm, hpre, htpc, hs', hguardNot,
+      htrace, hlen, by
+        rw [hget]
+        exact congrArg some htpc⟩
+  · rintro ⟨m, t, hm, hpre, htpc, hs', -, -, -, -⟩
+    rw [hs']
+    obtain ⟨k, hk⟩ : ∃ k, n = m + (k + 1) :=
+      ⟨n - m - 1, by omega⟩
+    have hsplit := runFastTraceFuel_append_running
+      fp m (k + 1) s t hpre
+    have hstep : fStep fp t
+        = .fault (.pcOutOfText fp.slotCount) t :=
+      fStep_guard_fault_iff.mpr ⟨htpc, rfl⟩
+    have htail : (runFastTraceFuel fp (k + 1) t).1
+        = .fault (.pcOutOfText fp.slotCount) t := by
+      simp [runFastTraceFuel, hstep]
+    rw [hk]
+    have hout := congrArg Prod.fst hsplit
+    simp only [] at hout
+    rw [hout, htail]
+
+/-- Guard fault outcome facts, both layers: class
+    fault, carried fault exactly the guard
+    pcOutOfText fault of tag 0, outcome pc the
+    guard pc, logs the fault state's. -/
+theorem guard_fault_outcome_facts {fp : FProg}
+    {s : State} {t : FState} :
+    outcomeClass
+        (Outcome.fault (.pcOutOfText fp.slotCount) s)
+        = .fault
+      ∧ outcomeFault
+          (Outcome.fault (.pcOutOfText fp.slotCount) s)
+          = some (.pcOutOfText fp.slotCount)
+      ∧ faultTag (.pcOutOfText fp.slotCount) = 0
+      ∧ outcomeStatePc
+          (Outcome.fault (.pcOutOfText fp.slotCount) s)
+          = s.pc
+      ∧ outcomeLogs
+          (Outcome.fault (.pcOutOfText fp.slotCount) s)
+          = s.logs
+      ∧ fOutcomeClass
+          (FOutcome.fault (.pcOutOfText fp.slotCount) t)
+          = .fault
+      ∧ fOutcomeFault
+          (FOutcome.fault (.pcOutOfText fp.slotCount) t)
+          = some (.pcOutOfText fp.slotCount)
+      ∧ fOutcomeStatePc
+          (FOutcome.fault (.pcOutOfText fp.slotCount) t)
+          = t.pc
+      ∧ fOutcomeLogs
+          (FOutcome.fault (.pcOutOfText fp.slotCount) t)
+          = t.logs :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Exact divergence at the guard fault: if the
+    whole program guard-faults at fuel `n`, the
+    whole-text slice agrees with it on the entire
+    running prefix (same running state, same
+    trace), and at the next step steps its decoded
+    guard slot from that state instead of
+    faulting: its trace there is the prefix trace
+    with the guard pc appended, its step outcome
+    is not the guard fault, and at fuel `n` its
+    outcome is neither the guard fault nor the
+    whole-program outcome. Divergence is at
+    exactly one step, the guard step, nowhere
+    earlier. -/
+theorem wholeSlice_guard_divergence {fp : FProg}
+    {n : Nat} {s s' : State}
+    (hrun : runFuel (absProg fp) n s
+      = .fault (.pcOutOfText fp.slotCount) s') :
+    ∃ m t, m < n
+      ∧ runFuel (absProg fp) m s = .running t
+      ∧ t.pc = fp.slotCount
+      ∧ s' = t
+      ∧ fp.slotCount ∉ traceFuel (absProg fp) m s
+      ∧ traceFuel (absProg fp) n s
+          = traceFuel (absProg fp) m s
+            ++ [fp.slotCount]
+      ∧ runFuel
+            (progOfSlice 0
+              (fpSliceSlots fp 0 (fp.slotCount + 1))
+              fp.syscalls fp.textOffset fp.imageLen
+              fp.textLen) m s
+          = .running t
+      ∧ traceFuel
+            (progOfSlice 0
+              (fpSliceSlots fp 0 (fp.slotCount + 1))
+              fp.syscalls fp.textOffset fp.imageLen
+              fp.textLen) m s
+          = traceFuel (absProg fp) m s
+      ∧ runFuel
+            (progOfSlice 0
+              (fpSliceSlots fp 0 (fp.slotCount + 1))
+              fp.syscalls fp.textOffset fp.imageLen
+              fp.textLen) (m + 1) s
+          = step
+              (progOfSlice 0
+                (fpSliceSlots fp 0 (fp.slotCount + 1))
+                fp.syscalls fp.textOffset fp.imageLen
+                fp.textLen) t
+      ∧ traceFuel
+            (progOfSlice 0
+              (fpSliceSlots fp 0 (fp.slotCount + 1))
+              fp.syscalls fp.textOffset fp.imageLen
+              fp.textLen) (m + 1) s
+          = traceFuel (absProg fp) m s
+            ++ [fp.slotCount]
+      ∧ outcomeFault
+            (step
+              (progOfSlice 0
+                (fpSliceSlots fp 0 (fp.slotCount + 1))
+                fp.syscalls fp.textOffset fp.imageLen
+                fp.textLen) t)
+          ≠ some (.pcOutOfText fp.slotCount)
+      ∧ runFuel
+            (progOfSlice 0
+              (fpSliceSlots fp 0 (fp.slotCount + 1))
+              fp.syscalls fp.textOffset fp.imageLen
+              fp.textLen) n s
+          ≠ .fault (.pcOutOfText fp.slotCount) s'
+      ∧ runFuel
+            (progOfSlice 0
+              (fpSliceSlots fp 0 (fp.slotCount + 1))
+              fp.syscalls fp.textOffset fp.imageLen
+              fp.textLen) n s
+          ≠ runFuel (absProg fp) n s := by
+  obtain ⟨m, t, hm, hpre, htpc, hs', hguardNot,
+    htrace, -, -⟩ :=
+    runFuel_guard_fault_characterization.mp hrun
+  have hagree : AgreeUpTo (absProg fp)
+      (progOfSlice 0
+        (fpSliceSlots fp 0 (fp.slotCount + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) m s :=
+    (wholeSlice_agreeUpTo_iff_guard_not_mem m s).mpr
+      hguardNot
+  have hsliceRun : runFuel
+        (progOfSlice 0
+          (fpSliceSlots fp 0 (fp.slotCount + 1))
+          fp.syscalls fp.textOffset fp.imageLen
+          fp.textLen) m s
+      = .running t := by
+    rw [← hpre]
+    exact (runFuel_congr_of_agreeUpTo
+      (p := absProg fp)
+      (q := progOfSlice 0
+        (fpSliceSlots fp 0 (fp.slotCount + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) rfl rfl rfl m s hagree).symm
+  have hsliceTrace : traceFuel
+        (progOfSlice 0
+          (fpSliceSlots fp 0 (fp.slotCount + 1))
+          fp.syscalls fp.textOffset fp.imageLen
+          fp.textLen) m s
+      = traceFuel (absProg fp) m s :=
+    (traceFuel_congr_of_agreeUpTo
+      (p := absProg fp)
+      (q := progOfSlice 0
+        (fpSliceSlots fp 0 (fp.slotCount + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) rfl rfl rfl m s hagree).symm
+  have hsliceSucc : runFuel
+        (progOfSlice 0
+          (fpSliceSlots fp 0 (fp.slotCount + 1))
+          fp.syscalls fp.textOffset fp.imageLen
+          fp.textLen) (m + 1) s
+      = step
+          (progOfSlice 0
+            (fpSliceSlots fp 0 (fp.slotCount + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) t := by
+    rw [runFuel_append, hsliceRun]
+    show runFuel _ (0 + 1) t = _
+    show (match step _ t with
+          | .running u => runFuel _ 0 u
+          | o => o) = _
+    cases hstep : step
+        (progOfSlice 0
+          (fpSliceSlots fp 0 (fp.slotCount + 1))
+          fp.syscalls fp.textOffset fp.imageLen
+          fp.textLen) t with
+    | running u => simp [runFuel]
+    | halted r u => rfl
+    | fault f u => rfl
+  have hsliceTraceSucc : traceFuel
+        (progOfSlice 0
+          (fpSliceSlots fp 0 (fp.slotCount + 1))
+          fp.syscalls fp.textOffset fp.imageLen
+          fp.textLen) (m + 1) s
+      = traceFuel (absProg fp) m s
+        ++ [fp.slotCount] := by
+    rw [traceFuel_append_running _ m 1 s t hsliceRun,
+      hsliceTrace]
+    have hone : traceFuel
+          (progOfSlice 0
+            (fpSliceSlots fp 0 (fp.slotCount + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) 1 t
+        = [fp.slotCount] := by
+      rw [traceFuel_succ]
+      cases hstep : step
+          (progOfSlice 0
+            (fpSliceSlots fp 0 (fp.slotCount + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) t <;> simp [hstep, htpc, traceFuel]
+    rw [hone]
+  refine ⟨m, t, hm, hpre, htpc, hs', hguardNot,
+    htrace, hsliceRun, hsliceTrace, hsliceSucc,
+    hsliceTraceSucc, ?_, ?_, ?_⟩
+  · intro hfault
+    have hstepFault : step
+          (progOfSlice 0
+            (fpSliceSlots fp 0 (fp.slotCount + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) t
+        = .fault (.pcOutOfText fp.slotCount) t := by
+      cases hstep : step
+          (progOfSlice 0
+            (fpSliceSlots fp 0 (fp.slotCount + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) t with
+      | running u => simp [hstep, outcomeFault] at hfault
+      | halted r u => simp [hstep, outcomeFault] at hfault
+      | fault f u =>
+          rw [hstep] at hfault
+          simp only [outcomeFault] at hfault
+          injection hfault with hf
+          have hu : u = t :=
+            (step_fault_state_eq hstep).1
+          rw [hf, hu]
+    obtain ⟨-, -, hnone⟩ :=
+      step_pcOutOfText hstepFault
+    exact wholeSlice_insnAt_guard_ne_none hnone
+  · exact fun heq =>
+      wholeSlice_runFuel_ne_guard_fault n s s' heq
+  · intro heq
+    rw [hrun] at heq
+    exact wholeSlice_runFuel_ne_guard_fault n s s' heq
+
+/-- A slice program decodes an instruction at
+    every pc inside its slot range, guard slot
+    included, whatever the slot bytes are. -/
+theorem fpSlice_insnAt_some_of_mem_range
+    {fp : FProg} {base len pc : Nat}
+    (hbase : base ≤ pc) (hlen : pc < base + len) :
+    ∃ insn, (progOfSlice base
+        (fpSliceSlots fp base len)
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen).insnAt pc = some insn := by
+  have hi : pc - base < len := by omega
+  have hslot := fpSliceSlots_get
+    (fp := fp) (base := base) (len := len) hi
+  refine ⟨decodeSlot
+    (pagedSlot fp.textPages fp.slotsPerPage
+      (base + (pc - base)))
+    (((fpSliceSlots fp base len)[pc - base + 1]?).getD
+      []), ?_⟩
+  simp [progOfSlice, hbase, hslot]
+
+/-- A slice can never produce a pcOutOfText fault
+    at a pc inside its slot range: it decodes a
+    slot there. This is the proper-slice form of
+    `wholeSlice_runFuel_ne_guard_fault`, and it
+    makes a whole-program pcOutOfText fault
+    inside the slice slots an exact divergence,
+    as the guard fault is for the whole text. -/
+theorem fpSlice_runFuel_ne_pcOutOfText_of_mem_range
+    {fp : FProg} {base len pc n : Nat} {s s' : State}
+    (hbase : base ≤ pc) (hlen : pc < base + len) :
+    runFuel
+        (progOfSlice base (fpSliceSlots fp base len)
+          fp.syscalls fp.textOffset fp.imageLen
+          fp.textLen) n s
+      ≠ .fault (.pcOutOfText pc) s' := by
+  intro hrun
+  obtain ⟨-, hnone, -⟩ :=
+    runFuel_pcOutOfText_spec n s s' pc hrun
+  obtain ⟨insn, hsome⟩ :=
+    fpSlice_insnAt_some_of_mem_range hbase hlen
+  rw [hsome] at hnone
+  cases hnone
+
+/-- Proper-slice hypothesis shrunk to the in-text
+    trace pcs: if every in-text pc of the
+    whole-program trace lies in [base, base + N),
+    and the outcome is not a pcOutOfText fault
+    inside the slice slots [base, base + N] at or
+    past the slot count, then the fast, slice and
+    whole-program executions correspond in class,
+    trace and logs. The out-of-text half of the
+    previous trace hypothesis is discharged by
+    the fault characterization: an out-of-text
+    trace pc is exactly that fault pc, so
+    excluding the fault inside the slice slots
+    excludes every out-of-text disagreement pc.
+    What remains assumed is the in-text bound
+    alone; no theorem shows a trace stays in a
+    proper slice. -/
+theorem serEntry_fpSlice_outcome_trace_of_inText_bound
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hin : ∀ pc,
+      pc ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) →
+      pc < fp.slotCount →
+      base ≤ pc ∧ pc < base + N)
+    (hne : ¬ ∃ pc s', fp.slotCount ≤ pc
+        ∧ base ≤ pc ∧ pc ≤ base + N
+        ∧ runFuel (absProg fp) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog)
+          = .fault (.pcOutOfText pc) s') :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ fOutcomeClass
+            (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+          = outcomeClass
+              (runFuel
+                (progOfSlice base
+                  (fpSliceSlots fp base (N + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+      ∧ outcomeClass
+            (runFuel
+              (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset fp.imageLen
+                fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog))
+          = outcomeClass
+              (runFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+      ∧ (runFastTraceFuel fp n
+            (serFastEntry imageLen entryPc entries ix
+              prog)).2
+          = traceFuel
+              (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset fp.imageLen
+                fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+      ∧ traceFuel
+            (progOfSlice base
+              (fpSliceSlots fp base (N + 1))
+              fp.syscalls fp.textOffset fp.imageLen
+              fp.textLen) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog)
+          = traceFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+      ∧ fOutcomeLogs
+            (runFastTraceFuel fp n
+              (serFastEntry imageLen entryPc entries ix
+                prog)).1
+          = outcomeLogs
+              (runFuel
+                (progOfSlice base
+                  (fpSliceSlots fp base (N + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+      ∧ outcomeLogs
+            (runFuel
+              (progOfSlice base
+                (fpSliceSlots fp base (N + 1))
+                fp.syscalls fp.textOffset fp.imageLen
+                fp.textLen) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog))
+          = outcomeLogs
+              (runFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+      ∧ runFuel
+            (progOfSlice base
+              (fpSliceSlots fp base (N + 1))
+              fp.syscalls fp.textOffset fp.imageLen
+              fp.textLen) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog)
+          = runFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog) := by
+  have htrace : ∀ pc,
+      pc ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) →
+      (base ≤ pc ∧ pc < base + N
+          ∧ pc < fp.slotCount)
+        ∨ (fp.slotCount ≤ pc
+          ∧ (pc < base ∨ base + N + 1 ≤ pc)) := by
+    intro pc hpc
+    by_cases htext : pc < fp.slotCount
+    · obtain ⟨h1, h2⟩ := hin pc hpc htext
+      exact Or.inl ⟨h1, h2, htext⟩
+    · refine Or.inr ⟨by omega, ?_⟩
+      by_cases hout : pc < base ∨ base + N + 1 ≤ pc
+      · exact hout
+      exfalso
+      have hbase : base ≤ pc := by omega
+      have hle : pc ≤ base + N := by omega
+      have hnone : (absProg fp).insnAt pc = none := by
+        simp [absProg, fInsnAt, show ¬ pc < fp.slotCount
+          from htext]
+      obtain ⟨s', hrun⟩ :=
+        (runFuel_pcOutOfText_iff).mpr ⟨hpc, hnone⟩
+      exact hne ⟨pc, s', by omega, hbase,
+        by omega, hrun⟩
+  obtain ⟨hdeser, hclass, hclass2, hfastTrace,
+    htraceEq, hlogs, hlogs2⟩ :=
+    serEntry_fpSlice_outcome_trace_of_trace_mem_or_out
+      hbound hWF hcount hix hprog htrace
+  have hagree : AgreeUpTo (absProg fp)
+      (progOfSlice base (fpSliceSlots fp base (N + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) n
+      (serAbsEntry imageLen entryPc entries ix prog) :=
+    agreeUpTo_of_trace_mem n _ fun pc hpc =>
+      match htrace pc hpc with
+      | Or.inl ⟨h1, h2, h3⟩ =>
+          fpSlice_agreeAt h1 (by omega) h3
+      | Or.inr ⟨h1, h2⟩ =>
+          fpSlice_agreeAt_out_of_text h1
+            (by rcases h2 with h | h
+                · exact Or.inl h
+                · exact Or.inr (by omega))
+  have houtcome : runFuel (absProg fp) n
+        (serAbsEntry imageLen entryPc entries ix prog)
+      = runFuel
+          (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) :=
+    runFuel_congr_of_agreeUpTo
+      (p := absProg fp)
+      (q := progOfSlice base
+        (fpSliceSlots fp base (N + 1))
+        fp.syscalls fp.textOffset fp.imageLen
+        fp.textLen) rfl rfl rfl n _ hagree
+  exact ⟨hdeser, hclass, hclass2, hfastTrace,
+    htraceEq, hlogs, hlogs2, houtcome.symm⟩
+
+/-- Proper-slice dichotomy given only the in-text
+    trace bound: either the outcome is not a
+    pcOutOfText fault inside the slice slots and
+    the full fast/slice/whole correspondence
+    holds, or it is exactly that fault, the fault
+    pc is the last trace pc, and the slice
+    outcome is neither that fault nor the
+    whole-program outcome. No out-of-text trace
+    hypothesis remains; the in-text bound is the
+    exact remaining assumption for a proper
+    slice. -/
+theorem serEntry_fpSlice_dichotomy_of_inText_bound
+    {fp : FProg}
+    {imageLen entryPc base N n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hin : ∀ pc,
+      pc ∈ traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog) →
+      pc < fp.slotCount →
+      base ≤ pc ∧ pc < base + N) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ (((¬ ∃ pc s', fp.slotCount ≤ pc
+              ∧ base ≤ pc ∧ pc ≤ base + N
+              ∧ runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                = .fault (.pcOutOfText pc) s')
+            ∧ runFuel
+                (progOfSlice base
+                  (fpSliceSlots fp base (N + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+              = runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+            ∧ traceFuel
+                (progOfSlice base
+                  (fpSliceSlots fp base (N + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+              = traceFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+            ∧ (runFastTraceFuel fp n
+                  (serFastEntry imageLen entryPc entries
+                    ix prog)).2
+                = traceFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog)
+            ∧ fOutcomeLogs
+                  (runFastTraceFuel fp n
+                    (serFastEntry imageLen entryPc
+                      entries ix prog)).1
+                = outcomeLogs
+                    (runFuel (absProg fp) n
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog)))
+          ∨ (∃ pc s', fp.slotCount ≤ pc
+              ∧ base ≤ pc ∧ pc ≤ base + N
+              ∧ runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                = .fault (.pcOutOfText pc) s'
+              ∧ s'.pc = pc
+              ∧ (traceFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog)).getLast?
+                  = some pc
+              ∧ runFuel
+                  (progOfSlice base
+                    (fpSliceSlots fp base (N + 1))
+                    fp.syscalls fp.textOffset
+                    fp.imageLen fp.textLen) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                ≠ .fault (.pcOutOfText pc) s'
+              ∧ runFuel
+                  (progOfSlice base
+                    (fpSliceSlots fp base (N + 1))
+                    fp.syscalls fp.textOffset
+                    fp.imageLen fp.textLen) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                ≠ runFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog))) := by
+  by_cases hne : ∃ pc s', fp.slotCount ≤ pc
+      ∧ base ≤ pc ∧ pc ≤ base + N
+      ∧ runFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog)
+        = .fault (.pcOutOfText pc) s'
+  · obtain ⟨pc, s', htext, hbase, hle, hrun⟩ := hne
+    obtain ⟨hdeser, -⟩ :=
+      serEntry_execution_absSim (imageLen := imageLen)
+        (entryPc := entryPc) hbound hWF hcount
+        hix hprog
+    obtain ⟨hpc, -, -⟩ :=
+      runFuel_pcOutOfText_spec n _ s' pc hrun
+    have hlast : (traceFuel (absProg fp) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog)).getLast? = some pc := by
+      have h := traceFuel_getLast?_of_ne_running n
+        (serAbsEntry imageLen entryPc entries ix prog)
+        (by rw [hrun]; simp [outcomeClass])
+      rw [hrun] at h
+      simpa [outcomeStatePc, hpc] using h
+    have hsliceNe : runFuel
+          (progOfSlice base
+            (fpSliceSlots fp base (N + 1))
+            fp.syscalls fp.textOffset fp.imageLen
+            fp.textLen) n
+          (serAbsEntry imageLen entryPc entries ix
+            prog)
+        ≠ .fault (.pcOutOfText pc) s' :=
+      fpSlice_runFuel_ne_pcOutOfText_of_mem_range
+        hbase (by omega)
+    exact ⟨hdeser, Or.inr ⟨pc, s', htext, hbase,
+      hle, hrun, hpc, hlast, hsliceNe,
+      fun heq => hsliceNe (by rw [heq, hrun])⟩⟩
+  · obtain ⟨hdeser, -, -, hfastTrace, htraceEq,
+      hlogs, hlogs2, houtcome⟩ :=
+      serEntry_fpSlice_outcome_trace_of_inText_bound
+        hbound hWF hcount hix hprog hin hne
+    refine ⟨hdeser, Or.inl ⟨hne, houtcome,
+      htraceEq, ?_, ?_⟩⟩
+    · rw [hfastTrace, htraceEq]
+    · exact hlogs.trans hlogs2
+
+/-- Serialized whole-text statement, unconditional:
+    for a well-formed serialized entry under the
+    destination bound, at every fuel, either the
+    outcome is not the guard fault and the fast,
+    whole-text-slice and whole-program executions
+    correspond outright (same outcome, trace and
+    logs, guard pc absent), or the guard fault
+    occurs exactly as characterized (running
+    prefix to the guard pc, guard pc appended
+    once as last trace pc, fast execution
+    guard-faulting in the abstracted state, slice
+    agreeing on the whole prefix and diverging
+    exactly at the guard step). No trace or
+    outcome hypothesis remains: the guard
+    hypothesis P is composed away into this
+    dichotomy. Equivalence for all inputs is not
+    proved; this is the model against itself, not
+    against the ELF or Agave. -/
+theorem serEntry_wholeSlice_unconditional
+    {fp : FProg}
+    {imageLen entryPc n : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ (((¬ ∃ s', runFuel (absProg fp) n
+              (serAbsEntry imageLen entryPc entries ix
+                prog)
+            = .fault (.pcOutOfText fp.slotCount) s')
+            ∧ runFuel
+                (progOfSlice 0
+                  (fpSliceSlots fp 0 (fp.slotCount + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+              = runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+            ∧ traceFuel
+                (progOfSlice 0
+                  (fpSliceSlots fp 0 (fp.slotCount + 1))
+                  fp.syscalls fp.textOffset fp.imageLen
+                  fp.textLen) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog)
+              = traceFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+            ∧ (runFastTraceFuel fp n
+                  (serFastEntry imageLen entryPc entries
+                    ix prog)).2
+                = traceFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog)
+            ∧ fOutcomeLogs
+                  (runFastTraceFuel fp n
+                    (serFastEntry imageLen entryPc
+                      entries ix prog)).1
+                = outcomeLogs
+                    (runFuel (absProg fp) n
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog))
+            ∧ fp.slotCount ∉ traceFuel (absProg fp) n
+                (serAbsEntry imageLen entryPc entries
+                  ix prog))
+          ∨ (∃ m t s' u, m < n
+              ∧ runFuel (absProg fp) m
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                = .running t
+              ∧ t.pc = fp.slotCount
+              ∧ runFuel (absProg fp) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                = .fault (.pcOutOfText fp.slotCount) s'
+              ∧ s' = t
+              ∧ (runFastTraceFuel fp n
+                    (serFastEntry imageLen entryPc
+                      entries ix prog)).1
+                  = .fault (.pcOutOfText fp.slotCount) u
+              ∧ s' = absState u
+              ∧ (runFastTraceFuel fp n
+                    (serFastEntry imageLen entryPc
+                      entries ix prog)).2
+                  = traceFuel (absProg fp) n
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog)
+              ∧ fp.slotCount
+                  ∉ traceFuel (absProg fp) m
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog)
+              ∧ traceFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog)
+                  = traceFuel (absProg fp) m
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog)
+                    ++ [fp.slotCount]
+              ∧ runFuel
+                  (progOfSlice 0
+                    (fpSliceSlots fp 0
+                      (fp.slotCount + 1))
+                    fp.syscalls fp.textOffset
+                    fp.imageLen fp.textLen) m
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                = .running t
+              ∧ traceFuel
+                  (progOfSlice 0
+                    (fpSliceSlots fp 0
+                      (fp.slotCount + 1))
+                    fp.syscalls fp.textOffset
+                    fp.imageLen fp.textLen) (m + 1)
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                = traceFuel (absProg fp) m
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog)
+                    ++ [fp.slotCount]
+              ∧ runFuel
+                  (progOfSlice 0
+                    (fpSliceSlots fp 0
+                      (fp.slotCount + 1))
+                    fp.syscalls fp.textOffset
+                    fp.imageLen fp.textLen) n
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                ≠ runFuel (absProg fp) n
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog))) := by
+  by_cases hguard : ∃ s', runFuel (absProg fp) n
+        (serAbsEntry imageLen entryPc entries ix prog)
+      = .fault (.pcOutOfText fp.slotCount) s'
+  · obtain ⟨s', hrun⟩ := hguard
+    obtain ⟨hdeser, -⟩ :=
+      serEntry_execution_absSim (imageLen := imageLen)
+        (entryPc := entryPc) hbound hWF hcount
+        hix hprog
+    obtain ⟨m, t, hm, hpre, htpc, hs', hguardNot,
+      htrace, hsliceRun, -, -, hsliceTraceSucc,
+      -, -, hsliceNe⟩ :=
+      wholeSlice_guard_divergence hrun
+    have hsim := absSim_serEntry imageLen entryPc
+      entries ix prog
+    obtain ⟨u, hfast, hu⟩ :=
+      (absSim_runFuel_fault_iff hbound hsim).mpr hrun
+    have hfastTrace : (runFastTraceFuel fp n
+          (serFastEntry imageLen entryPc entries ix
+            prog)).2
+        = traceFuel (absProg fp) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog) :=
+      (runFastTraceFuel_absSim_of_dstBoundOk hbound n
+        (serFastEntry imageLen entryPc entries ix prog)
+        (serAbsEntry imageLen entryPc entries ix prog)
+        hsim).2
+    exact ⟨hdeser, Or.inr ⟨m, t, s', u, hm, hpre,
+      htpc, hrun, hs', hfast, hu, hfastTrace,
+      hguardNot, htrace, hsliceRun,
+      hsliceTraceSucc, hsliceNe⟩⟩
+  · obtain ⟨hdeser, -, htraceEq, hlogs, houtcome,
+      hguardNot⟩ :=
+      serEntry_wholeSlice_outcome_trace_of_ne_guard_fault
+        hbound hWF hcount hix hprog hguard
+    have hsim := absSim_serEntry imageLen entryPc
+      entries ix prog
+    have hfastTrace : (runFastTraceFuel fp n
+          (serFastEntry imageLen entryPc entries ix
+            prog)).2
+        = traceFuel (absProg fp) n
+            (serAbsEntry imageLen entryPc entries ix
+              prog) :=
+      (runFastTraceFuel_absSim_of_dstBoundOk hbound n
+        (serFastEntry imageLen entryPc entries ix prog)
+        (serAbsEntry imageLen entryPc entries ix prog)
+        hsim).2
+    refine ⟨hdeser, Or.inl ⟨hguard, houtcome,
+      htraceEq, hfastTrace, ?_, hguardNot⟩⟩
+    rw [← houtcome]
+    exact hlogs
+
+/-- Checkpoint form of the unconditional statement:
+    across an arbitrary running checkpoint chain
+    from the serialized entry, the chain prefix
+    avoids the guard pc outright, and only the
+    continuation decides the branch: a non-guard
+    continuation gives the full correspondence at
+    total fuel, a guard-faulting continuation
+    gives the exact guard divergence at total
+    fuel. No hypothesis on the chain segments or
+    the total trace remains. -/
+theorem serEntry_wholeSlice_checkpoint_unconditional
+    {fp : FProg}
+    {imageLen entryPc k : Nat}
+    {entries : List SerEntry} {ix prog : List Nat}
+    {send : FState} {ms : List Nat}
+    (hbound : fDstBoundOk fp = true)
+    (hWF : SerEntriesWF 0 entries)
+    (hcount : entries.length < 2 ^ 64)
+    (hix : ix.length < 2 ^ 64)
+    (hprog : prog.length = 32)
+    (hchain : RunningCheckpoints fp
+      (serFastEntry imageLen entryPc entries ix prog)
+      ms send) :
+    deserializeInput (serializeInput entries ix prog)
+        = some (entries, ix, prog)
+      ∧ fp.slotCount ∉
+          (runFastTraceFuel fp ms.sum
+            (serFastEntry imageLen entryPc entries ix
+              prog)).2
+      ∧ (((¬ ∃ s', (runFastTraceFuel fp k send).1
+                = .fault (.pcOutOfText fp.slotCount)
+                    s')
+              ∧ runFuel
+                  (progOfSlice 0
+                    (fpSliceSlots fp 0
+                      (fp.slotCount + 1))
+                    fp.syscalls fp.textOffset
+                    fp.imageLen fp.textLen) (ms.sum + k)
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                = runFuel (absProg fp) (ms.sum + k)
+                    (serAbsEntry imageLen entryPc
+                      entries ix prog)
+              ∧ fp.slotCount
+                  ∉ traceFuel (absProg fp) (ms.sum + k)
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog))
+            ∨ (∃ s', (runFastTraceFuel fp k send).1
+                  = .fault (.pcOutOfText fp.slotCount)
+                      s')
+              ∧ (∃ s', runFuel (absProg fp)
+                    (ms.sum + k)
+                    (serAbsEntry imageLen entryPc entries
+                      ix prog)
+                  = .fault (.pcOutOfText fp.slotCount)
+                      s')
+              ∧ fp.slotCount
+                  ∈ traceFuel (absProg fp) (ms.sum + k)
+                      (serAbsEntry imageLen entryPc
+                        entries ix prog)
+              ∧ runFuel
+                  (progOfSlice 0
+                    (fpSliceSlots fp 0
+                      (fp.slotCount + 1))
+                    fp.syscalls fp.textOffset
+                    fp.imageLen fp.textLen) (ms.sum + k)
+                  (serAbsEntry imageLen entryPc entries
+                    ix prog)
+                ≠ runFuel (absProg fp) (ms.sum + k)
+                    (serAbsEntry imageLen entryPc
+                      entries ix prog)) := by
+  obtain ⟨hchainNot, -⟩ :=
+    runningCheckpoints_guard_mem_iff hchain k
+  obtain ⟨hdeser, hbranch⟩ :=
+    serEntry_wholeSlice_unconditional hbound hWF
+      hcount hix hprog (imageLen := imageLen)
+      (entryPc := entryPc) (n := ms.sum + k)
+  have hsim := absSim_serEntry imageLen entryPc
+    entries ix prog
+  have hcontIff : (∃ s', (runFastTraceFuel fp k
+        send).1
+        = .fault (.pcOutOfText fp.slotCount) s')
+      ↔ ∃ s', runFuel (absProg fp) (ms.sum + k)
+          (serAbsEntry imageLen entryPc entries ix
+            prog)
+        = .fault (.pcOutOfText fp.slotCount) s' := by
+    constructor
+    · rintro ⟨u, hcont⟩
+      have hfastWhole : (runFastTraceFuel fp
+            (ms.sum + k)
+            (serFastEntry imageLen entryPc entries ix
+              prog)).1
+          = .fault (.pcOutOfText fp.slotCount) u := by
+        rw [runFastTraceFuel_runningCheckpoints_outcome
+          hchain k]
+        exact hcont
+      exact ⟨absState u,
+        (absSim_runFuel_fault_iff hbound hsim).mp
+          ⟨u, hfastWhole, rfl⟩⟩
+    · rintro ⟨s', hwhole⟩
+      obtain ⟨u, hfastWhole, -⟩ :=
+        (absSim_runFuel_fault_iff hbound hsim).mpr
+          hwhole
+      refine ⟨u, ?_⟩
+      have h := runFastTraceFuel_runningCheckpoints_outcome
+        hchain k
+      rw [h] at hfastWhole
+      exact hfastWhole
+  refine ⟨hdeser, hchainNot, ?_⟩
+  rcases hbranch with
+    ⟨hne, houtcome, -, -, -, hguardNot⟩
+    | ⟨m, t, s', u, -, -, -, hrun, -, -, -, -,
+       -, -, -, -, hsliceNe⟩
+  · refine Or.inl ⟨fun hcont =>
+      hne (hcontIff.mp hcont), houtcome, hguardNot⟩
+  · refine Or.inr ⟨hcontIff.mpr ⟨s', hrun⟩,
+      ⟨s', hrun⟩, ?_, hsliceNe⟩
+    exact ((runFuel_pcOutOfText_iff).mp
+      ⟨s', hrun⟩).1
+
 
 -- Kernel-checked step examples over the executed subset. Each
 -- projects the outcome to a register or pc so the kernel can
