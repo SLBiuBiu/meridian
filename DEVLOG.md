@@ -1464,3 +1464,20 @@ TokenMessengerMinterV2 fifty-second, ID official Circle docs,
 on-curve authority, no verified build record, IDL/security
 absent, behavior unchecked, verified fresh, not an audit.
 1014 tests.
+
+## 2026-12-29 iteration 50
+Validator: ScaledUiAmount multisig leg 55 cases exact bytes
+refusals unchanged. Multiplier update rotate clear at threshold,
+clear freezes display at 6.25, raw transfer MintTo burn
+unaffected, conversions truncate (2.5 back to 999999 raw),
+InvalidScale Custom 66, update after clear Custom 29.
+Bridge: callx register condition bounded exactly in Lean,
+discharged over decided set only, site split 10 visited 27
+unvisited, census 3358/7024 47.8% over 125 executions jumps
+165/629 opcode 0xaf and 65/67 abort sites unvisited
+equivalence not proved. Receipt Wormhole Token Bridge
+fifty-third, ID verified official wormhole-sdk-ts, distinct
+from Wormhole Core, off-curve PDA authority, no verified build
+record, IDL/security absent, behavior unchecked, verified
+fresh, not an audit.
+1029 tests.
