@@ -127,6 +127,9 @@ RECEIPTS = {
     "metaplex-token-auth-rules":
         "proof/receipts/"
         "metaplex-token-auth-rules-2026-12-28.json",
+    "metaplex-gumdrop":
+        "proof/receipts/"
+        "metaplex-gumdrop-2026-12-28.json",
 }
 
 COLORS = {
