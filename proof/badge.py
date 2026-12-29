@@ -145,6 +145,9 @@ RECEIPTS = {
     "circle-cctp-token-messenger-minter-v2":
         "proof/receipts/"
         "circle-cctp-token-messenger-minter-v2-2026-12-29.json",
+    "wormhole-token-bridge":
+        "proof/receipts/"
+        "wormhole-token-bridge-2026-12-29.json",
 }
 
 COLORS = {
